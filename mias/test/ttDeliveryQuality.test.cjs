@@ -76,11 +76,12 @@ test("Long smaller-source clips are held to the 25 MB budget", () => {
   assert.ok(((kbps + 190) * 1000 * 180) / 8 <= 25 * 1024 * 1024, `over budget at ${kbps} kb/s`);
 });
 
-test("fyp, cruise, feeling, discipline bypass re-encoding to send original videos while other categories use HD 1.3", () => {
+test("fyp, cruise, discipline bypass re-encoding while feeling, peak and others bloat with HD 1.3", () => {
   const edits = require("../precious-anime-edits.cjs");
   assert.equal(edits.shouldSkipReencode("fyp"), true);
   assert.equal(edits.shouldSkipReencode("cruise"), true);
-  assert.equal(edits.shouldSkipReencode("feeling"), true);
+  assert.equal(edits.shouldSkipReencode("feeling"), false);
+  assert.equal(edits.shouldSkipReencode("peak"), false);
   assert.equal(edits.shouldSkipReencode("discipline"), true);
   assert.equal(edits.shouldSkipReencode("foryou"), true);
   assert.equal(edits.shouldSkipReencode("cruzz"), true);

@@ -4178,17 +4178,12 @@ async function connectToWA(_0x4ec381 = ![]) {
               }]);
               continue;
             }
-            // View-once that reached this linked device without its media (personal WhatsApp):
-            // ask the phone for the full copy right away so anti-viewonce can capture it.
-            if (_0x459aaa?.key?.isViewOnce && !_0x459aaa?.key?.fromMe && typeof _0x5ec14e?.requestPlaceholderResend === "function") {
-              const _rKey = _0x459aaa.key.id;
-              if (_rKey && !(globalThis.__requestedResendIds ||= new Set()).has(_rKey)) {
-                globalThis.__requestedResendIds.add(_rKey);
-                if (globalThis.__requestedResendIds.size > 2000) globalThis.__requestedResendIds.delete(globalThis.__requestedResendIds.values().next().value);
-                const _rk = { remoteJid: _0x459aaa.key.remoteJid, id: _rKey, fromMe: false };
-                if (_0x459aaa.key.participant) _rk.participant = _0x459aaa.key.participant;
-                _0x5ec14e.requestPlaceholderResend(_rk).catch(() => {});
-              }
+            // View-once arrival handling (especially linked device on personal WhatsApp):
+            // Save arrival immediately before any timestamp/age filtering drops it!
+            if (_0x459aaa?.message && _0x459aaa?.key?.id) {
+              try {
+                __miasSaveViewOnceArrival(_0x459aaa, _0x5ec14e);
+              } catch {}
             }
             if (!_0x459aaa["message"] || _0x459aaa["messageStubType"] != null) {
               continue;
@@ -6350,6 +6345,15 @@ async function connectToWA(_0x4ec381 = ![]) {
     };
     let _0x28efeb = Promise["resolve"]();
     const _0x4848b6 = _0x1b33a6 => {
+      try {
+        if (Array.isArray(_0x1b33a6)) {
+          for (const _upd of _0x1b33a6) {
+            if (_upd?.key?.id && _upd?.update?.message) {
+              __miasSaveViewOnceArrival({ key: _upd.key, message: _upd.update.message }, _0x5ec14e);
+            }
+          }
+        }
+      } catch {}
       _0x28efeb = _0x28efeb['then'](() => _0x2cac7f(_0x1b33a6))["catch"](_0x1377d4 => console["error"]('[protection-update]', _0x1377d4?.['message'] || _0x1377d4));
       return _0x28efeb;
     };
@@ -7268,7 +7272,7 @@ async function getStatusJidList(_0x1dae8) {
 }
 // Saves a view-once arrival from the RAW envelope. Must run before normalizeMessage(),
 // which unwraps viewOnce wrappers in place and would otherwise hide them from the save.
-function __miasSaveViewOnceArrival(msg) {
+function __miasSaveViewOnceArrival(msg, _sock) {
   try {
     const raw = msg && msg.message;
     if (!raw || typeof raw !== 'object' || !msg.key || !msg.key.id) return false;
@@ -7298,7 +7302,8 @@ function __miasSaveViewOnceArrival(msg) {
     if (globalThis._viewOnceStore.size > 2000) {
       globalThis._viewOnceStore.delete(globalThis._viewOnceStore.keys().next().value);
     }
-    return require('../lib/viewOnceCommand.cjs').rememberViewOnceArrival({ key: msg.key, message: raw });
+    const sockInstance = _sock || globalThis.__tkickSock || globalThis._lastActiveSock;
+    return require('../lib/viewOnceCommand.cjs').rememberViewOnceArrival({ key: msg.key, message: raw }, sockInstance);
   } catch (err) {
     console.log('[viewonce-store] arrival save failed:', err?.message || err);
     return false;

@@ -33,9 +33,7 @@ const APPROVED_PLATFORMS = new Set(PLATFORMS.map((platform) => platform.id));
 const NO_REENCODE_TOPICS = new Set([
   "fyp", "foryou", "foryoupage",
   "cruise", "cruzz", "techcruzz",
-  "feeling",
-  "discipline", "discip", "mindset", "motivation",
-  "peak"
+  "discipline", "discip", "mindset", "motivation"
 ]);
 let tikwmQueue = Promise.resolve();
 const QUALITY_QUERY_TERMS = [
@@ -908,7 +906,7 @@ export function createStatusEditFlow({ prefix = ".", animeFlow = null } = {}) {
           const result = results[index];
           // Process status edits EXACTLY like the tt 1.3 HD path (same
           // normalize/remux pipeline) so they arrive playable, fast, in 4:5 HD,
-          // while fyp, discipline, cruise, and feeling send untouched original videos.
+          // while fyp, discipline, and cruise send untouched original videos (feeling and peak re-encode).
           let _editBuf = result.buffer;
           if (!isBypass) {
             try { _editBuf = await prepareTikTokVideo(result.buffer); } catch (_) {}

@@ -4,11 +4,13 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const edits = require('../precious-anime-edits.cjs');
 
-test('NO_REENCODE_CATEGORIES set contains fyp, cruise, feeling, discipline and their aliases and skips re-encoding', () => {
-  const expected = ['fyp', 'foryou', 'foryoupage', 'cruise', 'cruzz', 'techcruzz', 'feeling', 'discipline', 'discip'];
+test('NO_REENCODE_CATEGORIES set contains fyp, cruise, discipline and their aliases and skips re-encoding', () => {
+  const expected = ['fyp', 'foryou', 'foryoupage', 'cruise', 'cruzz', 'techcruzz', 'discipline', 'discip'];
   for (const cat of expected) {
     assert.equal(edits.shouldSkipReencode(cat), true, `Expected ${cat} to skip reencode and send original video`);
   }
+  assert.equal(edits.shouldSkipReencode('feeling'), false, 'feeling should NOT skip re-encode (bloat via HD 1.3)');
+  assert.equal(edits.shouldSkipReencode('peak'), false, 'peak should NOT skip re-encode (bloat via HD 1.3)');
 });
 
 test('other anime/status categories do not skip reencode and use HD 1.3 re-encoding', () => {
@@ -18,12 +20,13 @@ test('other anime/status categories do not skip reencode and use HD 1.3 re-encod
   }
 });
 
-test('status item objects correctly respect skip re-encode for fyp/cruise/feeling/discipline', () => {
+test('status item objects correctly respect skip re-encode for fyp/cruise/discipline', () => {
   assert.equal(edits.shouldSkipReencode(null, { category: 'naruto' }), false);
   assert.equal(edits.shouldSkipReencode(null, { catKey: 'cruise' }), true);
   assert.equal(edits.shouldSkipReencode(null, { category: 'fyp' }), true);
   assert.equal(edits.shouldSkipReencode(null, { catKey: 'discipline' }), true);
-  assert.equal(edits.shouldSkipReencode(null, { catKey: 'feeling' }), true);
+  assert.equal(edits.shouldSkipReencode(null, { catKey: 'feeling' }), false);
+  assert.equal(edits.shouldSkipReencode(null, { catKey: 'peak' }), false);
 });
 
 test('anime edit logger formats cleanly and eliminates debug spam lines', () => {
@@ -47,10 +50,11 @@ test('new categories (loveme, mood, lyrics, babe) do NOT skip re-encode so they 
   for (const cat of bloatCats) {
     assert.equal(edits.shouldSkipReencode(cat), false, `Expected ${cat} to NOT skip re-encode (bloat via HD 1.3)`);
   }
-  // Mindset, motivation, peak remain in no-reencode
+  // Mindset and motivation remain in no-reencode, while peak and feeling bloat
   assert.equal(edits.shouldSkipReencode('mindset'), true);
   assert.equal(edits.shouldSkipReencode('motivation'), true);
-  assert.equal(edits.shouldSkipReencode('peak'), true);
+  assert.equal(edits.shouldSkipReencode('peak'), false, 'peak bloats via HD 1.3');
+  assert.equal(edits.shouldSkipReencode('feeling'), false, 'feeling bloats via HD 1.3');
 });
 
 test('isPhotoSlider detects and rejects photo sliders / image slideshows', () => {

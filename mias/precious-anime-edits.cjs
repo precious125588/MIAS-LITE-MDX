@@ -760,9 +760,7 @@ async function downloadCreatorToFile(url, file) {
 const NO_REENCODE_CATEGORIES = new Set([
   "fyp", "foryou", "foryoupage",
   "cruise", "cruzz", "techcruzz",
-  "feeling",
-  "discipline", "discip", "mindset", "motivation",
-  "peak"
+  "discipline", "discip", "mindset", "motivation"
 ]);
 
 function shouldSkipReencode(catKey, item) {
@@ -798,7 +796,7 @@ async function deliverItemFromDisk(sock, jid, msg, item, caption, catKey = null)
     if (!ok && info) ok = await attempt([info.play]);
     if (!ok) return false;
 
-    // Direct delivery without re-encoding for fyp, cruise, feeling, and discipline
+    // Direct delivery without re-encoding for fyp, cruise, and discipline (feeling and peak bloat/re-encode)
     const categoryName = String(catKey || (item && (item.category || item.catKey || item.cat)) || "").toLowerCase().trim();
     if (shouldSkipReencode(catKey, item)) {
       

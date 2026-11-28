@@ -13,6 +13,7 @@ const {
   ownerChatJid,
   rememberViewOnceArrival,
   lookupStoredViewOnceMedia,
+  capLines,
 } = require('../../lib/viewOnceCommand.cjs');
 const installV41 = require('../precious-fixes-v41.cjs');
 
@@ -975,4 +976,113 @@ test('stored arrival copy merges missing directPath/url into quoted message and 
   assert.equal(receivedContent.url, 'https://mmg.whatsapp.net/d/f/full-url');
   assert.equal(sock.sent.length, 1);
   assert.deepEqual(sock.sent[0].content.image, fakeBytes);
+});
+
+test("capLines: enforces maximum line count", () => {
+  assert.equal(capLines("one\ntwo\nthree\nfour\nfive", 4), "one\ntwo\nthree\nfour");
+  assert.equal(capLines("line1\nline2", 4), "line1\nline2");
+  assert.equal(capLines("", 4), "");
+});
+
+test("handleViewOnceCommand: failure messages never exceed 4 lines", async () => {
+  const sock = createMockSocket();
+  const replies = [];
+  const deps = {
+    react: async () => {},
+    sendReply: async (s, m, text) => replies.push(text),
+    downloadContentFromMessage: async () => {
+      throw new Error("Media key missing and no saved copy. Ask the sender to resend.");
+    },
+    CONFIG: { PREFIX: "." },
+  };
+
+  const msg = {
+    key: { remoteJid: "chat@s.whatsapp.net", fromMe: false },
+    message: {
+      extendedTextMessage: {
+        text: ".vv",
+        contextInfo: {
+          stanzaId: "FAIL_LINES_TEST",
+          quotedMessage: {
+            viewOnceMessageV2: {
+              message: {
+                imageMessage: {
+                  url: "https://mmg.whatsapp.net/fail",
+                  mimetype: "image/jpeg",
+                  mediaKey: Buffer.from("mediaKey"),
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+  };
+
+  const res = await handleViewOnceCommand(sock, msg, [], { cmdName: "vv" }, deps);
+  assert.equal(res.ok, false);
+  assert.equal(replies.length, 1);
+  const lines = replies[0].split("\n");
+  assert.ok(lines.length <= 4, `Failure reply exceeded 4 lines: had ${lines.length} lines: \n${replies[0]}`);
+  assert.ok(replies[0].includes("❌ *Download Failed:*"));
+  assert.ok(replies[0].includes("💡 Personal WhatsApp blocks view-once on linked devices."));
+});
+
+test("rememberViewOnceArrival proactively triggers requestPlaceholderResend when linked device arrives without mediaKey", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "vo-proactive-"));
+  process.env.VIEWONCE_STORE_FILE = path.join(dir, "arrivals.json");
+  try {
+    const resendCalls = [];
+    const mockSock = {
+      requestPlaceholderResend: async (key) => {
+        resendCalls.push(key);
+      },
+    };
+
+    const incomingNoKey = {
+      key: { remoteJid: "sender@s.whatsapp.net", id: "PROACTIVE_TEST_1", fromMe: false },
+      message: {
+        viewOnceMessageV2: {
+          message: {
+            imageMessage: {
+              url: "https://mmg.whatsapp.net/i",
+              directPath: "/v/123",
+              mimetype: "image/jpeg",
+              // mediaKey omitted by WhatsApp Normal linked device
+            },
+          },
+        },
+      },
+    };
+
+    const saved = rememberViewOnceArrival(incomingNoKey, mockSock);
+    assert.equal(saved, true);
+    assert.equal(resendCalls.length, 1);
+    assert.equal(resendCalls[0].id, "PROACTIVE_TEST_1");
+    assert.equal(resendCalls[0].remoteJid, "sender@s.whatsapp.net");
+
+    // When WhatsApp subsequently delivers the key update
+    const incomingWithKey = {
+      key: { remoteJid: "sender@s.whatsapp.net", id: "PROACTIVE_TEST_1", fromMe: false },
+      message: {
+        viewOnceMessageV2: {
+          message: {
+            imageMessage: {
+              url: "https://mmg.whatsapp.net/i",
+              directPath: "/v/123",
+              mediaKey: Buffer.from("real-media-key-now"),
+              mimetype: "image/jpeg",
+            },
+          },
+        },
+      },
+    };
+    rememberViewOnceArrival(incomingWithKey, mockSock);
+
+    const found = lookupStoredViewOnceMedia("PROACTIVE_TEST_1", "sender@s.whatsapp.net");
+    assert.ok(found);
+    assert.deepEqual(found.content.mediaKey, Buffer.from("real-media-key-now"));
+  } finally {
+    delete process.env.VIEWONCE_STORE_FILE;
+  }
 });
