@@ -187,6 +187,28 @@ const CATEGORIES = {
                    aliases: ['babe','baby','bby'],
                    searchQuery: '#caredit',
                    tags: ['caredit','caredits','car'] },
+  // Hashtag search categories (work like loveme / bby): TikTok search on the
+  // hashtag, random pick, videos only, 1k+ likes. mustMatch keeps results on-topic.
+  prisonbreak:   { files: ['prisonbreak.txt'],                     label: 'Prison Break',
+                   aliases: ['prisonbreak'],
+                   searchQuery: '#prisonbreakedit',
+                   tags: ['prisonbreakedit','prisonbreak','prisonbreakedits'],
+                   mustMatch: ['prisonbreak','michaelscofield','michealscofield','scofield','lincolnburrows','alexandermahone','mahone','tbag','foxriver','sucre'] },
+  familyguy:     { files: ['familyguy.txt'],                       label: 'Family Guy',
+                   aliases: ['familyguy'],
+                   searchQuery: '#familyguyedit',
+                   tags: ['familyguyedit','familyguy','familyguyedits'],
+                   mustMatch: ['familyguy','petergriffin','stewie','stewiegriffin','briangriffin','loisgriffin','meggriffin','chrisgriffin','quagmire','griffin'] },
+  theboys:       { files: ['theboys.txt'],                         label: 'The Boys',
+                   aliases: ['theboys'],
+                   searchQuery: '#theboysedit',
+                   tags: ['theboysedit','theboys','theboysedits'],
+                   mustMatch: ['theboys','homelander','billybutcher','butcher','soldierboy','starlight','thedeep','queenmaeve','atrain','hughiecampbell','blacknoir'] },
+  gameofthrones: { files: ['gameofthrones.txt'],                   label: 'Game of Thrones',
+                   aliases: ['gameofthrones','got'],
+                   searchQuery: '#gameofthronesedit',
+                   tags: ['gameofthronesedit','gameofthrones','got','asoiaf','houseofthedragon'],
+                   mustMatch: ['gameofthrones','got','asoiaf','jonsnow','daenerys','targaryen','lannister','stark','westeros','tyrion','aryastark','sansastark','ramsay','cersei','khaleesi','nightking'] },
 };
 
 // ── tiny fs helpers ───────────────────────────────────────────────────────
@@ -345,6 +367,8 @@ async function prexzySearch(keywords) {
         title: v.title || v.caption || `${keywords} edit`,
         author: { nickname: v.author?.nickname || v.author || 'tiktok' },
         data: v.hdplay || v.play || v.video || v.url,
+        images: v.images,
+        duration: v.duration,
         stats: { likes: v.digg_count || v.likes || 0, views: v.play_count || v.views || 0 },
       })).filter((v) => v.id && v.data);
       if (items.length) return items;
@@ -426,7 +450,18 @@ function isPhotoSlider(v) {
   if (Array.isArray(v.photos) && v.photos.length > 0) return true;
   const playUrl = String(v.data || v.hdplay || v.play || v.url || '');
   if (/\.(?:mp3|m4a|aac)(\?|$)/i.test(playUrl)) return true;
+  if (v.duration !== undefined && v.duration !== null && v.duration !== '') {
+    const secs = typeof v.duration === 'number' ? v.duration : parseFloat(String(v.duration));
+    if (Number.isFinite(secs) && secs <= 0) return true;   // photo slideshow, not a video
+  }
   return false;
+}
+
+// Search categories: a video must have a known like count of at least 1,000.
+function searchQualityOk(v) {
+  if (isPhotoSlider(v)) return false;
+  const digg = parseStatNum(v.digg_count || v.digg || (v.stats && (v.stats.likes || v.stats.digg_count)) || v.likes || 0);
+  return digg >= 1000;
 }
 
 function qualityOk(v) {
@@ -438,7 +473,8 @@ function qualityOk(v) {
   return digg >= 1000 || plays >= 10000;          // no low-life videos: >= 1k likes or >= 10k views
 }
 
-const TIKTOK_SEARCH_CATS = new Set(['loveme', 'mood', 'lyrics', 'lyric', 'babe', 'baby', 'bby']);
+const TIKTOK_SEARCH_CATS = new Set(['loveme', 'mood', 'lyrics', 'lyric', 'babe', 'baby', 'bby',
+  'prisonbreak', 'familyguy', 'theboys', 'gameofthrones', 'got']);
 
 // ── routes ────────────────────────────────────────────────────────────────
 function routeZip(cat) {
@@ -449,7 +485,7 @@ function routeZip(cat) {
     return categoryCreators(cat).length ? true : matchesCat(i, cat);
   }).map(i => ({ ...i, src: 'zip', cid: 'zip_' + i.url }));
 }
-const NO_SHARED_CREATOR_FILES = new Set(['cruise.txt', 'discipline.txt', 'fyp.txt', 'freefire.txt', 'feeling.txt', 'peak.txt', 'loveme.txt', 'mood.txt', 'lyrics.txt', 'babe.txt']);
+const NO_SHARED_CREATOR_FILES = new Set(['cruise.txt', 'discipline.txt', 'fyp.txt', 'freefire.txt', 'feeling.txt', 'peak.txt', 'loveme.txt', 'mood.txt', 'lyrics.txt', 'babe.txt', 'prisonbreak.txt', 'familyguy.txt', 'theboys.txt', 'gameofthrones.txt']);
 async function routePages(cat) {
   if (!CVS) return [];
   // Creator categories keep their own creator list exactly as before (no tag filter).
@@ -496,10 +532,14 @@ async function routeSearch(cat) {
     const words = cat.aliases.filter(a => a.length > 2);
     kw = (words[Math.floor(Math.random() * words.length)] || cat.label) + ' edit';
   }
+  // TikTok's search box takes the hashtag word itself ("#prisonbreakedit" -> "prisonbreakedit").
+  // The search APIs fail on a literal "#", so it is dropped here.
+  const isSearchCat = TIKTOK_SEARCH_CATS.has(cat.key);
+  const query = String(kw || '').replace(/#/g, '').trim() || kw;
   try {
-    const vids = await nexraySearch(kw);
-    return vids.filter(v => qualityOk(v) && !isPhotoSlider(v)).map(v => {
-      const author = v.author?.nickname || (v.author && v.author.unique_id) || 'tiktok';
+    const vids = await nexraySearch(query);
+    return vids.filter(v => (isSearchCat ? searchQualityOk(v) : qualityOk(v)) && !isPhotoSlider(v)).map(v => {
+      const author = (v.author && v.author.unique_id) || v.author?.nickname || 'tiktok';
       const vidId = v.id || v.video_id;
       return {
         url: 'https://www.tiktok.com/@' + author + '/video/' + vidId,
@@ -512,7 +552,11 @@ async function routeSearch(cat) {
       };
     }).filter(i => {
       if (!i.url.includes('/video/')) return false;
-      if (TIKTOK_SEARCH_CATS.has(cat.key)) return true;
+      if (Array.isArray(cat.mustMatch) && cat.mustMatch.length) {
+        const t = textOf(i);
+        if (!cat.mustMatch.some(m => t.includes(m))) return false;
+      }
+      if (isSearchCat) return true;
       return matchesCat(i, cat);
     });
   } catch { return []; }
@@ -569,7 +613,10 @@ function pickUnseen(userJid, catKey, pool, n) {
     if (digg > 0 && digg < 1000) return false;
     return true;
   });
-  const candidates = qualified.length >= n ? qualified : deduplicated;
+  // Search categories (loveme, bby, prisonbreak, …) never fall back to unrated or <1k videos.
+  const candidates = TIKTOK_SEARCH_CATS.has(catKey)
+    ? qualified.filter(item => searchQualityOk(item))
+    : (qualified.length >= n ? qualified : deduplicated);
 
   // Filter out items recently delivered to other users (so user 1 and user 2 don't drop same video)
   const recentDelivered = getRecentDelivered(catKey);
@@ -1101,6 +1148,7 @@ module.exports = {
         if (isPhotoSlider(item)) return false;
         const digg = parseStatNum(item.digg_count || item.digg || 0);
         if (digg > 0 && digg < 1000) return false;
+        if (TIKTOK_SEARCH_CATS.has(catKey) && digg < 1000) return false;
         return true;
       }) : [];
       if (!leases.length) {
@@ -1206,6 +1254,8 @@ module.exports = {
   creatorOf,
   isPhotoSlider,
   qualityOk,
+  searchQualityOk,
+  routeSearch,
   TIKTOK_SEARCH_CATS,
   getRecentDelivered,
   recordRecentDelivered,

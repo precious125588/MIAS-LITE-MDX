@@ -29,19 +29,26 @@ function installV41(ctx) {
     sendReply: P.sendReply || globalThis.sendReply,
     react: P.react || globalThis.react,
     CONFIG: P.CONFIG || globalThis.CONFIG,
-    isOwner: P.isOwner || globalThis.isOwner,
-    isSudo: P.isSudo || globalThis.isSudo,
+    // Owner check only: sudo users must not trigger .vv2 / lol / omor.
+    isOwner: P.isOwner || globalThis.__miasIsOwner || globalThis.isOwner,
     isGroup: P.isGroup || globalThis.isGroup,
     getSender: P.getSender || globalThis.getSender,
+    getOwnerJid: P.getOwnerJid || globalThis.__miasGetOwnerJid,
     downloadContentFromMessage: P.downloadContentFromMessage || globalThis.downloadContentFromMessage,
+    downloadMediaMessage: P.downloadMediaMessage || globalThis.downloadMediaMessage,
   };
 
+  const withSock = (sock) => ({
+    ...deps,
+    updateMediaMessage: typeof sock?.updateMediaMessage === 'function' ? sock.updateMediaMessage.bind(sock) : null,
+  });
+
   const vvHandler = async (sock, msg, args) => {
-    return handleViewOnceCommand(sock, msg, args, { cmdName: 'vv', sendToDm: false }, deps);
+    return handleViewOnceCommand(sock, msg, args, { cmdName: 'vv', sendToDm: false }, withSock(sock));
   };
 
   const vv2Handler = async (sock, msg, args) => {
-    return handleViewOnceCommand(sock, msg, args, { cmdName: 'vv2', sendToDm: true, silent: true }, deps);
+    return handleViewOnceCommand(sock, msg, args, { cmdName: 'vv2', sendToDm: true, silent: true }, withSock(sock));
   };
 
   const vvEntry = {
@@ -55,6 +62,9 @@ function installV41(ctx) {
     desc: 'Reveal view-once media silently to your DM (reply to it)',
     category: 'TOOLS',
     handler: vv2Handler,
+    // silent: the dispatcher drops it unless it is a reply, and never posts "owner only" text.
+    silent: true,
+    ownerOnly: true,
     __v41vv2: true,
   };
 
@@ -91,7 +101,7 @@ function installV41(ctx) {
       try {
         P.cmd(
           VV2_COMMAND_NAMES,
-          { desc: 'Reveal view-once media silently to your DM (reply to it)', category: 'TOOLS' },
+          { desc: 'Reveal view-once media silently to your DM (reply to it)', category: 'TOOLS', ownerOnly: true, silent: true },
           vv2Handler
         );
       } catch (_) {}

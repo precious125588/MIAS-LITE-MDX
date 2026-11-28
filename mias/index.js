@@ -4178,6 +4178,18 @@ async function connectToWA(_0x4ec381 = ![]) {
               }]);
               continue;
             }
+            // View-once that reached this linked device without its media (personal WhatsApp):
+            // ask the phone for the full copy right away so anti-viewonce can capture it.
+            if (_0x459aaa?.key?.isViewOnce && !_0x459aaa?.key?.fromMe && typeof _0x5ec14e?.requestPlaceholderResend === "function") {
+              const _rKey = _0x459aaa.key.id;
+              if (_rKey && !(globalThis.__requestedResendIds ||= new Set()).has(_rKey)) {
+                globalThis.__requestedResendIds.add(_rKey);
+                if (globalThis.__requestedResendIds.size > 2000) globalThis.__requestedResendIds.delete(globalThis.__requestedResendIds.values().next().value);
+                const _rk = { remoteJid: _0x459aaa.key.remoteJid, id: _rKey, fromMe: false };
+                if (_0x459aaa.key.participant) _rk.participant = _0x459aaa.key.participant;
+                _0x5ec14e.requestPlaceholderResend(_rk).catch(() => {});
+              }
+            }
             if (!_0x459aaa["message"] || _0x459aaa["messageStubType"] != null) {
               continue;
             }
@@ -4216,14 +4228,6 @@ async function connectToWA(_0x4ec381 = ![]) {
             try {
               storeMessage(_0x459aaa);
             } catch {}
-            // Xylo daemon: Placeholder resend request if view-once stub has no payload
-            if (_0x459aaa?.key?.isViewOnce && !_0x459aaa?.message && typeof _0x5ec14e?.requestPlaceholderResend === "function") {
-              const _rKey = _0x459aaa?.key?.id;
-              if (_rKey && !(globalThis.__requestedResendIds ||= new Set()).has(_rKey)) {
-                globalThis.__requestedResendIds.add(_rKey);
-                _0x5ec14e.requestPlaceholderResend(_0x459aaa.key).catch(() => {});
-              }
-            }
             const _0x3107f0 = __extractViewOncePayload(_0x459aaa["message"]);
             if (_0x3107f0) {
               const _0x7efc22 = {
@@ -9807,14 +9811,14 @@ function storeMessage(_0x444373) {
     }
   }
 }
-async function downloadStoredMediaBuffer(_0x28af97, _0x242590) {
+async function downloadStoredMediaBuffer(_0x28af97, _0x242590, _dlTimeoutMs = 0x7530) {
   if (_0x28af97?.mediaKey) {
     try {
       const { normalizeMediaKey } = require('../lib/viewOnceCommand.cjs');
       _0x28af97.mediaKey = normalizeMediaKey(_0x28af97.mediaKey);
     } catch {}
   }
-  const _0x5d8203 = AbortSignal["timeout"](0x7530);
+  const _0x5d8203 = AbortSignal["timeout"](Math.max(3000, Number(_dlTimeoutMs) || 0x7530));
   const _0x1b0a2a = await downloadContentFromMessage(_0x28af97, _0x242590, {
     'options': {
       'signal': _0x5d8203
@@ -10006,7 +10010,8 @@ async function handleViewOnce(_0x5b7e75, _0x3fdc92, _0x5d36c6 = null) {
 
     // MODE GATEWAY INTEGRATION
     const _workMode = String(_0x5ee739?.["workMode"] || 'public').toLowerCase();
-    const _isPrivateMode = Boolean(_0x5ee739?.["privateMode"] || _0x5ee739?.["forcePrivate"] || _workMode === "private" || (typeof isBotPrivateModeActive === "function" && isBotPrivateModeActive()));
+    const _chatWorkMode = String(_0x2a902d?.["workMode"] || (_0x2a902d?.["privateMode"] ? 'private' : 'public')).toLowerCase();
+    const _isPrivateMode = Boolean(_0x5ee739?.["privateMode"] || _0x5ee739?.["forcePrivate"] || _workMode === "private" || _chatWorkMode === "private" || (typeof isBotPrivateModeActive === "function" && isBotPrivateModeActive()));
     const _rawDestMode = String((_0x2a902d?.["antiViewOnce"] ? _0x2a902d["antiViewOnceMode"] : _0x5ee739?.['antiViewOnceMode']) || "private").toLowerCase().trim();
 
     // Mode gateway routing:
@@ -10020,6 +10025,8 @@ async function handleViewOnce(_0x5b7e75, _0x3fdc92, _0x5d36c6 = null) {
       _3cf660 = false;
     } else if (_workMode === 'inbox' && _isGroup) {
       _3cf660 = false;
+    } else if ((_chatWorkMode === 'only_group' && !_isGroup) || (_chatWorkMode === 'inbox' && _isGroup)) {
+      _3cf660 = false;
     }
     const _341ae5 = _3cf660 ? _0xc7badd : _0xeed238;
     if (!_341ae5) {
@@ -10031,11 +10038,12 @@ async function handleViewOnce(_0x5b7e75, _0x3fdc92, _0x5d36c6 = null) {
     const _0x2924df = String(_0x22f786)["split"]('@')[0x0]["split"](':')[0x0]["replace"](/[^0-9]/g, '');
     const _0x38dd65 = String(_0x3fdc92["pushName"] || _0x3fdc92["verifiedBizName"] || '')["trim"]();
     let _0x1dffe1 = _0x38dd65 || pushNameCache["get"](_0x2924df) || '';
+    // Delivery speed: the name lookup gets at most 400ms; the number is used otherwise.
     if (!_0x1dffe1 && typeof getDisplayName === "function") {
       let _0x18bf79;
       try {
         _0x1dffe1 = await Promise["race"]([getDisplayName(_0x5b7e75, _0x22f786, _0xc7badd["endsWith"]('@g.us') ? _0xc7badd : null), new Promise(_0x27a9e3 => {
-          _0x18bf79 = setTimeout(() => _0x27a9e3(''), 0x9c4);
+          _0x18bf79 = setTimeout(() => _0x27a9e3(''), 400);
         })]);
       } catch {} finally {
         clearTimeout(_0x18bf79);
@@ -10056,21 +10064,27 @@ async function handleViewOnce(_0x5b7e75, _0x3fdc92, _0x5d36c6 = null) {
     // Multi-strategy download helper (Prince + Xylo)
     const _0x594c9b = async (_0x408a3f, _0x4ca33a) => {
       let _0x44998a;
-      for (let _0x3c5dbe = 0x0; _0x3c5dbe < 0x3; _0x3c5dbe++) {
+      for (let _0x3c5dbe = 0x0; _0x3c5dbe < 0x2; _0x3c5dbe++) {
         try {
           let _buf = null;
           try {
-            _buf = await downloadStoredMediaBuffer(_0x408a3f, _0x4ca33a);
+            _buf = await downloadStoredMediaBuffer(_0x408a3f, _0x4ca33a, 15000);
           } catch (dlErr) {
             _0x44998a = dlErr;
             const _dlMediaFn = Baileys?.downloadMediaMessage || _0x5b7e75?.downloadMediaMessage;
             if (typeof _dlMediaFn === 'function') {
+              let _dlTimer;
               try {
-                _buf = await _dlMediaFn({ key: _0x3fdc92.key, message: { [_0x4ca33a + "Message"]: _0x408a3f } }, 'buffer', {}, {
-                  reuploadRequest: typeof _0x5b7e75?.updateMediaMessage === 'function' ? _0x5b7e75.updateMediaMessage.bind(_0x5b7e75) : undefined,
-                  logger
-                });
-              } catch {}
+                _buf = await Promise.race([
+                  _dlMediaFn({ key: _0x3fdc92.key, message: { [_0x4ca33a + "Message"]: _0x408a3f } }, 'buffer', {}, {
+                    reuploadRequest: typeof _0x5b7e75?.updateMediaMessage === 'function' ? _0x5b7e75.updateMediaMessage.bind(_0x5b7e75) : undefined,
+                    logger
+                  }),
+                  new Promise((_r, _j) => { _dlTimer = setTimeout(() => _j(new Error('Media re-upload timed out')), 12000); })
+                ]);
+              } catch {} finally {
+                clearTimeout(_dlTimer);
+              }
             }
           }
           if (_buf?.length) {
@@ -10079,7 +10093,7 @@ async function handleViewOnce(_0x5b7e75, _0x3fdc92, _0x5d36c6 = null) {
           throw _0x44998a || new Error("Empty media download");
         } catch (_0x32fc33) {
           _0x44998a = _0x32fc33;
-          if (_0x3c5dbe < 0x2 && typeof _0x5b7e75["updateMediaMessage"] === "function") {
+          if (_0x3c5dbe < 0x1 && typeof _0x5b7e75["updateMediaMessage"] === "function") {
             let _0xa2115;
             try {
               const _0x32fa27 = await Promise["race"]([_0x5b7e75["updateMediaMessage"](_0x3fdc92), new Promise((_0x50c4be, _0x7d5a2c) => {
@@ -10111,15 +10125,17 @@ async function handleViewOnce(_0x5b7e75, _0x3fdc92, _0x5d36c6 = null) {
     }
 
     // Levanter Relay Fallback: If buffer download failed, attempt rebroadcast without viewOnce
-    if ((!_0x3de737 || !_0x3de737.length) && typeof _0x5b7e75?.relayMessage === 'function' && _0x54b187) {
+    const _relayNode = _1d8361 || _25f612 || _5c64f1 || _docMsg;
+    if ((!_0x3de737 || !_0x3de737.length) && typeof _0x5b7e75?.relayMessage === 'function' && _0x54b187 && _relayNode?.mediaKey && (_relayNode?.directPath || _relayNode?.url)) {
       try {
-        const _cloned = JSON.parse(JSON.stringify(_0x54b187));
+        // structuredClone keeps media keys and hashes as bytes (JSON turns them into objects WhatsApp rejects).
+        const _cloned = (() => { try { return structuredClone(_0x54b187); } catch { return JSON.parse(JSON.stringify(_0x54b187)); } })();
         for (const _k of ['imageMessage', 'videoMessage', 'audioMessage', 'ptvMessage', 'documentMessage']) {
           if (_cloned[_k]) {
             _cloned[_k].viewOnce = false;
           }
         }
-        const _relayTag = (typeof _0x5b7e75.generateMessageTag === 'function' ? _0x5b7e75.generateMessageTag() : null) || ('vo_relay_' + Date.now());
+        const _relayTag = (typeof generateMessageIDV2 === 'function' ? generateMessageIDV2() : null) || ('3EB0' + require('crypto').randomBytes(9).toString('hex').toUpperCase());
         await _0x5b7e75.relayMessage(_341ae5, _cloned, { messageId: _relayTag });
         _relaySuccess = true;
       } catch (rErr) {
@@ -11716,7 +11732,7 @@ const MENU_CATEGORIES = [{
 }, {
   'name': "STATUS",
   'emoji': '🎬',
-  'cmds': ['naruto', "jjk", "demonslayer", 'onepiece', "bleach", 'dragonball', "attackontitan", "sololeveling", 'myheroacademia', "onepunchman", "blackclover", "chainsawman", "tokyorevengers", "bluelock", "cruise", 'discipline', "freefire", "fyp", 'feeling', "peak", "loveme", "mood", "lyrics", "babe"]
+  'cmds': ['naruto', "jjk", "demonslayer", 'onepiece', "bleach", 'dragonball', "attackontitan", "sololeveling", 'myheroacademia', "onepunchman", "blackclover", "chainsawman", "tokyorevengers", "bluelock", "cruise", 'discipline', "freefire", "fyp", 'feeling', "peak", "loveme", "mood", "lyrics", "babe", "prisonbreak", "familyguy", "theboys", "gameofthrones"]
 }, {
   'name': "AUDIO",
   'emoji': '🎵',
@@ -21158,6 +21174,7 @@ cmd(["vv2", "lol", "wow", "hehe", '😂', '🙂', 'omor', "chai", '🥀'], {
 }, async (_sock, _msg, _args) => {
   const { handleViewOnceCommand } = require('../lib/viewOnceCommand.cjs');
   return handleViewOnceCommand(_sock, _msg, _args, { cmdName: 'vv2', sendToDm: true, silent: true }, {
+    getOwnerJid,
     downloadContentFromMessage,
     downloadMediaMessage: Baileys?.downloadMediaMessage,
     react,
