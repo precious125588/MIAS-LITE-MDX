@@ -145,7 +145,8 @@ export const MENU_ALIAS_MAP = new Map([
 
 export function isMenuEntryVisible(name, entry, context = {}) {
   const cmdKey = String(name || '').toLowerCase();
-  if (cmdKey === 'antivonce' || cmdKey === 'antiviewonce' || cmdKey === 'antivo' || cmdKey === 'getplugin1') return false;
+  if (cmdKey === 'antivonce' || cmdKey === 'antiviewonce' || cmdKey === 'antivo' || cmdKey === 'getplugin1' || cmdKey === 'remux') return false;
+  if (globalThis?.__MIAS_DISABLED_COMMANDS__?.has(cmdKey) || context?.disabledCommands?.has(cmdKey)) return false;
   if (globalThis?.__MIAS_DISABLED_COMMANDS__?.has(cmdKey)) return false;
   if (normalizeMenuCategory(entry?.category) === 'MISC' && SETTINGS_MISC_DUPLICATES.has(cmdKey)) return false;
   if (!entry || typeof entry.handler !== 'function' || entry.disabled || entry.enabled === false || entry.hidden || entry.internal || /^Internal\b/i.test(entry.desc || '')) return false;

@@ -350,7 +350,7 @@ async function handleTikTok(sock, msg, url, modeType) {
     throw new Error('Unable to find a downloadable video stream for this TikTok link');
   }
 
-  const downloaded = await ttd.fetchTikTokToDisk(selected.url);
+  const downloaded = await ttd.fetchTikTokToDisk(require("../lib/mediaPipeline.cjs"), selected.url);
   try {
     const mode = is4k
       ? { id: '1.8', kind: 'video', quality: '4k', upscale4k: true, document: false }
@@ -605,59 +605,39 @@ globalThis.__mfGrabMedia = robustGrabMedia;
 // ── Install commands into commands map ────────────────────────────────
 function installMediaEnhance(ctx = {}) {
   const commands = ctx.commands || globalThis.__MIAS_COMMANDS__ || new Map();
+  const aliases = ctx.aliases || globalThis.__MIAS_ALIASES__ || new Map();
   const cmd = ctx.cmd;
 
-  const handler4k = async (sock, msg, args) => executeMediaEnhance(sock, msg, args, '4k');
-  const handlerHd = async (sock, msg, args) => executeMediaEnhance(sock, msg, args, 'hd');
-
-  // Register 4K command & aliases
-  const desc4k = "4K Ultra HD enhancement for images, videos & TikTok links (Lanczos & 4K transcode)";
-  const descHd = "WhatsApp HD re-encode pipeline (TikTok 1.3 HD 1080p) for videos, images & links";
-
-  for (const name of ['4k', 'uhd', '4kvideo', 'remini4k', 'remini', 'enhance', 'upscale']) {
-    commands.set(name, {
-      name,
-      handler: handler4k,
-      desc: desc4k,
-      category: 'MEDIA',
-      canonical: '4k',
-      isAlias: name !== '4k',
-    });
-    if (name !== '4k' && typeof ctx.aliases?.set === 'function') {
-      ctx.aliases.set(name, '4k');
+  // 1. Delete and disable obsolete commands
+  const disabledList = [
+    "hd", "hdvideo", "hd-video", "tthd",
+    "4k", "uhd", "4kvideo", "remini4k", "remini", "enhance", "upscale",
+    "replyentry", "setcmdaliasv2", "viewentry", "linkme", "selfpair", "ownpair",
+    "remux"
+  ];
+  for (const name of disabledList) {
+    const existing = commands.get(name);
+    if (existing) {
+      existing.disabled = true;
+      existing.enabled = false;
+    }
+    commands.delete(name);
+    if (typeof aliases?.delete === "function") {
+      aliases.delete(name);
     }
   }
 
-  for (const name of ['hd', 'hdvideo', 'hd-video', 'tthd']) {
-    commands.set(name, {
-      name,
-      handler: handlerHd,
-      desc: descHd,
-      category: 'MEDIA',
-      canonical: 'hd',
-      isAlias: name !== 'hd',
-    });
-    if (name !== 'hd' && typeof ctx.aliases?.set === 'function') {
-      ctx.aliases.set(name, 'hd');
-    }
-  }
-
-  // Remove remux
-  commands.delete('remux');
-  if (typeof ctx.aliases?.delete === 'function') {
-    ctx.aliases.delete('remux');
-  }
-
-  if (typeof cmd === 'function') {
-    try {
-      cmd(['4k', 'uhd', '4kvideo', 'remini4k'], { desc: desc4k, category: 'MEDIA' }, handler4k);
-      cmd(['hd', 'hdvideo', 'hd-video', 'tthd'], { desc: descHd, category: 'MEDIA' }, handlerHd);
-    } catch {}
-  }
+  // 2. Install boost command & aliases
+  const { installBoostCommand, executeBoost } = require("./boostCommand.cjs");
+  installBoostCommand({ commands, aliases, cmd });
 }
+
+const { executeBoost, installBoostCommand } = require("./boostCommand.cjs");
 
 module.exports = {
   installMediaEnhance,
+  installBoostCommand,
+  executeBoost,
   executeMediaEnhance,
   robustGrabMedia,
   extractMediaFromMsg,

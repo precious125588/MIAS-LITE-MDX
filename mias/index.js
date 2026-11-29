@@ -10858,9 +10858,13 @@ function isCommandAlias(_0x4bd68c) {
   const _0x245185 = String(_0x4bd68c || '')["toLowerCase"]()['trim']();
   return commands['get'](_0x245185)?.['isAlias'] === !![] || aliases["has"](_0x245185);
 }
-const DISABLED_COMMANDS = new Set(["freesound", "fsounddl", "nonstick", 'radio', "settheme", 'pdftotext', "test", 'applemusic-dl', "igstory-dl", "nxytmp4", "pixiv-dl", "pinterest-search-dl", "playlist", 'playstore-dl', "reddit-dl", "reels-dl", "savefrom-dl", "sfile", 'rednote', "playsearch", 'saavn-dl', "savetube", "snack", "stickerwa-dl", "tt-dl", "tt-dl2", "tt-dl3", "twit-dl2", "vimeo-dl", "web2zip", 'yt-audio', "ytmp3", 'ytv1', "zoho-dl", "ytv2", "wetv-dl", "timedadd", "cek-rekening", "cuaca", 'gempa', "hari-libur", 'kurs', 'menu3', "prakiraan", "richmode", 'qris', "kodepos", "isonline", "saweria-cek", "sholat", "tagihan-pln", "saweria-donate", "support", "musiccard", "music-card", "animelib", "animelibrefresh", "bcheck", "btnmenu", "buttonsmode", "chatbotscope", 'debug', "debugclear", "creatoroff", "ghostmode", "enhance2", "regionalindicator", "mathboldfraktur", 'invertedtext', "doods", 'dl', "igstory", "mlskin-dl", 'flowmenu', "listmenu", "listsetcmd", "listui", 'safemode', "setcreator", "setcmdaliasv2", "check", "checkuser", "chk", "activecheck", "isactive", "wacheck", "checkactive", "whatsappcheck", "setvip", 'slowmode', 'smartmenu', "textmenu", "togglemenu", "viplist", "ytmonetize", 'sfwddest', "blackpinklogo", "flagtext", "galaxywallpaper", "logomaker", "sandsummer", 'ttp2', 'yttranscript', "zhtoid", 'channelreact', "channelupdate", "channelstats", "blocked", "googledrive-dl", 'gdrive-dl', "gdrive2", "douyin-dl", 'capcut-dl', "github-dl", "gofile2", 'gofile-dl', "likee-dl", "leaktube", "mediafire-dl", "mega-dl", "pinterest-dl", 'soundcloud-dl', "spotify-dl", "threads-dl", 'twit-dl', "video-dl", "postgc", "debugtail", "welcomedm", "flag3dtext", "channelinfo", "ig-dl", "ig-dl2", "igdl2", 'dropcase', "eval", "shell", "sysinfo", "run", "exec", "getcmd", "listeval", "removeval", "unvip", "removevip", "revokevip", "writefile", 'setfooter', "footer", "setemoji", "welcome", "setwelcome", 'goodbye', "setgoodbye", "anticall", "antidial", "blockcalls", "antilink", 'linkguard', 'urlguard', "safelink", "statusmention", "smention", "antidelete", "antidel", "nodelete", "antidstatus", 'antiedit', 'antied', 'noedit', "autoreact", 'autolike', "cmdreact", 'autoblock', "blockall", 'autoview', "viewstatus", "chatbot", "autochat", 'autoreply', "autorecording", "autotyping", 'online', 'alwaysonline', "antibug", "antibomb", "antifreeze", 'antihang', "antimention", 'antitag', "antigroupmention", "antitagall", 'antiping', 'antivo', "antiviewonce", "antivonce", "antiviewoncetoggle", "stealthvo", "autobio"]);
+const DISABLED_COMMANDS = new Set(["freesound", "fsounddl", "nonstick", 'radio', "settheme", 'pdftotext', "test", 'applemusic-dl', "igstory-dl", "nxytmp4", "pixiv-dl", "pinterest-search-dl", "playlist", 'playstore-dl', "reddit-dl", "reels-dl", "savefrom-dl", "sfile", 'rednote', "playsearch", 'saavn-dl', "savetube", "snack", "stickerwa-dl", "tt-dl", "tt-dl2", "tt-dl3", "twit-dl2", "vimeo-dl", "web2zip", 'yt-audio', "ytmp3", 'ytv1', "zoho-dl", "ytv2", "wetv-dl", "timedadd", "cek-rekening", "cuaca", 'gempa', "hari-libur", 'kurs', 'menu3', "prakiraan", "richmode", 'qris', "kodepos", "isonline", "saweria-cek", "sholat", "tagihan-pln", "saweria-donate", "support", "musiccard", "music-card", "animelib", "animelibrefresh", "bcheck", "btnmenu", "buttonsmode", "chatbotscope", 'debug', "debugclear", "creatoroff", "ghostmode", "enhance2", "regionalindicator", "mathboldfraktur", 'invertedtext', "doods", 'dl', "igstory", "mlskin-dl", 'flowmenu', "listmenu", "listsetcmd", "listui", 'safemode', "setcreator", "setcmdaliasv2", "check", "checkuser", "chk", "activecheck", "isactive", "wacheck", "checkactive", "whatsappcheck", "setvip", 'slowmode', 'smartmenu', "textmenu", "togglemenu", "viplist", "ytmonetize", 'sfwddest', "blackpinklogo", "flagtext", "galaxywallpaper", "logomaker", "sandsummer", 'ttp2', 'yttranscript', "zhtoid", 'channelreact', "channelupdate", "channelstats", "blocked", "googledrive-dl", 'gdrive-dl', "gdrive2", "douyin-dl", 'capcut-dl', "github-dl", "gofile2", 'gofile-dl', "likee-dl", "leaktube", "mediafire-dl", "mega-dl", "pinterest-dl", 'soundcloud-dl', "spotify-dl", "threads-dl", 'twit-dl', "video-dl", "postgc", "debugtail", "welcomedm", "flag3dtext", "channelinfo", "ig-dl", "ig-dl2", "igdl2", 'dropcase', "eval", "shell", "sysinfo", "run", "exec", "getcmd", "listeval", "removeval", "unvip", "removevip", "revokevip", "writefile", 'setfooter', "footer", "setemoji", "welcome", "setwelcome", 'goodbye', "setgoodbye", "anticall", "antidial", "blockcalls", "antilink", 'linkguard', 'urlguard', "safelink", "statusmention", "smention", "antidelete", "antidel", "nodelete", "antidstatus", 'antiedit', 'antied', 'noedit', "autoreact", 'autolike', "cmdreact", 'autoblock', "blockall", 'autoview', "viewstatus", "chatbot", "autochat", 'autoreply', "autorecording", "autotyping", 'online', 'alwaysonline', "antibug", "antibomb", "antifreeze", 'antihang', "antimention", 'antitag', "antigroupmention", "antitagall", 'antiping', 'antivo', "antiviewonce", "antivonce", "antiviewoncetoggle", "stealthvo", "autobio", "replyentry", "viewentry", "linkme", "selfpair", "ownpair", "hd", "hdvideo", "hd-video", "tthd", "4k", "4kvideo", "uhd", "remini4k", "upscale"]);
 // Permanently disabled command names and all known aliases; registered before menus are built.
-for (const _disabledCleanupName of ["setcmdaliasv2", "check", "checkuser", "chk", "activecheck", "isactive", "wacheck", "checkactive", "whatsappcheck"]) {
+for (const _disabledCleanupName of [
+  "setcmdaliasv2", "check", "checkuser", "chk", "activecheck", "isactive", "wacheck", "checkactive", "whatsappcheck",
+  "replyentry", "viewentry", "linkme", "selfpair", "ownpair",
+  "hd", "hdvideo", "hd-video", "tthd", "4k", "4kvideo", "uhd", "remini4k", "upscale"
+]) {
   DISABLED_COMMANDS.add(_disabledCleanupName);
 }
 const DUPLICATE_DOWNLOAD_ALIASES = {
@@ -11844,7 +11848,7 @@ const MENU_CATEGORIES = [{
 }, {
   'name': "OWNER",
   'emoji': '🔐',
-  'cmds': ["autobio", "autoreact", "cmdreact", 'autoview', "autolike", "antivo", 'antiviewoncetoggle', "stealthvo", 'bcheck', "bancheck", "setcmd", 'removecmd', "listsetcmd", "inbox", 'viewentry', "replyentry", "delentry", 'clearinbox', "mode", "restart", "broadcast", "slowmode", "safemode", "ghostmode", "ban", 'unban', "banuser", "listban", "checkban", 'isban', "isbanned", "setsudo", "delsudo", "listsudo", "autotyping", "autorecording", "tostatus", "togc", "checkupdate", 'update', "mygroups", "newgroup2", "antibomb", 'antibug', "anticall", 'antidial', "antifreeze", 'antihang', "autochat", "autoreply", "chatbotscope", 'chatscope', "smention", "statusmention", 'reactme', 'areact', "logs", "console", "debug2", 'buttonsmode', "buttons", "btnmode", "button", "buttonsui", "btnmenu", "btnlistmenu", "buttonmenu", "menumode", "menutoggle", 'togglemenu', "switchmenu", "smartmenu", "plaintextmenu", "textmenu", "radiomenu", "txmenu", 'listmenu', "listmenuui", "listui", "flowmenu", "flowui", 'interactivelist', "interactivemenu", "safemode"]
+  'cmds': ["autobio", "autoreact", "cmdreact", 'autoview', "autolike", "antivo", 'antiviewoncetoggle', "stealthvo", 'bcheck', "bancheck", "setcmd", 'removecmd', "listsetcmd", "inbox", "delentry", 'clearinbox', "mode", "restart", "broadcast", "slowmode", "safemode", "ghostmode", "ban", 'unban', "banuser", "listban", "checkban", 'isban', "isbanned", "setsudo", "delsudo", "listsudo", "autotyping", "autorecording", "tostatus", "togc", "checkupdate", 'update', "mygroups", "newgroup2", "antibomb", 'antibug', "anticall", 'antidial', "antifreeze", 'antihang', "autochat", "autoreply", "chatbotscope", 'chatscope', "smention", "statusmention", 'reactme', 'areact', "logs", "console", "debug2", 'buttonsmode', "buttons", "btnmode", "button", "buttonsui", "btnmenu", "btnlistmenu", "buttonmenu", "menumode", "menutoggle", 'togglemenu', "switchmenu", "smartmenu", "plaintextmenu", "textmenu", "radiomenu", "txmenu", 'listmenu', "listmenuui", "listui", "flowmenu", "flowui", 'interactivelist', "interactivemenu", "safemode"]
 }, {
   'name': "SEARCH",
   'emoji': '🔍',
@@ -21820,8 +21824,23 @@ cmd("fetch", {
     console.warn("[statusGroupCard] fetch target status error:", e?.message || e);
   }
   if (!_0x56cfe6["length"]) {
-    await sendReply(_0x5317f0, _0x23a583, "Usage: " + CONFIG["PREFIX"] + "fetch <url | number>");
+    await sendReply(_0x5317f0, _0x23a583, "Usage: " + CONFIG["PREFIX"] + "fetch <url | search query | number>");
     return;
+  }
+  const _fetchRawText = _0x56cfe6.join(' ').trim();
+  const _isTtUrl = /https?:\/\/(?:[a-zA-Z0-9_-]+\.)?(?:tiktok\.com|tikwm\.com)\//i.test(_fetchRawText);
+  const _isSearchQuery = !/^https?:\/\/[^\s]+$/i.test(_fetchRawText) && (_fetchRawText.includes(' ') || _fetchRawText.includes('#') || !/^[a-zA-Z0-9-]+\.[a-zA-Z]{2,}(?:\/.*)?$/i.test(_fetchRawText));
+  if (_isTtUrl || _isSearchQuery) {
+    try {
+      const { handleTikTokSearchFetch } = require('./features/tiktokSearchFetch.cjs');
+      const handled = await handleTikTokSearchFetch(_0x5317f0, _0x23a583, _fetchRawText);
+      if (handled) return;
+    } catch (ttErr) {
+      console.error('[fetch tiktok search error]', ttErr?.message || ttErr);
+      await react(_0x5317f0, _0x23a583, '❌');
+      await sendReply(_0x5317f0, _0x23a583, "❌ TikTok fetch failed: " + (ttErr?.message || ttErr));
+      return;
+    }
   }
   await react(_0x5317f0, _0x23a583, '🌐');
   let _0x3b2584 = _0x56cfe6[0x0]['trim']();
@@ -63474,7 +63493,10 @@ function __miasApplyMaintenance(_0x9cd5, _0x3470ab, _0x426e6f) {
     }
     _0x4f01b7["disabled"] = !![];
     _0x4f01b7["enabled"] = ![];
-    _0x9cd5["set"](_0x2db4a0, _0x4f01b7);
+    _0x9cd5["delete"](_0x2db4a0);
+    if (typeof _0x3470ab?.delete === "function") {
+      _0x3470ab.delete(_0x2db4a0);
+    }
     _0x2ba559["disabled"]["push"](_0x2db4a0);
   }
   for (const [_0x38b7ef, _0x3f75be] of Object["entries"](DUPLICATE_DOWNLOAD_ALIASES)) {
@@ -63577,6 +63599,11 @@ function __miasApplyMaintenance(_0x9cd5, _0x3470ab, _0x426e6f) {
 }
 globalThis["__MIAS_DISABLED__"] = isCommandDisabled;
 globalThis["__MIAS_DISABLED_COMMANDS__"] = DISABLED_COMMANDS;
+try {
+  require("./features/boostCommand.cjs").installBoostCommand({ commands, aliases, cmd });
+} catch (e) {
+  console.warn("[boostCommand] registration error:", e?.message || e);
+}
 __miasApplyMaintenance(commands, aliases, MENU_CATEGORIES);
 // Re-add aliases saved with .addalias (after every command is registered).
 try {

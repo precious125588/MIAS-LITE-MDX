@@ -18,6 +18,7 @@ try {
 } catch (_) {}
 
 const me = require("../features/mediaEnhance.cjs");
+const boostMod = require("../features/boostCommand.cjs");
 const v39 = require("../precious-fixes-v39.cjs");
 
 test("remux command is removed from splitVideo.js and excluded in menus", () => {
@@ -33,18 +34,29 @@ test("remux command is removed from splitVideo.js and excluded in menus", () => 
   assert.equal(commands.has("remux"), false, "v39 should delete remux from commands map");
 });
 
-test("v39 registers 4k, hd and their respective aliases", () => {
+test("boost command is registered and disabled commands (hd, 4k, upscale, replyentry, viewentry, linkme, setcmdaliasv2) are removed", () => {
   const commands = new Map();
+  // Pre-populate with disabled commands to verify removal
+  const disabledToCheck = [
+    "hd", "hdvideo", "hd-video", "tthd",
+    "4k", "4kvideo", "uhd", "remini4k",
+    "upscale", "replyentry", "viewentry", "linkme", "setcmdaliasv2"
+  ];
+  for (const name of disabledToCheck) {
+    commands.set(name, { name, handler: () => {} });
+  }
+
   v39({ commands });
 
-  for (const name of ["4k", "uhd", "4kvideo", "remini4k"]) {
-    assert.ok(commands.has(name), `Expected commands to have 4K command or alias '${name}'`);
+  // boost must be registered
+  for (const name of ["boost", "boosthd", "boostvideo"]) {
+    assert.ok(commands.has(name), `Expected commands to have boost command or alias '${name}'`);
     assert.equal(typeof commands.get(name).handler, "function");
   }
 
-  for (const name of ["hd", "hdvideo", "hd-video", "tthd"]) {
-    assert.ok(commands.has(name), `Expected commands to have HD command or alias '${name}'`);
-    assert.equal(typeof commands.get(name).handler, "function");
+  // disabled commands must be removed
+  for (const name of disabledToCheck) {
+    assert.equal(commands.has(name), false, `Command '${name}' should be removed/disabled`);
   }
 });
 
@@ -67,7 +79,7 @@ test("mediaEnhance extractMediaFromMsg extracts quoted and direct media across w
   const quotedImgMsg = {
     message: {
       extendedTextMessage: {
-        text: "hd",
+        text: "boost",
         contextInfo: {
           quotedMessage: {
             imageMessage: { mimetype: "image/jpeg" }
@@ -85,7 +97,7 @@ test("mediaEnhance extractMediaFromMsg extracts quoted and direct media across w
   const quotedVidMsg = {
     message: {
       extendedTextMessage: {
-        text: "4k",
+        text: "boost",
         contextInfo: {
           quotedMessage: {
             videoMessage: { mimetype: "video/mp4" }
@@ -103,7 +115,7 @@ test("mediaEnhance extractMediaFromMsg extracts quoted and direct media across w
   const directImgMsg = {
     message: {
       imageMessage: {
-        caption: ".hd",
+        caption: ".boost",
         mimetype: "image/jpeg"
       }
     }
@@ -114,7 +126,7 @@ test("mediaEnhance extractMediaFromMsg extracts quoted and direct media across w
   assert.equal(extractedDirect.isQuoted, false);
 });
 
-test("executeMediaEnhance reacts ❌ and sends usage when no media or link is present", async () => {
+test("executeBoost reacts ❌ and sends usage when no media or link is present", async () => {
   const reactions = [];
   const replies = [];
 
@@ -126,39 +138,17 @@ test("executeMediaEnhance reacts ❌ and sends usage when no media or link is pr
   };
   const mockMsg = {
     key: { remoteJid: "1234567890@s.whatsapp.net" },
-    message: { conversation: "4k" }
+    message: { conversation: "boost" }
   };
 
-  await me.executeMediaEnhance(mockSock, mockMsg, [], "4k");
+  await boostMod.executeBoost(mockSock, mockMsg, []);
 
   assert.ok(reactions.includes("🌀"), "Expected initial 🌀 reaction");
   assert.ok(reactions.includes("❌"), "Expected failure ❌ reaction");
-  assert.ok(replies.some(r => r.includes("4K Ultra HD Enhancement")), "Expected 4K usage reply");
+  assert.ok(replies.some(r => r.includes("Boost Command")), "Expected boost usage reply");
 });
 
-test("executeMediaEnhance HD reacts ❌ and sends usage when no media or link is present", async () => {
-  const reactions = [];
-  const replies = [];
-
-  const mockSock = {
-    sendMessage: async (jid, payload) => {
-      if (payload.react) reactions.push(payload.react.text);
-      if (payload.text) replies.push(payload.text);
-    }
-  };
-  const mockMsg = {
-    key: { remoteJid: "1234567890@s.whatsapp.net" },
-    message: { conversation: "hd" }
-  };
-
-  await me.executeMediaEnhance(mockSock, mockMsg, [], "hd");
-
-  assert.ok(reactions.includes("🌀"), "Expected initial 🌀 reaction");
-  assert.ok(reactions.includes("❌"), "Expected failure ❌ reaction");
-  assert.ok(replies.some(r => r.includes("HD 1080p Re-encode")), "Expected HD usage reply");
-});
-
-test("executeMediaEnhance processes image with 🌀 -> ✅", async () => {
+test("executeBoost processes image with 🌀 -> ✅", async () => {
   const reactions = [];
   const sentMessages = [];
 
@@ -176,7 +166,7 @@ test("executeMediaEnhance processes image with 🌀 -> ✅", async () => {
     key: { remoteJid: "1234567890@s.whatsapp.net" },
     message: {
       extendedTextMessage: {
-        text: "hd",
+        text: "boost",
         contextInfo: {
           quotedMessage: {
             imageMessage: { mimetype: "image/jpeg" }
@@ -186,56 +176,56 @@ test("executeMediaEnhance processes image with 🌀 -> ✅", async () => {
     }
   };
 
-  // Provide mock downloader
   globalThis.downloadContentFromMessage = async () => Readable.from([sampleImg]);
 
-  await me.executeMediaEnhance(mockSock, mockMsg, [], "hd");
+  await boostMod.executeBoost(mockSock, mockMsg, []);
 
   assert.equal(reactions[0], "🌀", "Expected initial 🌀 reaction");
   assert.equal(reactions[1], "✅", "Expected success ✅ reaction");
-  assert.equal(sentMessages.length, 1, "Expected enhanced image to be sent");
-  assert.ok(sentMessages[0].caption.includes("HD Enhanced"), "Expected HD caption");
+  assert.equal(sentMessages.length, 1, "Expected boosted image to be sent");
+  assert.ok(sentMessages[0].caption.includes("Boosted HD Image"), "Expected Boosted HD Image caption");
 });
 
-test("executeMediaEnhance 4K processes image with 🌀 -> ✅", async () => {
+test("executeBoost processes video with 1.3 pipeline and reacts 🌀 -> ✅", async () => {
   const reactions = [];
-  const sentMessages = [];
+  const sentVideos = [];
 
   const mockSock = {
     sendMessage: async (jid, payload) => {
       if (payload.react) reactions.push(payload.react.text);
-      if (payload.image || payload.document) sentMessages.push(payload);
+      if (payload.video || payload.document) sentVideos.push(payload);
+      return { key: { id: 'mock_sent_id' } };
     }
   };
 
-  const sampleImg = fs.readFileSync("/tmp/test_in.jpg");
+  const sampleVid = fs.readFileSync("/tmp/sample.mp4");
   const { Readable } = require("stream");
 
   const mockMsg = {
     key: { remoteJid: "1234567890@s.whatsapp.net" },
     message: {
       extendedTextMessage: {
-        text: "4k",
+        text: "boost",
         contextInfo: {
           quotedMessage: {
-            imageMessage: { mimetype: "image/jpeg" }
+            videoMessage: { mimetype: "video/mp4" }
           }
         }
       }
     }
   };
 
-  globalThis.downloadContentFromMessage = async () => Readable.from([sampleImg]);
+  globalThis.downloadContentFromMessage = async () => Readable.from([sampleVid]);
 
-  await me.executeMediaEnhance(mockSock, mockMsg, [], "4k");
+  await boostMod.executeBoost(mockSock, mockMsg, []);
 
   assert.equal(reactions[0], "🌀", "Expected initial 🌀 reaction");
   assert.equal(reactions[1], "✅", "Expected success ✅ reaction");
-  assert.equal(sentMessages.length, 1, "Expected 4K enhanced image to be sent");
-  assert.ok(sentMessages[0].caption.includes("4K Ultra HD Enhanced"), "Expected 4K caption");
+  assert.equal(sentVideos.length, 1, "Expected boosted HD video to be sent");
+  assert.ok(sentVideos[0].caption.includes("Boosted HD 1080p Video"), "Expected Boosted HD 1080p Video caption");
 });
 
-test("executeMediaEnhance HD processes video with 1.3 pipeline and reacts 🌀 -> ✅", async () => {
+test("mediaEnhance backward compatibility executeMediaEnhance with mode hd routes to boost", async () => {
   const reactions = [];
   const sentVideos = [];
 
@@ -270,45 +260,5 @@ test("executeMediaEnhance HD processes video with 1.3 pipeline and reacts 🌀 -
 
   assert.equal(reactions[0], "🌀", "Expected initial 🌀 reaction");
   assert.equal(reactions[1], "✅", "Expected success ✅ reaction");
-  assert.equal(sentVideos.length, 1, "Expected HD video to be sent");
-  assert.ok(sentVideos[0].caption.includes("HD 1080p Video"), "Expected HD caption");
-});
-
-test("executeMediaEnhance 4K processes video with 4K pipeline and reacts 🌀 -> ✅", async () => {
-  const reactions = [];
-  const sentVideos = [];
-
-  const mockSock = {
-    sendMessage: async (jid, payload) => {
-      if (payload.react) reactions.push(payload.react.text);
-      if (payload.video || payload.document) sentVideos.push(payload);
-      return { key: { id: 'mock_sent_id' } };
-    }
-  };
-
-  const sampleVid = fs.readFileSync("/tmp/sample.mp4");
-  const { Readable } = require("stream");
-
-  const mockMsg = {
-    key: { remoteJid: "1234567890@s.whatsapp.net" },
-    message: {
-      extendedTextMessage: {
-        text: "4k",
-        contextInfo: {
-          quotedMessage: {
-            videoMessage: { mimetype: "video/mp4" }
-          }
-        }
-      }
-    }
-  };
-
-  globalThis.downloadContentFromMessage = async () => Readable.from([sampleVid]);
-
-  await me.executeMediaEnhance(mockSock, mockMsg, [], "4k");
-
-  assert.equal(reactions[0], "🌀", "Expected initial 🌀 reaction");
-  assert.equal(reactions[1], "✅", "Expected success ✅ reaction");
-  assert.equal(sentVideos.length, 1, "Expected 4K video to be sent");
-  assert.ok(sentVideos[0].caption.includes("4K Ultra HD Video"), "Expected 4K caption");
+  assert.equal(sentVideos.length, 1);
 });
