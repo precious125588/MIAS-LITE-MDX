@@ -933,21 +933,75 @@ function clearReactDelayed(sock, msg, delayMs = 2500, P = null) {
 
 // ── Bot intro audio and greeting ─────────────────────────────────────────
 const BOT_AUDIO_PATH = path.join(__dirname, 'assets', 'bot_audio.mp3');
-let _botAudioCache = null;
+// Every hi/yo/yoo/bot reply picks one of these at random.
+const BOT_AUDIO_SOURCES = [
+  { id: 'local', file: BOT_AUDIO_PATH },
+  { id: 'catbox-fdkdfh', url: 'https://files.catbox.moe/fdkdfh.mp3' },
+];
+const _botAudioCache = new Map();   // id -> Buffer
+const _botAudioLoading = new Map(); // id -> Promise<Buffer|null>
+let _lastBotAudioId = null;
 
-async function getBotAudioBuffer() {
-  if (_botAudioCache && _botAudioCache.length > 1000) return _botAudioCache;
-  try {
-    if (fs.existsSync(BOT_AUDIO_PATH)) {
-      const buf = await fs.promises.readFile(BOT_AUDIO_PATH);
-      if (buf.length > 1000) {
-        _botAudioCache = buf;
-        return buf;
+function isMp3Buffer(buf) {
+  if (!Buffer.isBuffer(buf) || buf.length < 1000) return false;
+  return buf.slice(0, 3).toString('latin1') === 'ID3' || (buf[0] === 0xff && (buf[1] & 0xe0) === 0xe0);
+}
+
+async function fetchAudioUrl(url) {
+  const axios = require('axios');
+  let lastErr;
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    try {
+      const res = await axios.get(url, {
+        responseType: 'arraybuffer', timeout: 20000, maxContentLength: 16 * 1024 * 1024,
+        headers: { 'User-Agent': 'Mozilla/5.0' },
+      });
+      const buf = Buffer.from(res.data);
+      if (isMp3Buffer(buf)) return buf;
+      lastErr = new Error('downloaded file is not an mp3');
+    } catch (e) { lastErr = e; }
+    await new Promise(r => setTimeout(r, 800 * attempt));
+  }
+  throw lastErr || new Error('audio download failed');
+}
+
+async function loadBotAudio(src) {
+  const cached = _botAudioCache.get(src.id);
+  if (cached) return cached;
+  if (_botAudioLoading.has(src.id)) return _botAudioLoading.get(src.id);
+  const job = (async () => {
+    try {
+      let buf = null;
+      if (src.file) {
+        if (fs.existsSync(src.file)) buf = await fs.promises.readFile(src.file);
+      } else if (src.url) {
+        buf = await fetchAudioUrl(src.url);
       }
+      if (buf && buf.length > 1000) { _botAudioCache.set(src.id, buf); return buf; }
+    } catch (e) {
+      console.warn('[bot-audio] could not load ' + src.id + ':', e?.message || e);
     }
-  } catch {}
+    return null;
+  })().finally(() => _botAudioLoading.delete(src.id));
+  _botAudioLoading.set(src.id, job);
+  return job;
+}
+
+// Random pick (never the same clip twice in a row when there is a choice);
+// if the picked clip can't load, the other one is used so a reply never fails.
+async function getBotAudioBuffer() {
+  const pool = BOT_AUDIO_SOURCES.filter(s => s.id !== _lastBotAudioId);
+  const first = (pool.length ? pool : BOT_AUDIO_SOURCES)[Math.floor(Math.random() * (pool.length || BOT_AUDIO_SOURCES.length))];
+  const order = [first, ...BOT_AUDIO_SOURCES.filter(s => s !== first)];
+  for (const src of order) {
+    const buf = await loadBotAudio(src);
+    if (buf) { _lastBotAudioId = src.id; return buf; }
+  }
   return null;
 }
+
+// Warm the cache at boot so the first hi gets an instant reply.
+setTimeout(() => { for (const s of BOT_AUDIO_SOURCES) loadBotAudio(s).catch(() => {}); }, 5000).unref?.();
 
 function isOwnerMessage(sock, msg) {
   if (!msg || !msg.key) return false;
@@ -1005,7 +1059,7 @@ function hasHandledMsg(msg) {
   return false;
 }
 
-async function handleBotAudio(sock, msg, P = null) {
+async function handleBotAudio(sock, msg, P = null, opts = {}) {
   const jid = msg?.key?.remoteJid;
   if (!sock || !jid) return;
   // hi and bot only answer in direct messages, never in groups.
@@ -1013,6 +1067,12 @@ async function handleBotAudio(sock, msg, P = null) {
   if (hasHandledMsg(msg)) return;
 
   await doReact(sock, msg, '🌀', P);
+  // hi / yo / yoo: answer "xup" first, then the audio.
+  if (opts.greet) {
+    await sock.sendMessage(jid, { text: 'xup' }, { quoted: msg }).catch((e) => {
+      console.warn('[bot-audio] xup reply failed:', e?.message || e);
+    });
+  }
   try {
     const audio = await getBotAudioBuffer();
     if (!audio || audio.length < 1000) {
@@ -1064,7 +1124,8 @@ function attachSocket(sock) {
         ).trim();
         if (!text) continue;
 
-        const isHi = /^[.!\/#$]?\s*hi(?:[\s!.,~]|$)/i.test(text);
+        // hi, yo and yoo are all the same greeting.
+        const isHi = /^[.!\/#$]?\s*(?:hi|yoo|yo)(?:[\s!.,~]|$)/i.test(text);
         const isBot = /^[.!\/#$]?\s*bot(?:[\s!.,~]|$)/i.test(text);
         if (!isHi && !isBot) continue;
 
@@ -1073,7 +1134,7 @@ function attachSocket(sock) {
           continue;
         }
 
-        await handleBotAudio(sock, msg, null);
+        await handleBotAudio(sock, msg, null, { greet: isHi && !isBot });
       }
     } catch {}
   });

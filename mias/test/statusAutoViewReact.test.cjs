@@ -94,10 +94,20 @@ console.log('Testing Auto View Status & Auto React Status logic...');
     'React filter must not be coupled to view filter (_0x72b4b2 || removed)'
   );
 
-  // Verify reaction fallback is present
+  // Verify the reaction retries on a second addressing route (PN) when the first fails
   assert(
-    code.includes("sender JID fallback"),
-    'Direct sender JID fallback must be present when broadcast reaction fails'
+    code.includes("_statusRoutes") && code.includes("'statusJidList': _route.list"),
+    'Status reaction must retry across addressing routes when the first one fails'
+  );
+  // statusJidList must never mix author PN and LID in a single list
+  assert(
+    code.includes("[_authorAddr, _authorIsLid ? (_meLid || _mePn) : _mePn]"),
+    'statusJidList must be [author, me] in one addressing mode'
+  );
+  // statuses must bypass the flood filters
+  assert(
+    code.includes('_0x4b5990 === "status@broadcast"'),
+    'Per-chat flood filter must not drop statuses'
   );
 
   // Verify deduplication is present

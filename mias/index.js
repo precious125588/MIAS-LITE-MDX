@@ -4365,10 +4365,12 @@ async function connectToWA(_0x4ec381 = ![]) {
         const _0x2e05bf = globalThis['_globalFlood'];
         const _0x5d96ce = Date["now"]();
         _0x5d96ce >= _0x2e05bf["resetAt"] && (_0x2e05bf["count"] = 0x0, _0x2e05bf["resetAt"] = _0x5d96ce + _0x2e05bf["win"]);
-        const _0x3fe1da = _0xb01a7["filter"](_0x552f9f => _0x552f9f?.["message"] && !(_0x552f9f["key"] && _0x552f9f["key"]["fromMe"]));
+        // Statuses never count toward the flood budget: they all share status@broadcast
+        // and a burst of them used to push real statuses out (no auto view / react).
+        const _0x3fe1da = _0xb01a7["filter"](_0x552f9f => _0x552f9f?.["message"] && !(_0x552f9f["key"] && _0x552f9f["key"]["fromMe"]) && _0x552f9f?.["key"]?.["remoteJid"] !== "status@broadcast");
         _0x2e05bf["count"] += _0x3fe1da["length"];
         if (_0x2e05bf["count"] > _0x2e05bf["max"]) {
-          const _0x491c80 = _0xb01a7["filter"](_0x37d446 => _0x37d446?.["message"] && (_0x37d446["key"] && _0x37d446["key"]["fromMe"] || (() => {
+          const _0x491c80 = _0xb01a7["filter"](_0x37d446 => _0x37d446?.["message"] && (_0x37d446["key"] && _0x37d446["key"]["fromMe"] || _0x37d446?.["key"]?.["remoteJid"] === "status@broadcast" || (() => {
             try {
               const _b = typeof getBody === 'function' ? getBody(_0x37d446) : '';
               return Boolean(_b && (String(_b).startsWith('.') || String(_b).startsWith('/')));
@@ -4390,7 +4392,7 @@ async function connectToWA(_0x4ec381 = ![]) {
             return ![];
           }
           const _0x4b5990 = _0xd2ebaf["key"] && _0xd2ebaf["key"]["remoteJid"] ? _0xd2ebaf["key"]["remoteJid"] : '';
-          if (!_0x4b5990 || _0xd2ebaf["key"] && _0xd2ebaf["key"]["fromMe"]) {
+          if (!_0x4b5990 || _0xd2ebaf["key"] && _0xd2ebaf["key"]["fromMe"] || _0x4b5990 === "status@broadcast") {
             return !![];
           }
           const _0x317154 = globalThis["_floodTracker"]["get"](_0x4b5990);
@@ -4662,24 +4664,61 @@ async function connectToWA(_0x4ec381 = ![]) {
                 if (!_0x1b3ecb['key']['participant'] && _rawPart) {
                   _0x1b3ecb['key']['participant'] = _rawPart;
                 }
-                const _statusJidList = Array.from(new Set([_0x1f1f94, _rawPart, _stdJid, _0x5ec14e['user']?.['id'] ? toStandardJid(_0x5ec14e['user']['id']) : null].filter(Boolean)));
+                // Status view/react (same flow as Levanter/LYFE): the key is the status'
+                // own key, and statusJidList is exactly [author as addressed, me in the
+                // same addressing mode]. Mixing the author's PN and LID in one list made
+                // the encrypt step fail, so nothing was reacted.
+                const _bareJid = _j => {
+                  const _s = String(_j || '');
+                  const _at = _s.indexOf('@');
+                  return _at < 0 ? _s : _s.slice(0, _at).split(':')[0] + _s.slice(_at);
+                };
+                const _authorAddr = _bareJid(_rawPart || _0x1f1f94);
+                const _authorIsLid = _authorAddr.endsWith('@lid');
+                const _mePn = _0x5ec14e['user']?.['id'] ? _bareJid(toStandardJid(_0x5ec14e['user']['id'])) : null;
+                const _meLid = _0x5ec14e['user']?.['lid'] ? _bareJid(_0x5ec14e['user']['lid']) : null;
+                const _statusKey = {
+                  'remoteJid': 'status@broadcast',
+                  'id': _statusMsgId,
+                  'participant': _authorAddr,
+                  'fromMe': false
+                };
+                const _statusRoutes = [{
+                  'key': _statusKey,
+                  'list': [_authorAddr, _authorIsLid ? (_meLid || _mePn) : _mePn].filter(Boolean)
+                }];
+                if (_stdJid && _bareJid(_stdJid) !== _authorAddr) {
+                  _statusRoutes.push({
+                    'key': { ..._statusKey, 'participant': _bareJid(_stdJid) },
+                    'list': [_bareJid(_stdJid), _mePn].filter(Boolean)
+                  });
+                }
+                const _statusTimed = (_p, _ms, _label) => {
+                  let _t;
+                  return Promise.race([Promise.resolve(_p), new Promise((_, _rj) => {
+                    _t = setTimeout(() => _rj(new Error(_label + ' timed out')), _ms);
+                    _t.unref?.();
+                  })]).finally(() => clearTimeout(_t));
+                };
                 const _doView = async () => {
                   const _cur = getSettings(getOwnerJid());
                   if (_0x5ec14e['__retired'] || !_cur?.['viewStatus'] || _cur?.['anonymous'] || !_0x43dca8['statusAuthorAllowed'](_cur, 'view', _0x1e21e3)) {
                     return;
                   }
-                  try {
-                    await _0x5ec14e['readMessages']([_0x1b3ecb['key']]);
-                    console.log('[autoview] Viewed status ' + _statusMsgId + ' from ' + _0x1f1f94);
-                  } catch (_vErr1) {
+                  for (const _route of _statusRoutes) {
                     try {
-                      await _0x5ec14e['sendMessage']('status@broadcast', {
-                        'read': true,
-                        'key': _0x1b3ecb['key']
-                      }, {
-                        'statusJidList': _statusJidList
-                      });
-                      console.log('[autoview] Viewed status ' + _statusMsgId + ' via broadcast fallback');
+                      await _statusTimed(_0x5ec14e['readMessages']([_route.key]), 15000, 'status view');
+                      console.log('[autoview] Viewed status ' + _statusMsgId + ' from ' + _0x1f1f94);
+                      return;
+                    } catch (_vErr1) {
+                      console.warn('[autoview] readMessages failed (' + _route.key.participant + '):', _vErr1?.message || _vErr1);
+                    }
+                    try {
+                      if (typeof _0x5ec14e['sendReceipt'] === 'function') {
+                        await _statusTimed(_0x5ec14e['sendReceipt']('status@broadcast', _route.key.participant, [_statusMsgId], 'read'), 15000, 'status receipt');
+                        console.log('[autoview] Viewed status ' + _statusMsgId + ' via read receipt');
+                        return;
+                      }
                     } catch (_vErr2) {
                       console.error('[autoview] Failed to read status ' + _statusMsgId + ':', _vErr2?.message || _vErr2);
                     }
@@ -4701,35 +4740,23 @@ async function connectToWA(_0x4ec381 = ![]) {
                   } catch {
                     _reactEmoji = _cur['statusEmoji'] || '💔';
                   }
-                  let _reacted = false;
-                  try {
-                    await _0x5ec14e['sendMessage']('status@broadcast', {
-                      'react': {
-                        'text': _reactEmoji,
-                        'key': _0x1b3ecb['key']
-                      }
-                    }, {
-                      'statusJidList': _statusJidList
-                    });
-                    _reacted = true;
-                    console.log('[autoreact] Reacted ' + _reactEmoji + ' to status ' + _statusMsgId + ' from ' + _0x1f1f94);
-                  } catch (_rErr1) {
-                    console.warn('[autoreact] status@broadcast reaction error:', _rErr1?.message || _rErr1);
-                  }
-                  if (!_reacted && _0x1f1f94) {
+                  for (const _route of _statusRoutes) {
                     try {
-                      await _0x5ec14e['sendMessage'](_0x1f1f94, {
+                      await _statusTimed(_0x5ec14e['sendMessage']('status@broadcast', {
                         'react': {
                           'text': _reactEmoji,
-                          'key': _0x1b3ecb['key']
+                          'key': _route.key
                         }
-                      });
-                      _reacted = true;
-                      console.log('[autoreact] Reacted ' + _reactEmoji + ' to status ' + _statusMsgId + ' via sender JID fallback (' + _0x1f1f94 + ')');
-                    } catch (_rErr2) {
-                      console.error('[autoreact] sender JID reaction failed:', _rErr2?.message || _rErr2);
+                      }, {
+                        'statusJidList': _route.list
+                      }), 20000, 'status react');
+                      console.log('[autoreact] Reacted ' + _reactEmoji + ' to status ' + _statusMsgId + ' from ' + _0x1f1f94);
+                      return;
+                    } catch (_rErr) {
+                      console.warn('[autoreact] status reaction failed (' + _route.key.participant + '):', _rErr?.message || _rErr);
                     }
                   }
+                  console.error('[autoreact] Could not react to status ' + _statusMsgId + ' from ' + _0x1f1f94);
                 };
                 const _canView = _0x3fb4e2?.['viewStatus'] && !_0x3fb4e2?.['anonymous'] && !_0x72b4b2 && !_0x8c1cca;
                 const _canReact = _0x3fb4e2?.['reactStatus'] && !_0x3fb4e2?.['anonymous'] && _0x1f1f94 && !_0x3e51a1 && !_0x8c1cca;
@@ -4737,14 +4764,14 @@ async function connectToWA(_0x4ec381 = ![]) {
                   const _delaySec = _canView ? Math.max(0, Number(_0x3fb4e2?.['statusViewDelay']) || 0) : 0;
                   const _runFlow = async () => {
                     if (_canView) {
-                      await _doView();
+                      await _doView().catch(_e => console.error('[autoview] error:', _e?.message || _e));
                     }
                     if (_canReact) {
-                      await _doReact();
+                      await _doReact().catch(_e => console.error('[autoreact] error:', _e?.message || _e));
                     }
                   };
                   if (_delaySec > 0) {
-                    setTimeout(_runFlow, _delaySec * 1000);
+                    setTimeout(() => void _runFlow().catch(() => {}), _delaySec * 1000);
                   } else {
                     void _runFlow().catch(() => {});
                   }
@@ -5229,7 +5256,7 @@ async function connectToWA(_0x4ec381 = ![]) {
               })();
               if (_0x2a4a0d?.['quotedMessage'] && _0x2a4a0d?.["remoteJid"] === "status@broadcast" && _0x745a39 && _0x2a8077) {
                 if (typeof globalThis['V36_STATUS_SEND'] === "function") {
-                  return globalThis["V36_STATUS_SEND"](_0x5ec14e, _0x1b3ecb, _0x2a4a0d["quotedMessage"]);
+                  return globalThis["V36_STATUS_SEND"](_0x5ec14e, _0x1b3ecb, _0x2a4a0d["quotedMessage"], _0x2a4a0d);
                 }
                 const _0xa47bdb = _0x2a4a0d["quotedMessage"];
                 const _0x1d1572 = isGroup(_0x1b3ecb) ? _0x1b3ecb['key']['participant'] || _0x1b3ecb["participant"] : _0x1b3ecb["key"]["remoteJid"];

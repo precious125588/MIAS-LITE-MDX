@@ -96,8 +96,26 @@ test('attachSocket suppresses hi for owner, triggers for stranger, triggers .bot
       message: { conversation: 'hi' }
     }]
   });
-  assert.strictEqual(sent.length, 1);
+  // hi replies "xup" first, then the audio
+  assert.strictEqual(sent.length, 2);
+  assert.strictEqual(sent[0].content.text, 'xup');
+  assert.ok(Buffer.isBuffer(sent[1].content.audio));
   assert.deepStrictEqual(reactions, ['🌀', '✅']);
+
+  // 2b. yo and yoo are aliases of hi
+  for (const word of ['yo', 'yoo', 'Yoo!']) {
+    reactions = [];
+    sent = [];
+    await upsert({
+      messages: [{
+        key: { remoteJid: '999888@s.whatsapp.net', id: 'm-stranger-' + word },
+        message: { conversation: word }
+      }]
+    });
+    assert.strictEqual(sent.length, 2, word + ' must act like hi');
+    assert.strictEqual(sent[0].content.text, 'xup');
+    assert.ok(Buffer.isBuffer(sent[1].content.audio));
+  }
 
   // 3. Owner says '.bot' -> triggers audio
   reactions = [];

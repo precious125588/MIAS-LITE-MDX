@@ -249,8 +249,78 @@ module.exports = function installV36(ctx) {
   // ── 4. STATUS AUTO-SEND ("send" / "send pls" / "share" / "send boss") ────
   //     Call from your messages.upsert status-reply branch:
   //       if (globalThis.V36_STATUS_SEND && isSendKeyword) return globalThis.V36_STATUS_SEND(sock, msg, quoted);
-  globalThis.V36_STATUS_SEND = async function (sock, msg, quoted) {
+  // Unwraps status containers so the media node is found even when WhatsApp
+  // wraps the quoted status (view-once, ephemeral, caption doc, future proof).
+  const unwrapStatusNode = (node) => {
+    let cur = node;
+    for (let i = 0; i < 5 && cur; i += 1) {
+      const inner = cur.ephemeralMessage?.message || cur.viewOnceMessage?.message
+        || cur.viewOnceMessageV2?.message || cur.viewOnceMessageV2Extension?.message
+        || cur.documentWithCaptionMessage?.message || cur.futureProofMessage?.message;
+      if (!inner) break;
+      cur = inner;
+    }
+    return cur || null;
+  };
+  const hasCdnRef = (n) => Boolean(n && (n.directPath || n.url) && n.mediaKey);
+  // WhatsApp strips url/directPath from the copy of a status that rides along
+  // in a reply's contextInfo ("No valid media URL or directPath present in
+  // message"). The bot stored the full status when it arrived, so restore the
+  // CDN fields from that copy first, then fall back to a media re-upload request.
+  const resolveStatusMedia = (kind, quoted, ctxInfo) => {
+    const field = kind + "Message";
+    const quotedNode = quoted?.[field] || null;
+    const id = ctxInfo?.stanzaId;
+    let stored = null;
+    try {
+      const store = globalThis._msgRetryStore;
+      if (store && id) stored = store.get("status@broadcast|" + id) || store.get(id) || null;
+    } catch {}
+    const storedNode = unwrapStatusNode(stored)?.[field] || null;
+    if (!storedNode) return quotedNode;
+    if (!quotedNode) return storedNode;
+    return {
+      ...storedNode, ...quotedNode,
+      url: storedNode.url || quotedNode.url,
+      directPath: storedNode.directPath || quotedNode.directPath,
+      mediaKey: storedNode.mediaKey || quotedNode.mediaKey,
+      fileEncSha256: storedNode.fileEncSha256 || quotedNode.fileEncSha256,
+      fileSha256: storedNode.fileSha256 || quotedNode.fileSha256,
+      fileLength: storedNode.fileLength || quotedNode.fileLength,
+      mediaKeyTimestamp: storedNode.mediaKeyTimestamp || quotedNode.mediaKeyTimestamp,
+    };
+  };
+  // Asks the status author's phone to re-upload the media and returns the
+  // refreshed node (used when the CDN link is missing or has expired).
+  const refreshStatusMedia = async (sock, kind, node, ctxInfo) => {
+    if (typeof sock?.updateMediaMessage !== "function" || !ctxInfo?.stanzaId || !node?.mediaKey) return null;
+    const field = kind + "Message";
+    const waMsg = {
+      key: { remoteJid: "status@broadcast", id: ctxInfo.stanzaId, participant: ctxInfo.participant, fromMe: false },
+      message: { [field]: node },
+    };
+    let timer;
+    try {
+      const fresh = await Promise.race([
+        sock.updateMediaMessage(waMsg),
+        new Promise((_, rj) => { timer = setTimeout(() => rj(new Error("media re-upload timed out")), 30000); timer.unref?.(); }),
+      ]);
+      const n = fresh?.message?.[field];
+      return hasCdnRef(n) ? { ...node, ...n } : null;
+    } catch (e) {
+      console.warn("[V36_STATUS_SEND] re-upload request failed:", e?.message || e);
+      return null;
+    } finally { clearTimeout(timer); }
+  };
+
+  globalThis.V36_STATUS_SEND = async function (sock, msg, quoted, ctxInfo) {
     const chat = msg?.key?.remoteJid;
+    if (!ctxInfo) {
+      const m = msg?.message || {};
+      ctxInfo = m.extendedTextMessage?.contextInfo || m.imageMessage?.contextInfo
+        || m.videoMessage?.contextInfo || m.audioMessage?.contextInfo || m.stickerMessage?.contextInfo || {};
+    }
+    quoted = unwrapStatusNode(quoted) || quoted;
     const requester = (chat === "status@broadcast" || chat?.endsWith("@g.us"))
       ? (msg?.key?.participant || msg?.participant) : chat;
     const quietReact = async emoji => { try { await react(sock, msg, emoji); } catch {} };
@@ -284,17 +354,27 @@ module.exports = function installV36(ctx) {
         const { pipeline } = require("node:stream/promises");
         const { Transform } = require("node:stream");
         dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "mais_status_"));
-        const raw = quoted[kind + "Message"];
+        let raw = resolveStatusMedia(kind, quoted, ctxInfo);
+        if (!raw) throw new Error("Status media not found");
         const ext = ({ image: "jpg", video: "mp4", audio: "ogg", document: "bin" })[kind];
         const file = path.join(dir, "status." + ext);
         let bytes = 0;
         let downloaded = false;
         let downloadError;
-        for (let attempt = 1; attempt <= 2 && !downloaded; attempt += 1) {
+        let refreshed = false;
+        // No CDN link at all: ask for a fresh upload before the first try.
+        if (!hasCdnRef(raw)) {
+          stage = "refresh " + kind + " media";
+          const fresh = await refreshStatusMedia(sock, kind, raw, ctxInfo);
+          refreshed = true;
+          if (fresh) raw = fresh;
+          else if (!(raw.directPath || raw.url)) throw new Error("This status has expired or was deleted, so its media can't be fetched anymore.");
+        }
+        for (let attempt = 1; attempt <= 3 && !downloaded; attempt += 1) {
           bytes = 0;
           try {
             stage = `download ${kind} (attempt ${attempt})`;
-            const source = await bounded(downloadContentFromMessage(raw, kind), 30000, "Status download setup");
+            const source = await bounded(downloadContentFromMessage(raw, kind === "document" ? "document" : kind), 30000, "Status download setup");
             const limit = new Transform({ transform(chunk, encoding, done) {
               bytes += chunk.length;
               if (bytes > 2 * 1024 ** 3) return done(new Error("Status exceeds 2 GB delivery limit"));
@@ -306,8 +386,20 @@ module.exports = function installV36(ctx) {
           } catch (error) {
             downloadError = error;
             await fs.promises.rm(file, { force: true }).catch(() => {});
-            if (attempt >= 2 || !isTransientTransportError(error)) throw error;
-            await new Promise(resolve => setTimeout(resolve, 700));
+            if (attempt >= 3) throw error;
+            // Expired/forbidden CDN link (403/404/410) or a stripped link:
+            // request a fresh upload once, then retry with it.
+            const status = Number(error?.output?.statusCode || error?.statusCode || error?.status || error?.response?.status || 0);
+            const expired = [403, 404, 410].includes(status) || /directPath|valid media URL|403|404|410|gone|forbidden/i.test(String(error?.message || ""));
+            if (expired && !refreshed) {
+              refreshed = true;
+              stage = "refresh " + kind + " media";
+              const fresh = await refreshStatusMedia(sock, kind, raw, ctxInfo);
+              if (fresh) { raw = fresh; continue; }
+              throw new Error("This status has expired or was deleted, so its media can't be fetched anymore.");
+            }
+            if (!isTransientTransportError(error) && !/timed out/i.test(String(error?.message || ""))) throw error;
+            await new Promise(resolve => setTimeout(resolve, 700 * attempt));
           }
         }
         if (!downloaded) throw downloadError || new Error("Status download failed");
