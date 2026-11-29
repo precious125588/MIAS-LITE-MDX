@@ -73,138 +73,177 @@ function editsDir() {
 // already cross-listed inside both franchise files by the zip author.
 const CATEGORIES = {
   naruto:        { files: ['naruto_boruto.txt'],                    label: 'Naruto/Boruto',
+                   directEditTerm: 'narutoedit',
                    aliases: ['naruto','boruto'],
                    tags: ['naruto','boruto','narutoshippuden','narutoshipuden','borutotwobluevortex','sasuke','itachi','kakashi','obito','madara','minato','sarada','hinata','jiraiya','tsunade','kawaki','obitouchiha','madarauchiha','sasukeuchiha','itachiuchiha','kurama','painakatsuki','shisui','shisuiuchiha','narutouzumaki'] },
   jjk:           { files: ['jjk.txt','jujutsu_kaisen.txt'],         label: 'Jujutsu Kaisen',
+                   directEditTerm: 'jjkedit',
                    aliases: ['jjk','jujutsukaisen','jujutsu'],
                    tags: ['jjk','jujutsukaisen','jujustukaisen','gojo','sukuna','yuji','itadori','megumi','toji','nanami','yuta','geto','nobara','choso','hakari','kashimo'] },
   demonslayer:   { files: ['demon_slayer.txt'],                     label: 'Demon Slayer',
+                   directEditTerm: 'demonslayeredit',
                    aliases: ['demonslayer','ds','kny','kimetsunoyaiba'],
                    tags: ['demonslayer','kimetsunoyaiba','kny','tanjiro','nezuko','zenitsu','inosuke','rengoku','muzan','akaza','kokushibo','muichiro','giyu','shinobu','tengen','mitsuri','sanemi'] },
   aot:           { files: ['attack_on_titan.txt'],                  label: 'Attack on Titan',
+                   directEditTerm: 'aotedit',
                    aliases: ['aot','attackontitan','shingeki','snk'],
                    tags: ['attackontitan','aot','shingekinokyojin','snk','eren','yeager','mikasa','levi','ackerman','erwin','armin','reiner','hange'] },
   onepiece:      { files: ['one_piece.txt'],                        label: 'One Piece',
+                   directEditTerm: 'onepieceedit',
                    aliases: ['onepiece','op'],
                    tags: ['onepiece','onepieceedit','luffy','zoro','sanji','gear5','shanks','kaido','whitebeard','doflamingo','nami','usopp'] },
   dragonball:    { files: ['dragon_ball.txt'],                      label: 'Dragon Ball',
+                   directEditTerm: 'dragonballedit',
                    aliases: ['dragonball','db','dbz','dbs'],
                    tags: ['dragonball','dbz','dbs','goku','vegeta','gohan','trunks','frieza','broly','gogeta','vegito','supersaiyan','ultrainstinct'] },
   bleach:        { files: ['bleach.txt'],                           label: 'Bleach',
+                   directEditTerm: 'bleachedit',
                    aliases: ['bleach'],
                    tags: ['bleach','tybw','ichigo','aizen','byakuya','kenpachi','rukia','ulquiorra','grimmjow','yoruichi','urahara','bankai'] },
   blackclover:   { files: ['black_clover.txt'],                     label: 'Black Clover',
+                   directEditTerm: 'blackcloveredit',
                    aliases: ['blackclover','bc'],
                    tags: ['blackclover','asta','yuno','noelle','yami','mereoleona'] },
   mha:           { files: ['my_hero_academia.txt'],                 label: 'My Hero Academia',
+                   directEditTerm: 'mhaedit',
                    aliases: ['mha','myheroacademia','bnha','bokunohero'],
                    tags: ['myheroacademia','mha','bnha','bokunoheroacademia','deku','midoriya','bakugo','bakugou','todoroki','allmight','shigaraki','dabi','toga','aizawa'] },
   mushokutensei: { files: ['mushoku_tensei.txt'],                   label: 'Mushoku Tensei',
+                   directEditTerm: 'mushokutenseiedit',
                    aliases: ['mushokutensei','mt'],
                    tags: ['mushokutensei','joblessreincarnation','rudeus','roxy','sylphiette','greyrat','orsted'] },
   sololeveling:  { files: ['solo_leveling.txt'],                    label: 'Solo Leveling',
+                   directEditTerm: 'sololevelingedit',
                    aliases: ['sololeveling','sl'],
                    tags: ['sololeveling','sungjinwoo','jinwoo','shadowmonarch','igris','beru','chahaein'] },
   cote:          { files: ['classroom_of_the_elite.txt'],           label: 'Classroom of the Elite',
+                   directEditTerm: 'coteedit',
                    aliases: ['cote','classroomoftheelite'],
                    tags: ['cote','classroomoftheelite','ayanokoji','ayanokouji','kiyotaka','ryuen','horikita','sakayanagi'] },
   tomodachigame: { files: ['tomodachi_game.txt'],                   label: 'Tomodachi Game',
+                   directEditTerm: 'tomodachigameedit',
                    aliases: ['tomodachigame','tomodachi'],
                    tags: ['tomodachigame','yuuichi','yuuichikatagiri'] },
   horimiya:      { files: ['horimiya.txt'],                         label: 'Horimiya',
+                   directEditTerm: 'horimiyaedit',
                    aliases: ['horimiya'],
                    tags: ['horimiya','miyamura','horikyoko'] },
   oshinoko:      { files: ['oshi_no_ko.txt'],                       label: 'Oshi no Ko',
+                   directEditTerm: 'oshinokoedit',
                    aliases: ['oshinoko','onk'],
                    tags: ['oshinoko','aihoshino','aquahoshino','rubyhoshino','arimakana'] },
   rezero:        { files: ['re_zero.txt'],                          label: 'Re:Zero',
+                   directEditTerm: 'rezeroedit',
                    aliases: ['rezero','rz'],
                    tags: ['rezero','subarunatsuki','emilia','rem','echidna','roswaal','beatrice'] },
   vinlandsaga:   { files: ['vinland_saga.txt'],                     label: 'Vinland Saga',
+                   directEditTerm: 'vinlandsagaedit',
                    aliases: ['vinlandsaga','vinland'],
                    tags: ['vinlandsaga','vinland','thorfinn','askeladd','thorkell','canute'] },
   spiderman:     { files: ['marvel_spiderman.txt'],                 label: 'Marvel/Spider-Man',
+                   directEditTerm: 'spidermanedit',
                    aliases: ['spiderman','marvel','avengers','mcu'],
                    tags: ['spiderman','marvel','mcu','avengers','peterparker','milesmorales','tomholland','tobeymaguire','ironman','thanos','deadpool','wolverine'] },
   invincible:    { files: ['invincible.txt'],                       label: 'Invincible',
+                   directEditTerm: 'invincibleedit',
                    aliases: ['invincible'],
                    tags: ['invincible','omniman','markgrayson','viltrumite'] },
   bluelock:      { files: ['blue_lock.txt'],                        label: 'Blue Lock',
+                   directEditTerm: 'bluelockedit',
                    aliases: ['bluelock','bllk'],
                    tags: ['bluelock','bllk','isagi','bachira','chigiri','nagi','barou','itoshirin','itoshisae','shidou','kunigami','nagiseishiro','baroushoei','bluelockedit'] },
   onepunchman:   { files: ['one_punch_man.txt'],                    label: 'One Punch Man',
+                   directEditTerm: 'onepunchmanedit',
                    aliases: ['onepunchman','opm'],
                    tags: ['onepunchman','opm','saitama','genos','garou','tatsumaki','fubuki'] },
   sonic:         { files: ['sonic.txt'],                            label: 'Sonic',
+                   directEditTerm: 'sonicedit',
                    aliases: ['sonic'],
                    tags: ['sonic','sonicthehedgehog','shadowthehedgehog','knuckles'] },
   fireforce:     { files: ['fire_force.txt'],                       label: 'Fire Force',
+                   directEditTerm: 'fireforceedit',
                    aliases: ['fireforce','firef'],
                    tags: ['fireforce','shinra','benimaru','shinrabanshoman'] },
   chainsawman:   { files: ['chainsaw_man.txt'],                     label: 'Chainsaw Man',
+                   directEditTerm: 'chainsawmanedit',
                    aliases: ['chainsawman','csm','chainsaw'],
                    tags: ['chainsawman','csm','denji','makima','pochita','reze','aki','hayakawa','power','kobeni','kishibe','chainsawmanedit'] },
   tokyorevengers:{ files: ['tokyo_revengers.txt'],                  label: 'Tokyo Revengers',
+                   directEditTerm: 'tokyorevengersedit',
                    aliases: ['tokyorevengers','tr','tokyorevenger'],
                    tags: ['tokyorevengers','tokyorevenger','toman','mikey','manjirosano','draken','kenryuguji','takemichi','hanagaki','baji','keisukebaji','chifuyu','matsuno'] },
   cruise:        { files: ['cruise.txt'],                           label: 'Cruise',
+                   directEditTerm: 'cruiseedit',
                    aliases: ['cruise','cruzz','techcruzz'],
                    usernames: ['kingoftechcruzz','mr_vawulencee','kellyreacts02','mrdonduke','gigidroid001'],
                    tags: ['cruise','cruzz','vawulence','kelly','comedy','funny','viral','cruisevideo','cruisetime'] },
   discipline:    { files: ['discipline.txt'],                       label: 'Discipline',
+                   directEditTerm: 'disciplineedit',
                    aliases: ['discipline','discip','mindset','motivation'],
                    usernames: ['rude_advice','jesse.serna.02','fam0us.mikeey','marcushullaster','breakuptoresilience','aidenheaney','risenexx','churchill___._','quietauthority.exe','mindful_mo','big.body485','relentless__mentality','drleonkessel'],
                    tags: ['discipline','motivation','mindset','grind','focus','mentality','resilience','hardwork','growth','sigma'] },
   freefire:      { files: ['freefire.txt'],                         label: 'Free Fire',
+                   directEditTerm: 'freefireedit',
                    aliases: ['freefire','ff','freef'],
                    usernames: ['nexus.120fps_','zoya.120fps','.nur._ff','o1zhik_19','e_s_t_ff','prince.aep5','tik_ff_n','demi_ae1','iamnasboyff','mrvawulencefff','chris_dline4','lyonnn3d_','otc4mena','arnaud.freefire.dancer','nexuss_44','primalhaloleader','aidaa.120fps','real_silva_ff','peersahabff'],
                    tags: ['freefire','ff','ffedit','garenafreefire','freefireedit','ffhighlights','120fps','freefiremena','free_fire','freefire120fps','freefire_lover','primalhalo','aidaa120fps'] },
   fyp:           { files: ['fyp.txt'],                              label: 'FYP',
+                   directEditTerm: 'fypedit',
                    aliases: ['fyp','foryou','foryoupage'],
                    usernames: ['undead.aep','mentalistfilms','kitostunna','edits.moral','stizzy.mac4','interestingdiscoveriesus','dyuo1200','ragzfr','elyasclaire','patrickjane.viral.videos','factdrop_01','ductuvu8','noisy.neighbor.en','vlados_adventure','mxtn65','maven.stark','mrpio_','solosurvivalking','loveishere36'],
                    tags: ['fyp','foryou','foryoupage','viral','edit','edits','trending','aep','4kedit'] },
   feeling:       { files: ['feeling.txt'],                           label: 'Feeling',
+                   directEditTerm: 'feelingedit',
                    aliases: ['feeling'],
                    usernames: ['sandip_sayzz','stevenyeun.intl','doom_yywk','gfx19386'],
                    tags: ['feeling','feelings','emotional','mood','sad','heartbreak','vibes','quotes'] },
   peak:          { files: ['peak.txt'],                            label: 'Peak',
+                   directEditTerm: 'peakedit',
                    aliases: ['peak'],
                    usernames: ['ridley_edit','haykalrz','norx.ae','drxpz.aepp','grmz.edits','krantixxq','polaris.aep0'],
                    tags: ['peak','edit','edits','viral','fyp','targetaudience','larping','larp','4k','120fps','movie','cinema','cinematic'] },
   loveme:        { files: ['loveme.txt'],                          label: 'Love Me',
+                   directEditTerm: 'lovemeedit',
                    aliases: ['loveme'],
                    searchQuery: ['#lovemeedit', '#loveme'],
                    tags: ['lovemeedit','loveme','lovemeedits'] },
   mood:          { files: ['mood.txt'],                            label: 'Mood',
+                   directEditTerm: 'moodedit',
                    aliases: ['mood'],
                    searchQuery: '#mood',
                    tags: ['mood','moodedits','moodedit'] },
   lyrics:        { files: ['lyrics.txt'],                          label: 'Lyrics',
+                   directEditTerm: 'lyricsedit',
                    aliases: ['lyrics','lyric'],
                    searchQuery: '#lyricsedit',
                    tags: ['lyricsedit','lyricsedits','lyrics','lyricedit','lyric'] },
   babe:          { files: ['babe.txt'],                            label: 'Babe',
+                   directEditTerm: 'babeedit',
                    aliases: ['babe','baby','bby'],
                    searchQuery: '#caredit',
                    tags: ['caredit','caredits','car'] },
   // Hashtag search categories (work like loveme / bby): TikTok search on the
   // hashtag, random pick, videos only, 1k+ likes. mustMatch keeps results on-topic.
   prisonbreak:   { files: ['prisonbreak.txt'],                     label: 'Prison Break',
+                   directEditTerm: 'prisonbreakedit',
                    aliases: ['prisonbreak'],
                    searchQuery: '#prisonbreakedit',
                    tags: ['prisonbreakedit','prisonbreak','prisonbreakedits'],
                    mustMatch: ['prisonbreak','michaelscofield','michealscofield','scofield','lincolnburrows','alexandermahone','mahone','tbag','foxriver','sucre'] },
   familyguy:     { files: ['familyguy.txt'],                       label: 'Family Guy',
+                   directEditTerm: 'familyguyedit',
                    aliases: ['familyguy'],
                    searchQuery: '#familyguyedit',
                    tags: ['familyguyedit','familyguy','familyguyedits'],
                    mustMatch: ['familyguy','petergriffin','stewie','stewiegriffin','briangriffin','loisgriffin','meggriffin','chrisgriffin','quagmire','griffin'] },
   theboys:       { files: ['theboys.txt'],                         label: 'The Boys',
+                   directEditTerm: 'theboysedit',
                    aliases: ['theboys'],
                    searchQuery: '#theboysedit',
                    tags: ['theboysedit','theboys','theboysedits'],
                    mustMatch: ['theboys','homelander','billybutcher','butcher','soldierboy','starlight','thedeep','queenmaeve','atrain','hughiecampbell','blacknoir'] },
   gameofthrones: { files: ['gameofthrones.txt'],                   label: 'Game of Thrones',
+                   directEditTerm: 'gameofthronesedit',
                    aliases: ['gameofthrones','got'],
                    searchQuery: '#gameofthronesedit',
                    tags: ['gameofthronesedit','gameofthrones','got','asoiaf','houseofthedragon'],
@@ -228,6 +267,164 @@ function loadLastGood(catKey) {
     return items.filter((i) => i && i.url);
   } catch { return []; }
 }
+
+// ── routeDirectSearch: Route 4 direct TikTok edit-term search ─────────────
+// Cache for direct searches to avoid hitting the same term redundantly:
+// key: term + ':' + page -> { timestamp, items }
+const _directSearchCache = new Map();
+const DIRECT_SEARCH_CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes
+const _directPageRotation = new Map(); // term -> page (1 or 2)
+
+function getDirectSearchTerm(cat) {
+  if (!cat) return '';
+  const configured = cat.directEditTerm || cat.directSearchTerm;
+  if (configured) {
+    return String(configured).replace(/[#\s]/g, '').trim().toLowerCase();
+  }
+  const candidate = (cat.aliases && cat.aliases[0]) || cat.key || 'edit';
+  return (candidate.replace(/[^a-z0-9]/gi, '') + 'edit').toLowerCase();
+}
+
+async function directTikTokSearch(term, page = 1) {
+  const cleanTerm = String(term || '').replace(/[#\s]/g, '').trim().toLowerCase();
+  if (!cleanTerm) return [];
+
+  const cacheKey = `${cleanTerm}:${page}`;
+  const cached = _directSearchCache.get(cacheKey);
+  if (cached && (Date.now() - cached.timestamp < DIRECT_SEARCH_CACHE_TTL_MS)) {
+    return cached.items;
+  }
+
+  let items = [];
+
+  // Provider 1: Prexzy API with pagination
+  try {
+    const pxBase = process.env.PREXZY_API || 'https://prexzyapis.com';
+    const pageParam = page > 1 ? `&page=${page}` : '';
+    const r = await axios.get(`${pxBase}/search/tiktoksearch?q=${encodeURIComponent(cleanTerm)}${pageParam}`, {
+      headers: UA,
+      timeout: 15000,
+      validateStatus: () => true,
+    });
+    const data = r?.data?.data || r?.data?.result;
+    if (Array.isArray(data) && data.length) {
+      items = data.map((v) => ({
+        id: v.id || v.video_id,
+        title: v.title || v.caption || `${cleanTerm} edit`,
+        author: { nickname: v.author?.nickname || v.author?.unique_id || v.author || 'tiktok', unique_id: v.author?.unique_id },
+        data: v.hdplay || v.play || v.video || v.url,
+        images: v.images,
+        duration: v.duration,
+        stats: { likes: v.digg_count || v.likes || 0, views: v.play_count || v.views || 0 },
+      })).filter((v) => v.id && v.data);
+    }
+  } catch {}
+
+  // Provider 2: NexRay API with pagination
+  if (!items.length) {
+    const nxPageParam = page > 1 ? `&page=${page}` : '';
+    const nx = await NX.nexrayList(
+      `https://api.nexray.eu.cc/search/tiktok?q=${encodeURIComponent(cleanTerm)}${nxPageParam}`,
+      20000
+    );
+    if (nx && nx.list && Array.isArray(nx.list) && nx.list.length) {
+      items = nx.list;
+    }
+  }
+
+  // Provider 3: TikWM Search API with cursor pagination
+  if (!items.length && require('./lib/tikwmGate.cjs').isTikwmEnabled()) {
+    try {
+      const cursorParam = page > 1 ? `&cursor=${(page - 1) * 20}` : '';
+      const d = await getJson(
+        `https://www.tikwm.com/api/feed/search?keywords=${encodeURIComponent(cleanTerm)}&count=20&hd=1${cursorParam}`,
+        15000
+      );
+      const arr = d && d.data && d.data.videos;
+      if (Array.isArray(arr) && arr.length) {
+        items = arr;
+      }
+    } catch {}
+  }
+
+  if (items.length) {
+    _directSearchCache.set(cacheKey, { timestamp: Date.now(), items });
+  }
+
+  return items;
+}
+
+async function routeDirectSearch(cat) {
+  if (!cat) return [];
+  const term = getDirectSearchTerm(cat);
+  if (!term) return [];
+
+  // Alternate pages between 1 and 2 for fresher multi-page rotation
+  const lastPage = _directPageRotation.get(term) || 2;
+  const page = lastPage === 1 ? 2 : 1;
+  _directPageRotation.set(term, page);
+
+  const isSearchCat = TIKTOK_SEARCH_CATS.has(cat.key);
+
+  try {
+    const rawVids = await directTikTokSearch(term, page);
+    const retrievedCount = Array.isArray(rawVids) ? rawVids.length : 0;
+
+    // Reuse existing quality & video validation rules:
+    // Reject photo sliders and non-video image slideshows
+    // Enforce 1,000 likes / 10k views minimum
+    const passedQuality = (rawVids || []).filter(v => {
+      if (isPhotoSlider(v)) return false;
+      return isSearchCat ? searchQualityOk(v) : qualityOk(v);
+    });
+
+    const normalized = passedQuality.map(v => {
+      const author = (v.author && (v.author.unique_id || v.author.nickname)) || v.author?.unique_id || v.author?.nickname || 'tiktok';
+      const vidId = v.id || v.video_id;
+      return {
+        url: 'https://www.tiktok.com/@' + author + '/video/' + vidId,
+        caption: v.title || v.caption || '',
+        hashtags: '',
+        play: v.data || v.hdplay || v.play || '',
+        cid: 'direct_' + vidId,
+        src: 'direct',
+        digg_count: v.stats?.likes || v.digg_count || v.likes || 0,
+        play_count: v.stats?.views || v.play_count || v.views || 0,
+      };
+    }).filter(i => {
+      if (!i.url || !i.url.includes('/video/')) return false;
+      if (Array.isArray(cat.mustMatch) && cat.mustMatch.length) {
+        const t = textOf(i);
+        if (!cat.mustMatch.some(m => t.includes(m))) return false;
+      }
+      if (isSearchCat) return true;
+      if (!cat.aliases) return false;
+      return matchesCat(i, cat);
+    });
+
+    const passedCount = normalized.length;
+
+    // Random video selection from qualifying results:
+    // Fisher-Yates shuffle ensures uniform random selection across eligible candidates
+    const candidates = [...normalized];
+    for (let i = candidates.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [candidates[i], candidates[j]] = [candidates[j], candidates[i]];
+    }
+
+    // Deduplicate against dead links
+    const selected = candidates.filter(i => !isDeadLink(i.url));
+
+    // Log the route name, search term, number of retrieved results, number passing filters and number selected
+    console.log(`[routeDirectSearch] term="${term}" page=${page} retrieved=${retrievedCount} passing=${passedCount} selected=${selected.length}`);
+
+    return selected;
+  } catch (err) {
+    console.warn(`[routeDirectSearch] error searching term="${term}":`, err?.message || err);
+    return [];
+  }
+}
+
 function saveLastGood(catKey, items) {
   if (!items || !items.length) return;
   try {
@@ -653,9 +850,9 @@ function markSeen(userJid, catKey, keys) {
 const _rr = new Map(); // userJid -> counter
 function routeOrder(userJid, isCreatorCategory = false) {
   if (isCreatorCategory) {
-    return ['pages', 'search', 'zip'];
+    return ['pages', 'search', 'direct', 'zip'];
   }
-  const base = ['zip', 'pages', 'search'];
+  const base = ['zip', 'pages', 'search', 'direct'];
   for (let i = base.length - 1; i > 0; i--) {
     const j = Math.floor(Math.random() * (i + 1));
     [base[i], base[j]] = [base[j], base[i]];
@@ -1170,11 +1367,12 @@ module.exports = {
       _queueRefillFn = async (key) => {
         const cat = CATEGORIES[key];
         if (!cat) return [];
-        const [pages, search] = await Promise.all([
+        const [pages, search, direct] = await Promise.all([
           routePages(cat).catch(() => []),
           routeSearch(cat).catch(() => []),
+          routeDirectSearch(cat).catch(() => []),
         ]);
-        const live = [...(pages || []), ...(search || [])].filter((item) => item && !isDeadLink(item.url));
+        const live = [...(pages || []), ...(search || []), ...(direct || [])].filter((item) => item && !isDeadLink(item.url));
         if (live.length) saveLastGood(key, live);
         const merged = [...routeZip(cat), ...live, ...loadLastGood(key)]
           .filter((item) => item && !isDeadLink(item.url));
@@ -1320,4 +1518,7 @@ module.exports = {
   recordRecentDelivered,
   matchesCat,
   FRANCHISE_EXCLUSIVE_MARKERS,
+  routeDirectSearch,
+  getDirectSearchTerm,
+  directTikTokSearch,
 };
