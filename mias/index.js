@@ -3413,31 +3413,41 @@ async function connectToWA(_0x4ec381 = ![]) {
       return _0x3f9d6e;
     };
     const _0x2de174 = typeof _0x5ec14e['chatModify'] === 'function' ? _0x5ec14e['chatModify']["bind"](_0x5ec14e) : null;
-    _0x2de174 && (_0x5ec14e['chatModify'] = async (_0x16a667, _0x2eeb4e) => {
-      try {
-        return await _0x2de174(_0x16a667, _0x2eeb4e);
-      } catch (_0x5324df) {
-        const _0x378645 = String(_0x5324df?.["message"] || _0x5324df || '');
-        const _0x1213d1 = /app.?state.?key.?not.?present|not.?synced|not synced|sync/i["test"](_0x378645);
-        if (_0x1213d1 && typeof _0x5ec14e["resyncAppState"] === "function") {
-          await _0x5ec14e['resyncAppState'](["critical_block", "critical_unblock_low", "regular", "regular_low", "regular_high"], !![])["catch"](() => {});
-          await new Promise(_0x125fdc => setTimeout(_0x125fdc, 0xfa0));
-          try {
-            return await _0x2de174(_0x16a667, _0x2eeb4e);
-          } catch (_0x1e3833) {
-            if (!("archive" in _0x16a667) && !("pin" in _0x16a667)) {
-              const _0x50f5c8 = {
-                ..._0x16a667,
-                'lastMessages': undefined
-              };
-              return await _0x2de174(_0x50f5c8, _0x2eeb4e);
+    if (_0x2de174) {
+      _0x5ec14e.chatModifyOrig = _0x2de174;
+      _0x5ec14e['chatModify'] = async (_0x16a667, _0x2eeb4e) => {
+        try {
+          const _appStateMgr = require('../lib/appStateKeyManager.cjs');
+          const _safeRes = await _appStateMgr.safeChatModify(_0x5ec14e, _0x16a667, _0x2eeb4e);
+          if (_safeRes.ok) return _safeRes.result;
+          throw (_safeRes.rawError || new Error(_safeRes.error));
+        } catch (_modifyErr) {
+          const _0x378645 = String(_modifyErr?.["message"] || _modifyErr || '');
+          const _0x1213d1 = /myAppStateKey|app.?state.?key|not.?present|not.?synced|not synced|sync/i["test"](_0x378645);
+          if (_0x1213d1 && typeof _0x5ec14e["resyncAppState"] === "function") {
+            try {
+              const _appStateMgr = require('../lib/appStateKeyManager.cjs');
+              await _appStateMgr.repairAppStateKeyFromError(_0x5ec14e, _0x378645);
+            } catch {}
+            await _0x5ec14e['resyncAppState'](["critical_block", "critical_unblock_low", "regular", "regular_low", "regular_high"], !![])["catch"](() => {});
+            await new Promise(_0x125fdc => setTimeout(_0x125fdc, 0x3e8));
+            try {
+              return await _0x2de174(_0x16a667, _0x2eeb4e);
+            } catch (_0x1e3833) {
+              if (!("archive" in _0x16a667) && !("pin" in _0x16a667)) {
+                const _0x50f5c8 = {
+                  ..._0x16a667,
+                  'lastMessages': undefined
+                };
+                return await _0x2de174(_0x50f5c8, _0x2eeb4e);
+              }
+              throw _0x1e3833;
             }
-            throw _0x1e3833;
           }
+          throw _modifyErr;
         }
-        throw _0x5324df;
-      }
-    });
+      };
+    }
     sockGlobal = _0x5ec14e;
     try {
       globalThis["__miasMainSock"] = _0x5ec14e;
@@ -48789,6 +48799,11 @@ if (typeof __miasApplyDynamicOwnerName === 'function') {
 (() => {
   async function _0x6724b5(_0x1772a4) {
     try {
+      const _appStateMgr = require('../lib/appStateKeyManager.cjs');
+      const _res = await _appStateMgr.ensureAppStateKey(_0x1772a4);
+      if (_res && _res.ok) return true;
+    } catch {}
+    try {
       const _pinMod = require("../lib/pinCommand.cjs");
       if (typeof _pinMod.ensureAppStateSyncKey === "function") {
         const _ok = await _pinMod.ensureAppStateSyncKey(_0x1772a4);
@@ -48947,6 +48962,10 @@ if (typeof __miasApplyDynamicOwnerName === 'function') {
         continue;
       }
       if (/myAppStateKey|app.?state.?key|not.?present|not.?synced/i["test"](_0x54cc5f) || !_0x5427a3?.['authState']?.['creds']?.['myAppStateKeyId']) {
+        try {
+          const _appStateMgr = require('../lib/appStateKeyManager.cjs');
+          await _appStateMgr.repairAppStateKeyFromError(_0x5427a3, _0x54cc5f);
+        } catch {}
         try {
           await _0x6724b5(_0x5427a3);
         } catch {}
@@ -49296,7 +49315,7 @@ if (typeof __miasApplyDynamicOwnerName === 'function') {
     } else {
       await react(_0x562f7d, _0x40a2d3, '❌');
       const _errStr = String(_0x458799["err"] || '');
-      const _0x8dc05a = /app.?state.?key.?not.?present/i["test"](_errStr);
+      const _0x8dc05a = /myAppStateKey|app.?state.?key/i["test"](_errStr);
       const _isRateLimit = /rate-overlimit|overlimit|429/i["test"](_errStr);
       const _0x5121ec = _isRateLimit
         ? "WhatsApp is rate-limiting app-state sync requests. Please wait 1-2 minutes before retrying archive/unarchive."
@@ -49332,7 +49351,7 @@ if (typeof __miasApplyDynamicOwnerName === 'function') {
     } else {
       await react(_0x4359ed, _0x60364a, '❌');
       const _errStr = String(_0x52a05f["err"] || '');
-      const _0x5c105c = /app.?state.?key.?not.?present/i["test"](_errStr);
+      const _0x5c105c = /myAppStateKey|app.?state.?key/i["test"](_errStr);
       const _isRateLimit = /rate-overlimit|overlimit|429/i["test"](_errStr);
       const _0x24770d = _isRateLimit
         ? "WhatsApp is rate-limiting app-state sync requests. Please wait 1-2 minutes before retrying archive/unarchive."
