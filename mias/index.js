@@ -161,6 +161,7 @@ import { fileURLToPath } from 'url';
 import _0x26a86a from 'pino';
 import { createRequire } from 'module';
 import _0x11310f from 'crypto';
+import { extractPinterestUrl, downloadPinMedia } from './lib/pinterestMultiExtractor.js';
 import { loadAllData, saveAllData, startAutoSave, DB_DIR, initializePersistence, flushPersistence, closePersistence } from './database.js';
 (function _exposeSettingHelpers() {
   try {
@@ -27074,12 +27075,96 @@ cmd(['pinterest', 'pinsearch', "pindl", "pin2"], {
   const _0x1057d9 = _0x36f9d4['join']('\x20');
   const _0x150e20 = /https?:\/\//['test'](_0x36f9d4[0x0]);
   if (_0x150e20) {
-    const _0x162451 = await expandPinLink(_0x36f9d4[0x0]);
-    if (/\/multi-pin-share\//i["test"](_0x162451)) {
-      await react(_0x4810a8, _0x5b6f87, '❌');
-      await sendReply(_0x4810a8, _0x5b6f87, "❌ *This link is a shared collection, not a single pin.*\n\nIt holds several pins, so there is no one file to download. Open the pin you want, tap Share → Copy link, then send " + CONFIG["PREFIX"] + "pin2 with that link.");
+    const _0xrawUrl = _0x36f9d4[0x0];
+    const _0xcustomLim = parseInt(_0x36f9d4[0x1], 10);
+    const _0xmaxItems = Number.isInteger(_0xcustomLim) && _0xcustomLim > 0 ? Math.min(_0xcustomLim, 50) : 30;
+
+    let _0xextractRes = null;
+    try {
+      _0xextractRes = await extractPinterestUrl(_0xrawUrl, { 'maxItems': _0xmaxItems });
+    } catch (_) {}
+
+    // Multi-pin collection, shared collection, or board
+    if (_0xextractRes && (_0xextractRes.isMulti || (_0xextractRes.pins && _0xextractRes.pins.length > 1))) {
+      const _0xpins = _0xextractRes.pins || [];
+      if (!_0xpins.length) {
+        await react(_0x4810a8, _0x5b6f87, '❌');
+        await sendReply(_0x4810a8, _0x5b6f87, "❌ No pins were found in this shared link.");
+        return;
+      }
+
+      let _0xdeliveredCount = 0;
+      for (let _0xi = 0; _0xi < _0xpins.length; _0xi++) {
+        const _0xpin = _0xpins[_0xi];
+        let _0xmedia = null;
+        try {
+          _0xmedia = await downloadPinMedia(_0xpin);
+        } catch (_) {
+          continue;
+        }
+
+        if (!_0xmedia || !_0xmedia.buffer || _0xmedia.buffer.length < 500) {
+          if (_0xmedia?.cleanup) await _0xmedia.cleanup().catch(() => {});
+          continue;
+        }
+
+        try {
+          const _0xcap = _0xmedia.isVideo ? "📌 *Pinterest Video*" : "📌 *Pinterest*";
+          await deliverPinterestMediaHd13(_0x4810a8, _0x5b6f87["key"]["remoteJid"], _0xmedia.buffer, {
+            'caption': _0xcap,
+            'quoted': _0x5b6f87,
+            'url': _0xmedia.url,
+            'contentType': _0xmedia.contentType
+          });
+          _0xdeliveredCount++;
+        } catch (_) {
+        } finally {
+          if (_0xmedia?.cleanup) {
+            await _0xmedia.cleanup().catch(() => {});
+          }
+          _0xmedia = null;
+        }
+
+        if (_0xi < _0xpins.length - 1) {
+          await new Promise(r => setTimeout(r, 500));
+        }
+      }
+
+      if (_0xdeliveredCount > 0) {
+        await react(_0x4810a8, _0x5b6f87, '✅');
+      } else {
+        await react(_0x4810a8, _0x5b6f87, '❌');
+        await sendReply(_0x4810a8, _0x5b6f87, "❌ All extracted items failed to download.");
+      }
       return;
     }
+
+    // Single pin resolved via native extractor
+    if (_0xextractRes && _0xextractRes.pins && _0xextractRes.pins.length === 1) {
+      let _0xmedia = null;
+      try {
+        _0xmedia = await downloadPinMedia(_0xextractRes.pins[0]);
+      } catch (_) {}
+
+      if (_0xmedia && _0xmedia.buffer && _0xmedia.buffer.length >= 500) {
+        try {
+          const _0xcap = _0xmedia.isVideo ? "📌 *Pinterest Video*" : "📌 *Pinterest*";
+          await deliverPinterestMediaHd13(_0x4810a8, _0x5b6f87["key"]["remoteJid"], _0xmedia.buffer, {
+            'caption': _0xcap,
+            'quoted': _0x5b6f87,
+            'url': _0xmedia.url,
+            'contentType': _0xmedia.contentType
+          });
+          await react(_0x4810a8, _0x5b6f87, '✅');
+          return;
+        } catch (_) {
+        } finally {
+          if (_0xmedia?.cleanup) await _0xmedia.cleanup().catch(() => {});
+        }
+      }
+    }
+
+    const _0x162451 = _0xextractRes?.canonicalUrl || (await expandPinLink(_0x36f9d4[0x0]));
     const _0xe41154 = [async () => {
       const _0x2a8ab6 = await nxGet('/downloader/pinterest', {
         'url': _0x162451
