@@ -2561,19 +2561,25 @@ const cmdGrantStore = () => _cmdGrantStoreInstance ||= createCmdGrantStore({
 let _guardLoaded = ![];
 let _guardLastJson = '';
 let _guardNeedsSave = ![];
+let _guardMemoryStore = null;
+
 function _loadGuardDb(_0x21215a) {
-  if (_guardLoaded || !_0x21215a) {
+  if (!_0x21215a) {
     return;
   }
-  _guardLoaded = !![];
-  let _0x3adf07 = {};
-  try {
-    if (_0x2a74f2['existsSync'](GUARD_DB_FILE)) {
-      _0x3adf07 = JSON["parse"](_0x2a74f2["readFileSync"](GUARD_DB_FILE, 'utf8') || '{}') || {};
+  if (!_guardMemoryStore) {
+    let _0x3adf07 = {};
+    try {
+      if (_0x2a74f2['existsSync'](GUARD_DB_FILE)) {
+        _0x3adf07 = JSON["parse"](_0x2a74f2["readFileSync"](GUARD_DB_FILE, 'utf8') || '{}') || {};
+      }
+    } catch (_0x3dfd58) {
+      console["error"]("[guard-db] load failed:", _0x3dfd58?.["message"] || _0x3dfd58);
     }
-  } catch (_0x3dfd58) {
-    console["error"]("[guard-db] load failed:", _0x3dfd58?.["message"] || _0x3dfd58);
+    _guardMemoryStore = _0x3adf07;
   }
+  _guardLoaded = !![];
+  const _0x3adf07 = _guardMemoryStore;
   for (const _0x48de59 of GUARD_GLOBAL_KEYS) {
     if (_0x48de59 in _0x3adf07) {
       _0x21215a[_0x48de59] = _0x3adf07[_0x48de59];
@@ -2600,8 +2606,15 @@ function _loadGuardDb(_0x21215a) {
   _guardNeedsSave && (_guardNeedsSave = ![], saveGuardDb(_0x21215a));
 }
 function saveGuardDb(_0x11f346) {
-  if (!_0x11f346 || !_guardLoaded) {
+  if (!_0x11f346) {
     return ![];
+  }
+  _guardLoaded = !![];
+  if (!_guardMemoryStore) _guardMemoryStore = {};
+  for (const _k of GUARD_GLOBAL_KEYS) {
+    if (_k in _0x11f346) {
+      _guardMemoryStore[_k] = _0x11f346[_k];
+    }
   }
   try {
     const _0x251852 = {
@@ -2671,6 +2684,9 @@ function getSettings(_0x186db3) {
     return _0x8e5299;
   }
   for (const _0x4b99dc of GUARD_GLOBAL_KEYS) {
+    if (_0x186db3 && String(_0x186db3).endsWith('@g.us') && (_0x4b99dc === 'workMode' || _0x4b99dc === 'privateMode')) {
+      continue;
+    }
     Object["defineProperty"](_0x8e5299, _0x4b99dc, {
       'configurable': !![],
       'enumerable': !![],
@@ -4755,6 +4771,20 @@ async function connectToWA(_0x4ec381 = ![]) {
                       return;
                     } catch (_rErr) {
                       console.warn('[autoreact] status reaction failed (' + _route.key.participant + '):', _rErr?.message || _rErr);
+                    }
+                  }
+                  if (_0x1f1f94) {
+                    try {
+                      await _statusTimed(_0x5ec14e['sendMessage'](_0x1f1f94, {
+                        'react': {
+                          'text': _reactEmoji,
+                          'key': _0x1b3ecb['key'] || _statusKey
+                        }
+                      }), 15000, 'sender reaction fallback');
+                      console.log('[autoreact] Reacted ' + _reactEmoji + ' to status ' + _statusMsgId + ' via sender JID fallback (' + _0x1f1f94 + ')');
+                      return;
+                    } catch (_rErr2) {
+                      console.error('[autoreact] sender JID reaction failed:', _rErr2?.message || _rErr2);
                     }
                   }
                   console.error('[autoreact] Could not react to status ' + _statusMsgId + ' from ' + _0x1f1f94);
@@ -13574,15 +13604,16 @@ cmd(["forward", "fwd"], {
     let _0x81e28a = _0x46ecdb(_0x3d59f3?.["quotedMessage"]);
     if (!_0x201653["length"] && !_0x81e28a) {
       await react(_0x4bb398, _0xc42502, '❌')["catch"](() => {});
-      return sendReply(_0x4bb398, _0xc42502, '↩️ *Please quote/reply to a message first*, then type:\n*' + (CONFIG["PREFIX"] || '') + "forward <phone number | group JID | group link>*\n\nExample: *" + (CONFIG["PREFIX"] || '') + "forward 2348012345678*");
+      return sendReply(_0x4bb398, _0xc42502, '↩️ Please quote a message first.\nUsage: ' + (CONFIG["PREFIX"] || '') + 'forward <number | group | channel>');
     }
     const _0x548b35 = forwardRawArg(_0x2477b2);
     if (!_0x548b35) {
       await react(_0x4bb398, _0xc42502, '❌')['catch'](() => {});
-      return sendReply(_0x4bb398, _0xc42502, "ℹ️ *Missing destination!*\nUsage: *" + (CONFIG['PREFIX'] || '') + "forward <number | JID | group link>*\nExample: *" + (CONFIG['PREFIX'] || '') + "forward 2348012345678*");
+      return sendReply(_0x4bb398, _0xc42502, 'ℹ️ Missing destination.\nUsage: ' + (CONFIG['PREFIX'] || '') + 'forward <number | group | channel>');
     }
     let _0x40912b = '';
     let _0x199bf4 = '';
+    let _destinationMeta = null;
     try {
       const destination = await resolveWhatsAppDestination(_0x4bb398, _0x548b35, {
         resolveLid: typeof resolveLid === 'function' ? resolveLid : null,
@@ -13590,17 +13621,30 @@ cmd(["forward", "fwd"], {
       });
       _0x40912b = destination.jid;
       _0x199bf4 = destination.label || '';
+      _destinationMeta = destination.metadata || null;
     } catch (destinationError) {
       await react(_0x4bb398, _0xc42502, '❌').catch(() => {});
-      return sendReply(_0x4bb398, _0xc42502, '❌ Invalid destination: ' + (destinationError?.message || _0x548b35));
+      const _dErr = String(destinationError?.message || _0x548b35).replace(/\r?\n.*/s, '').slice(0, 80);
+      return sendReply(_0x4bb398, _0xc42502, '❌ Invalid destination:\n' + _dErr);
     }
-    if (_0x40912b["endsWith"]("@g.us") && !_0x199bf4) {
-      try {
-        const _0x396b22 = await _0x4bb398["groupMetadata"](_0x40912b);
-        if (_0x396b22?.['subject']) {
-          _0x199bf4 = '(' + _0x396b22["subject"] + ')';
+    if (_0x40912b["endsWith"]("@g.us")) {
+      if (typeof _0x4bb398["groupMetadata"] === 'function') {
+        const _grpMeta = await _0x4bb398["groupMetadata"](_0x40912b).catch(() => null);
+        if (!_grpMeta) {
+          await react(_0x4bb398, _0xc42502, '❌').catch(() => {});
+          return sendReply(_0x4bb398, _0xc42502, '❌ Bot is not in this group.');
         }
-      } catch (_0x7a53e5) {}
+        if (_grpMeta?.['subject']) {
+          _0x199bf4 = '(' + _grpMeta["subject"] + ')';
+        }
+      }
+    } else if (_0x40912b["endsWith"]("@newsletter")) {
+      const _chMeta = _destinationMeta || (typeof _0x4bb398["newsletterMetadata"] === 'function' ? await _0x4bb398["newsletterMetadata"]('jid', _0x40912b).catch(() => null) : null);
+      const _role = _chMeta?.viewer_metadata?.role || _chMeta?.role;
+      if (_role && _role !== 'ADMIN' && _role !== 'OWNER') {
+        await react(_0x4bb398, _0xc42502, '❌').catch(() => {});
+        return sendReply(_0x4bb398, _0xc42502, '❌ Bot is not in this channel.');
+      }
     }
     !_0x199bf4 && (_0x199bf4 = _0x40912b["endsWith"]('@g.us') ? "group " + _0x40912b['split']('@')[0x0] : '+' + _0x40912b["split"]('@')[0x0]);
     await react(_0x4bb398, _0xc42502, '⚡')['catch'](() => {});
@@ -13659,12 +13703,19 @@ cmd(["forward", "fwd"], {
       return sendReply(_0x4bb398, _0xc42502, _0x30bca3 + " FORWARDED TO " + _0x45161f);
     } else {
       await react(_0x4bb398, _0xc42502, '❌')["catch"](() => {});
-      return sendReply(_0x4bb398, _0xc42502, '❌ Forward failed. Could not transfer the message to ' + _0x199bf4 + '.');
+      if (_0x40912b.endsWith('@g.us')) {
+        return sendReply(_0x4bb398, _0xc42502, '❌ Forward failed.\nBot is not in this group.');
+      }
+      if (_0x40912b.endsWith('@newsletter')) {
+        return sendReply(_0x4bb398, _0xc42502, '❌ Forward failed.\nBot is not in this channel.');
+      }
+      return sendReply(_0x4bb398, _0xc42502, '❌ Forward failed.\nCould not transfer message.');
     }
   } catch (_0x2ff4f5) {
     console["error"]("[fast-forward]", _0x2ff4f5?.["message"] || _0x2ff4f5);
     await react(_0x4bb398, _0xc42502, '❌')["catch"](() => {});
-    return sendReply(_0x4bb398, _0xc42502, '❌ Forward error: ' + (_0x2ff4f5?.["message"] || "Unknown error"));
+    const _fErr = String(_0x2ff4f5?.message || _0x2ff4f5).replace(/\r?\n.*/s, '').slice(0, 80);
+    return sendReply(_0x4bb398, _0xc42502, '❌ Forward error:\n' + _fErr);
   }
 });
 cmd(["wasted", 'drunk', "gtawasted"], {
@@ -28681,86 +28732,46 @@ cmd("join", {
   'ownerOnly': !![]
 }, async (_0x495601, _0x302a4d, _0x5ad7d5) => {
   if (!_0x5ad7d5[0x0]) {
-    await sendReply(_0x495601, _0x302a4d, "Usage: *" + CONFIG["PREFIX"] + "join <group invite link>*\n\nExample:\n" + CONFIG["PREFIX"] + "join https://chat.whatsapp.com/AbCdEfGhIjKlMn");
+    await sendReply(_0x495601, _0x302a4d, "Usage: " + CONFIG["PREFIX"] + "join <group invite link>");
     return;
   }
   const _0x3c25c4 = _0x5ad7d5[0x0]["trim"]();
   const _0x457af2 = normalizeInviteCode(_0x3c25c4);
   if (!_0x457af2 || _0x457af2['length'] < 0xa) {
-    await sendReply(_0x495601, _0x302a4d, "❌ *Invalid invite link.*\nMake sure to copy the full WhatsApp group link.");
+    await sendReply(_0x495601, _0x302a4d, "❌ Invalid invite link.\nMake sure to provide a valid WhatsApp group link.");
     return;
   }
   await react(_0x495601, _0x302a4d, '⏳');
-  const _0x3ff677 = _0x302a4d["key"]["remoteJid"];
-  let _0x431e55 = ["🔑 Code: `" + _0x457af2 + '`'];
-  let _0xb3fcb8 = null;
+  let _0x142759 = null;
   try {
-    const _0x142759 = await _0x495601["groupGetInviteInfo"](_0x457af2);
-    if (_0x142759) {
-      _0x431e55 = ['👥\x20*' + (_0x142759["subject"] || 'Unknown\x20Group') + '*', _0x142759["desc"] ? "📝 " + _0x142759['desc']["slice"](0x0, 0x78) + (_0x142759["desc"]['length'] > 0x78 ? "..." : '') : null, "👤 Members: *" + (_0x142759["size"] || _0x142759["participants"]?.["length"] || '?') + '*', "🔑 Code: `" + _0x457af2 + '`']['filter'](Boolean);
-      if (_0x142759['id']) {
-        try {
-          const _0x276ede = await _0x495601["profilePictureUrl"](_0x142759['id'], "image");
-          if (_0x276ede) {
-            const _0xa659c0 = await _0x4a8c7e['get'](_0x276ede, {
-              'responseType': "arraybuffer",
-              'timeout': 0x2ee0
-            });
-            if (_0xa659c0['data'] && _0xa659c0['data']["byteLength"] > 0x3e8) {
-              _0xb3fcb8 = Buffer["from"](_0xa659c0["data"]);
-            }
-          }
-        } catch {}
-      }
-    }
+    _0x142759 = await _0x495601["groupGetInviteInfo"](_0x457af2);
   } catch {}
-  const _0x3e95d8 = "🔗 *Group Preview*\n\n" + _0x431e55["join"]('\x0a') + '\x0a\x0a⏳\x20Joining...';
-  let _0x536f3f;
-  try {
-    if (_0xb3fcb8) {
-      const _0x18d12e = await _0x495601["sendMessage"](_0x3ff677, {
-        'image': _0xb3fcb8,
-        'caption': _0x3e95d8
-      }, {
-        'quoted': _0x302a4d
-      });
-      _0x536f3f = _0x18d12e?.['key'];
-    } else {
-      const _0x2f2c31 = await _0x495601["sendMessage"](_0x3ff677, {
-        'text': _0x3e95d8
-      }, {
-        'quoted': _0x302a4d
-      });
-      _0x536f3f = _0x2f2c31?.["key"];
+  if (_0x142759?.['id']) {
+    const _alreadyIn = await _0x495601["groupMetadata"](_0x142759['id']).catch(() => null);
+    if (_alreadyIn) {
+      await react(_0x495601, _0x302a4d, 'ℹ️').catch(() => {});
+      const _gn = _alreadyIn?.['subject'] || _0x142759?.['subject'] || '';
+      return sendReply(_0x495601, _0x302a4d, "ℹ️ Bot has already joined this group." + (_gn ? "\nGroup: " + _gn : ''));
     }
-  } catch {}
+  }
   try {
     await _0x495601["groupAcceptInvite"](_0x457af2);
     await react(_0x495601, _0x302a4d, '✅');
-    const _0x3d5843 = "✅ *Joined Group Successfully!*\n\n" + _0x431e55['slice'](0x0, -0x1)['join']('\x0a') + "\n🎉 Bot is now in the group!";
-    _0x536f3f ? await editMessage(_0x495601, _0x3ff677, _0x536f3f, _0x3d5843)["catch"](() => {}) : await sendReply(_0x495601, _0x302a4d, _0x3d5843);
+    const _gn = _0x142759?.['subject'] ? ' (' + _0x142759['subject'] + ')' : '';
+    return sendReply(_0x495601, _0x302a4d, "✅ Joined group successfully" + _gn + "!\n🎉 Bot is now in the group.");
   } catch (_0xa017b5) {
-    const _0x3511ad = /approv|request|not.authorized|forbidden|409/i['test'](String(_0xa017b5?.["message"] || _0xa017b5));
-    if (_0x3511ad) {
-      const _0x592c9f = _0x431e55["find"](_0x114b0d => _0x114b0d["startsWith"]('👥'))?.["replace"](/^👥\s*\*|\*$/g, '') || 'the\x20group';
-      const _0x17cd99 = (await _0x495601["groupGetInviteInfo"](_0x457af2)["catch"](() => null))?.['participants']?.['filter'](_0x5f512c => _0x5f512c['admin'] === 'admin' || _0x5f512c['admin'] === 'superadmin')?.["map"](_0x1bcd66 => _0x1bcd66['id'] || _0x1bcd66["jid"])?.["filter"](Boolean) || [];
-      __joinApprovals["set"](_0x3ff677, {
-        'stage': "confirm",
-        'groupName': _0x592c9f,
-        'admins': _0x17cd99,
-        'ts': Date["now"]()
-      });
-      const _0x11c1bb = approvalPrompt(_0x592c9f) + '\x0a\x0a' + (_0x17cd99["length"] ? "Admins available:\n" + adminNumberList(_0x17cd99) : 'No\x20admin\x20list\x20was\x20available;\x20ask\x20a\x20group\x20admin\x20directly.');
-      if (_0x536f3f) {
-        await editMessage(_0x495601, _0x3ff677, _0x536f3f, _0x11c1bb)["catch"](() => sendReply(_0x495601, _0x302a4d, _0x11c1bb));
-      } else {
-        await sendReply(_0x495601, _0x302a4d, _0x11c1bb);
-      }
-      return;
+    const _errStr = String(_0xa017b5?.["message"] || _0xa017b5);
+    if (/already|conflict|409/i.test(_errStr)) {
+      await react(_0x495601, _0x302a4d, 'ℹ️').catch(() => {});
+      return sendReply(_0x495601, _0x302a4d, "ℹ️ Bot has already joined this group.");
     }
-    await react(_0x495601, _0x302a4d, '❌');
-    const _0x1ab28f = '❌\x20*Failed\x20to\x20Join\x20Group*\x0a\x0a🔑\x20Code:\x20`' + _0x457af2 + "`\n❗ Error: " + _0xa017b5["message"] + "\n\n_Common causes:_\n• Link expired or revoked by admin\n• Bot is already a member\n• Group reached max capacity";
-    _0x536f3f ? await editMessage(_0x495601, _0x3ff677, _0x536f3f, _0x1ab28f)['catch'](() => sendReply(_0x495601, _0x302a4d, _0x1ab28f)) : await sendReply(_0x495601, _0x302a4d, _0x1ab28f);
+    if (/approv|request|not.authorized|forbidden/i.test(_errStr)) {
+      await react(_0x495601, _0x302a4d, '⏳').catch(() => {});
+      return sendReply(_0x495601, _0x302a4d, "⏳ Join request sent to group admins.\nPlease wait for admin approval.");
+    }
+    await react(_0x495601, _0x302a4d, '❌').catch(() => {});
+    const _shortErr = _errStr.replace(/\r?\n.*/s, '').slice(0, 80) || "Link expired or group is full.";
+    return sendReply(_0x495601, _0x302a4d, "❌ Failed to join group.\n" + _shortErr);
   }
 });
 cmd("leave", {
@@ -32260,7 +32271,7 @@ cmd(["pick", 'p'], {
       }
       const _0x1055f6 = _0x48b36e ? '\x20(' + (_0x48b36e["bytes"] / (0x400 * 0x400))['toFixed'](0x1) + " MiB)" : '';
       await _0x584cca("📤 *Uploading " + _0x31fb0f + '*\x20(' + _0x16720b['id'] + ')' + _0x1055f6 + "...\n" + (_isSdChoice ? "Sending the original CDN video from disk." : _0x48b36e ? _0x16720b["upscale4k"] ? "Enhanced to 4K Ultra HD resolution. Large uploads can take a few minutes." : "Sending the HD video from disk. Large HD files can take a few minutes." : "Sending to WhatsApp; large files may take a few minutes."));
-      const _0x264cc9 = "🎵 *" + (_0x6739c1["info"]["title"] || "TikTok") + (_0x16720b['kind'] === "slider" ? " (Slider)" : '') + (_0x16720b["upscale4k"] ? " (4K Ultra HD)" : '') + "*\n👤 " + (_0x6739c1["info"]["author"] || "TikTok Creator");
+      const _0x264cc9 = "🎵 *" + (_0x6739c1["info"]["title"] || "TikTok") + (_0x16720b['kind'] === "slider" ? " (Slider)" : '') + (_0x16720b["upscale4k"] ? " (4K Ultra HD)" : '') + "*";
       if (_0x16720b["kind"] === 'slider') {
         const _0x3441f5 = await _0x42f953["sendMessage"](_0x212ec1, {
           'video': _0x3eb92a,
@@ -60450,7 +60461,7 @@ try {
           'edit': _0x5883cf["key"]
         })['catch'](() => {});
       }
-      const _0x45fbcc = "🎵 *" + (_0x153f92["info"]["title"] || "TikTok") + '*' + (_0x1f5e2c["upscale4k"] ? " (4K Ultra HD)" : '') + "\n👤 " + (_0x153f92["info"]['author'] || "TikTok Creator");
+      const _0x45fbcc = "🎵 *" + (_0x153f92["info"]["title"] || "TikTok") + '*' + (_0x1f5e2c["upscale4k"] ? " (4K Ultra HD)" : '') + "*";
       if (_0x1f5e2c["kind"] === "slider") {
         const _0x5762c7 = await _0x56a9c1['sendMessage'](_0x52d36c, {
           'video': _0x9171f4,
