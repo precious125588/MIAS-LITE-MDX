@@ -168,9 +168,40 @@ export function fetchAtomCommits(slug = REPO_SLUG, branch = REPO_BRANCH, limit =
 /**
  * Fetch remote head SHA using git ls-remote (smart HTTP, no REST API rate limit)
  */
-export function fetchLsRemoteHead(slug = REPO_SLUG, branch = REPO_BRANCH) {
+function resolveToken(token = null) {
+  if (token) return String(token).trim();
+  if (process.env.GITHUB_TOKEN) return String(process.env.GITHUB_TOKEN).trim();
+  if (process.env.GH_TOKEN) return String(process.env.GH_TOKEN).trim();
   try {
-    const out = execSync(`git ls-remote https://github.com/${slug}.git refs/heads/${branch}`, {
+    const cfgPath = path.join(REPO_ROOT, "config.json");
+    if (fs.existsSync(cfgPath)) {
+      const cfg = JSON.parse(fs.readFileSync(cfgPath, "utf8"));
+      if (cfg?.GITHUB_TOKEN) return String(cfg.GITHUB_TOKEN).trim();
+      if (cfg?.GH_TOKEN) return String(cfg.GH_TOKEN).trim();
+    }
+  } catch {}
+  return null;
+}
+
+export function fetchLsRemoteHead(slug = REPO_SLUG, branch = REPO_BRANCH, token = null) {
+  token = resolveToken(token);
+  try {
+    const hasGit = fs.existsSync(path.join(REPO_ROOT, ".git"));
+    if (hasGit) {
+      try {
+        const out = execSync(`git ls-remote origin refs/heads/${branch}`, {
+          cwd: REPO_ROOT,
+          encoding: "utf8",
+          timeout: 10000,
+          stdio: ["ignore", "pipe", "ignore"],
+        });
+        const m = out.match(/^([0-9a-f]{40})/i);
+        if (m) return m[1].toLowerCase();
+      } catch {}
+    }
+
+    const authPrefix = token ? `${token}@` : "";
+    const out = execSync(`git ls-remote https://${authPrefix}github.com/${slug}.git refs/heads/${branch}`, {
       encoding: "utf8",
       timeout: 10000,
       stdio: ["ignore", "pipe", "ignore"],
@@ -187,7 +218,8 @@ export function fetchLsRemoteHead(slug = REPO_SLUG, branch = REPO_BRANCH) {
  * { unknown: true } when the commits cannot be compared (treated as a code change),
  * or null on a transient failure (the poller retries on its next cycle).
  */
-export function fetchChangedFiles(baseSha, headSha, token = process.env.GITHUB_TOKEN || process.env.GH_TOKEN || null) {
+export function fetchChangedFiles(baseSha, headSha, token = null) {
+  token = resolveToken(token);
   return new Promise((resolve) => {
     const req = https.request(
       {
@@ -235,7 +267,8 @@ export function fetchChangedFiles(baseSha, headSha, token = process.env.GITHUB_T
  * 2. Public GitHub Atom feed (rate-limit immune)
  * 3. Git ls-remote (smart HTTP)
  */
-export async function fetchRemoteCommit(token = process.env.GITHUB_TOKEN || process.env.GH_TOKEN || null) {
+export async function fetchRemoteCommit(token = null) {
+  token = resolveToken(token);
   // Tier 1: Try GitHub REST API
   const restResult = await new Promise((resolve) => {
     const req = https.request(
@@ -255,7 +288,15 @@ export async function fetchRemoteCommit(token = process.env.GITHUB_TOKEN || proc
         res.on("data", (chunk) => { body += chunk; });
         res.on("end", () => {
           if (res.statusCode !== 200) {
-            return resolve({ sha: null, error: `GitHub API HTTP ${res.statusCode}` });
+            let errorMsg = `GitHub API HTTP ${res.statusCode}`;
+            if (res.statusCode === 404) {
+              errorMsg = token
+                ? `GitHub repository '${REPO_SLUG}' not found or token has insufficient access (HTTP 404)`
+                : `GitHub repository '${REPO_SLUG}' not found or is private (HTTP 404). If the repository is private, set GITHUB_TOKEN or make it public.`;
+            } else if (res.statusCode === 401 || res.statusCode === 403) {
+              errorMsg = `GitHub API access denied (HTTP ${res.statusCode}). Check token permissions or rate limit.`;
+            }
+            return resolve({ sha: null, error: errorMsg });
           }
           try {
             const parsed = JSON.parse(body);
@@ -301,7 +342,7 @@ export async function fetchRemoteCommit(token = process.env.GITHUB_TOKEN || proc
   } catch {}
 
   // Tier 3: Fallback to git ls-remote (smart HTTP)
-  const lsSha = fetchLsRemoteHead(REPO_SLUG, REPO_BRANCH);
+  const lsSha = fetchLsRemoteHead(REPO_SLUG, REPO_BRANCH, token);
   if (lsSha) {
     return {
       sha: lsSha,
@@ -324,7 +365,8 @@ export function isStampCommitMessage(message) {
  * Every real commit message between two commits, newest first, build-stamp commits left out.
  * Falls back to public Atom feed if GitHub compare hits 403 rate limits.
  */
-export async function fetchFixes(baseSha, headSha, token = process.env.GITHUB_TOKEN || process.env.GH_TOKEN || null) {
+export async function fetchFixes(baseSha, headSha, token = null) {
+  token = resolveToken(token);
   const restFixes = await new Promise((resolve) => {
     const req = https.request(
       {
@@ -390,7 +432,8 @@ export async function fetchFixes(baseSha, headSha, token = process.env.GITHUB_TO
  * 2. GitHub public Atom feed (rate-limit immune)
  * 3. Local git log / cache
  */
-export async function fetchRecentCommits(count = 10, token = process.env.GITHUB_TOKEN || process.env.GH_TOKEN || null) {
+export async function fetchRecentCommits(count = 10, token = null) {
+  token = resolveToken(token);
   const restCommits = await new Promise((resolve) => {
     const req = https.request(
       {

@@ -33,6 +33,8 @@ const CONFIG_FILE_KEYS = [
   'SELF_PING_INTERVAL_MINUTES',
   'TELEGRAM_BOT_TOKEN',
   'TGS_BOT_TOKEN',
+  'GITHUB_TOKEN',
+  'GH_TOKEN',
 ];
 
 function applyConfigFile() {
