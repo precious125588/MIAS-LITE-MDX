@@ -3,6 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { handleChatCommand } = require('../../lib/chatCommand.cjs');
+const { resolveWhatsAppDestination } = require('../../lib/forwardDestination.cjs');
 
 function createMockSocket() {
   const sent = [];
@@ -218,4 +219,82 @@ test('.chat cleans up temporary disk file on success and on error', async () => 
   await handleChatCommand(sock, msg, ['2349068551055', 'Hi'], {}, deps);
   const tmpAfterError = require('fs').readdirSync(os.tmpdir()).filter(f => f.startsWith('chat_'));
   assert.equal(tmpAfterError.length, tmpBefore.length);
+});
+
+
+test('.chat accepts a WhatsApp group JID as the destination', async () => {
+  const sock = createMockSocket();
+  const replies = [];
+  await handleChatCommand(sock, { key: { remoteJid: 'sender@s.whatsapp.net' } }, ['120363012345678901@g.us', 'hello group'], {}, {
+    sendReply: async (s, m, text) => replies.push(text),
+    CONFIG: { PREFIX: '.' },
+  });
+  assert.equal(sock.sent[0].to, '120363012345678901@g.us');
+  assert.deepEqual(sock.sent[0].content, { text: 'hello group' });
+  assert.deepEqual(replies, ['chat sent ✅']);
+});
+
+test('.chat accepts a channel JID and a bare numeric channel ID', async () => {
+  for (const destination of ['120363012345678901@newsletter', '120363012345678901']) {
+    const sock = createMockSocket();
+    const replies = [];
+    await handleChatCommand(sock, { key: { remoteJid: 'sender@s.whatsapp.net' } }, [destination, 'channel update'], {}, {
+      sendReply: async (s, m, text) => replies.push(text),
+      CONFIG: { PREFIX: '.' },
+    });
+    assert.equal(sock.sent[0].to, '120363012345678901@newsletter');
+    assert.deepEqual(sock.sent[0].content, { text: 'channel update' });
+    assert.deepEqual(replies, ['chat sent ✅']);
+  }
+});
+
+test('.chat resolves a WhatsApp channel URL before sending', async () => {
+  const sock = createMockSocket();
+  const metadataCalls = [];
+  sock.newsletterMetadata = async (...args) => {
+    metadataCalls.push(args);
+    return { id: '120363987654321098@newsletter', name: 'Updates' };
+  };
+  const replies = [];
+  await handleChatCommand(sock, { key: { remoteJid: 'sender@s.whatsapp.net' } }, ['https://whatsapp.com/channel/0029AbCdEfGhIjKl', 'channel hello'], {}, {
+    sendReply: async (s, m, text) => replies.push(text),
+    CONFIG: { PREFIX: '.' },
+  });
+  assert.deepEqual(metadataCalls, [['invite', '0029AbCdEfGhIjKl']]);
+  assert.equal(sock.sent[0].to, '120363987654321098@newsletter');
+  assert.deepEqual(sock.sent[0].content, { text: 'channel hello' });
+  assert.deepEqual(replies, ['chat sent ✅']);
+});
+
+test('destination normalizer preserves phone formatting, resolves LIDs, and rejects invalid input', async () => {
+  assert.equal((await resolveWhatsAppDestination({}, '+234 (809) 123-4567')).jid, '2348091234567@s.whatsapp.net');
+  assert.equal((await resolveWhatsAppDestination({}, '12345@lid', { resolveLid: () => '2348091234567@s.whatsapp.net' })).jid, '2348091234567@s.whatsapp.net');
+  await assert.rejects(() => resolveWhatsAppDestination({}, 'not a destination'), /Use a phone number/);
+});
+
+
+test('.chat joins a formatted phone number split across command arguments', async () => {
+  const sock = createMockSocket();
+  const replies = [];
+  await handleChatCommand(sock, { key: { remoteJid: 'sender@s.whatsapp.net' } }, ['+234', '809', '123', '4567', 'hello there'], {}, {
+    sendReply: async (s, m, text) => replies.push(text),
+    CONFIG: { PREFIX: '.' },
+  });
+  assert.equal(sock.sent[0].to, '2348091234567@s.whatsapp.net');
+  assert.deepEqual(sock.sent[0].content, { text: 'hello there' });
+  assert.deepEqual(replies, ['chat sent ✅']);
+});
+
+
+test('destination normalizer resolves a channel invite code supplied with channel: prefix', async () => {
+  const sock = {
+    newsletterMetadata: async (type, invite) => {
+      assert.equal(type, 'invite');
+      assert.equal(invite, '0029InviteCode');
+      return { id: '120363123456789012@newsletter', name: 'Channel' };
+    },
+  };
+  const destination = await resolveWhatsAppDestination(sock, 'channel:0029InviteCode');
+  assert.equal(destination.jid, '120363123456789012@newsletter');
+  assert.equal(destination.type, 'channel');
 });

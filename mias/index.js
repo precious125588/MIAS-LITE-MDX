@@ -13554,6 +13554,7 @@ cmd(["listcmd"], {
 });
 const {
   forwardRawArg,
+  resolveWhatsAppDestination,
   groupVcfFileName
 } = require("../lib/forwardDestination.cjs");
 const {
@@ -13561,7 +13562,7 @@ const {
   unwrapQuotedMessage
 } = require("../lib/chatCommand.cjs");
 cmd(["forward", "fwd"], {
-  'desc': "Forward quoted or marked messages fast — .forward <number | JID | group link>",
+  'desc': "Forward quoted or marked messages — .forward <number | JID | channel link/ID>",
   'category': "WHATSAPP"
 }, async (_0x4bb398, _0xc42502, _0x2477b2) => {
   try {
@@ -13582,38 +13583,16 @@ cmd(["forward", "fwd"], {
     }
     let _0x40912b = '';
     let _0x199bf4 = '';
-    const _0x3d256b = _0x548b35["match"](/chat\.whatsapp\.com\/(?:invite\/)?([A-Za-z0-9]{10,})/i);
-    if (_0x3d256b) {
-      const _0x13c3e3 = _0x3d256b[0x1];
-      try {
-        if (typeof _0x4bb398["groupAcceptInvite"] === "function") {
-          const _0x253cc1 = await _0x4bb398['groupAcceptInvite'](_0x13c3e3);
-          if (_0x253cc1) {
-            _0x40912b = _0x253cc1;
-          }
-        }
-      } catch (_0x5dc61c) {}
-      if (!_0x40912b && typeof _0x4bb398["groupGetInviteInfo"] === "function") {
-        try {
-          const _0x441560 = await _0x4bb398["groupGetInviteInfo"](_0x13c3e3);
-          _0x441560?.['id'] && (_0x40912b = _0x441560['id']["includes"]('@') ? _0x441560['id'] : _0x441560['id'] + "@g.us", _0x199bf4 = _0x441560['subject'] ? '(' + _0x441560['subject'] + ')' : '');
-        } catch (_0x1f3f76) {}
-      }
-    }
-    if (!_0x40912b && _0x548b35["includes"]('@')) {
-      let _0x22f710 = _0x548b35['toLowerCase']()["trim"]();
-      _0x22f710["endsWith"]('@lid') && typeof resolveLid === "function" && (_0x22f710 = resolveLid(_0x22f710) || _0x22f710);
-      (_0x22f710["endsWith"]("@g.us") || _0x22f710["endsWith"]("@s.whatsapp.net")) && (_0x40912b = _0x22f710);
-    }
-    if (!_0x40912b) {
-      const _0x57aeb8 = _0x548b35["replace"](/[^0-9]/g, '');
-      if (_0x57aeb8['length'] >= 0x7) {
-        _0x40912b = _0x57aeb8 + "@s.whatsapp.net";
-      }
-    }
-    if (!_0x40912b) {
-      await react(_0x4bb398, _0xc42502, '❌')["catch"](() => {});
-      return sendReply(_0x4bb398, _0xc42502, '❌ Invalid destination: *' + _0x548b35 + "*. Please provide a valid phone number, JID, or group invite link.");
+    try {
+      const destination = await resolveWhatsAppDestination(_0x4bb398, _0x548b35, {
+        resolveLid: typeof resolveLid === 'function' ? resolveLid : null,
+        allowGroupInvite: true,
+      });
+      _0x40912b = destination.jid;
+      _0x199bf4 = destination.label || '';
+    } catch (destinationError) {
+      await react(_0x4bb398, _0xc42502, '❌').catch(() => {});
+      return sendReply(_0x4bb398, _0xc42502, '❌ Invalid destination: ' + (destinationError?.message || _0x548b35));
     }
     if (_0x40912b["endsWith"]("@g.us") && !_0x199bf4) {
       try {
@@ -21262,7 +21241,7 @@ cmd(["vv2", "lol", "wow", "hehe", '😂', '🙂', 'omor', "chai", '🥀'], {
   });
 });
 cmd(['chat'], {
-  'desc': "Send a message to a WhatsApp number: .chat <number> <message>",
+  'desc': "Send a message to a WhatsApp number, group, or channel: .chat <destination> <message>",
   'category': "TOOLS"
 }, async (_sock, _msg, _args) => {
   const { handleChatCommand } = require('../lib/chatCommand.cjs');
