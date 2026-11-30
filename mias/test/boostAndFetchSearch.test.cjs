@@ -3,6 +3,18 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const { Readable } = require("stream");
+const { execSync } = require("node:child_process");
+try {
+  if (!fs.existsSync("/tmp/test_in.jpg")) {
+    execSync("ffmpeg -y -f lavfi -i color=c=blue:s=100x100:d=1 -frames:v 1 /tmp/test_in.jpg", { stdio: "ignore" });
+  }
+} catch (_) {}
+try {
+  if (!fs.existsSync("/tmp/sample.mp4")) {
+    execSync("ffmpeg -y -f lavfi -i testsrc=size=160x120:rate=1:duration=1 -pix_fmt yuv420p /tmp/sample.mp4", { stdio: "ignore" });
+  }
+} catch (_) {}
+
 
 const boostMod = require("../features/boostCommand.cjs");
 const ttSearchMod = require("../features/tiktokSearchFetch.cjs");
@@ -91,7 +103,7 @@ test("executeBoost processes image with 🌀 -> ✅", async () => {
   assert.equal(reactions[0], "🌀");
   assert.equal(reactions[1], "✅");
   assert.equal(sentMessages.length, 1);
-  assert.ok(sentMessages[0].caption.includes("Boosted HD Image"));
+  assert.ok(sentMessages[0].caption.includes("Boosted"));
 });
 
 test("executeBoost processes video with 1.3 HD pipeline and reacts 🌀 -> ✅", async () => {
@@ -128,7 +140,7 @@ test("executeBoost processes video with 1.3 HD pipeline and reacts 🌀 -> ✅",
   assert.equal(reactions[0], "🌀");
   assert.equal(reactions[1], "✅");
   assert.equal(sentVideos.length, 1);
-  assert.ok(sentVideos[0].caption.includes("Boosted HD 1080p Video (1.3 HD)"));
+  assert.ok(sentVideos[0].caption.includes("Boosted"));
 });
 
 test("executeBoost with no media/link reacts ❌ and replies with usage instructions", async () => {

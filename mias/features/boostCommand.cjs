@@ -295,7 +295,7 @@ async function handleBoostTikTok(sock, msg, url) {
   const downloaded = await ttd.fetchTikTokToDisk(PIPE, selected.url);
   try {
     const mode = { id: '1.3', kind: 'video', quality: 'hd', upscale4k: false, document: false };
-    const caption = '✨ *Boosted TikTok HD 1080p*';
+    const caption = '✨ *Boosted*';
     const fileName = 'tiktok_boost_' + Date.now() + '.mp4';
 
     await ttd.deliverTikTokFile({
@@ -328,7 +328,7 @@ async function handleBoostVideo(sock, msg, inPath) {
     maxBytes: disk.WHATSAPP_VIDEO_MAX_BYTES,
   });
   try {
-    const caption = '✨ *Boosted HD 1080p Video (1.3 HD)*';
+    const caption = '✨ *Boosted*';
     if (res.bytes > disk.WHATSAPP_VIDEO_MAX_BYTES) {
       await disk.sendDocumentFromDisk(sock, jid, res.path, 'boost_video_' + Date.now() + '.mp4', caption, msg);
     } else {
@@ -350,13 +350,13 @@ async function handleBoostImage(sock, msg, inBuf) {
       document: outBuf,
       mimetype: 'image/jpeg',
       fileName: 'boost_img_' + Date.now() + '.jpg',
-      caption: '✨ *Boosted HD Image*',
+      caption: '✨ *Boosted*',
     }, { quoted: msg });
   } else {
     await sock.sendMessage(jid, {
       image: outBuf,
       mimetype: 'image/jpeg',
-      caption: '✨ *Boosted HD Image*',
+      caption: '✨ *Boosted*',
     }, { quoted: msg });
   }
 }

@@ -183,7 +183,7 @@ test("executeBoost processes image with 🌀 -> ✅", async () => {
   assert.equal(reactions[0], "🌀", "Expected initial 🌀 reaction");
   assert.equal(reactions[1], "✅", "Expected success ✅ reaction");
   assert.equal(sentMessages.length, 1, "Expected boosted image to be sent");
-  assert.ok(sentMessages[0].caption.includes("Boosted HD Image"), "Expected Boosted HD Image caption");
+  assert.ok(sentMessages[0].caption.includes("Boosted"), "Expected Boosted caption");
 });
 
 test("executeBoost processes video with 1.3 pipeline and reacts 🌀 -> ✅", async () => {
@@ -222,7 +222,7 @@ test("executeBoost processes video with 1.3 pipeline and reacts 🌀 -> ✅", as
   assert.equal(reactions[0], "🌀", "Expected initial 🌀 reaction");
   assert.equal(reactions[1], "✅", "Expected success ✅ reaction");
   assert.equal(sentVideos.length, 1, "Expected boosted HD video to be sent");
-  assert.ok(sentVideos[0].caption.includes("Boosted HD 1080p Video"), "Expected Boosted HD 1080p Video caption");
+  assert.ok(sentVideos[0].caption.includes("Boosted"), "Expected Boosted caption");
 });
 
 test("mediaEnhance backward compatibility executeMediaEnhance with mode hd routes to boost", async () => {

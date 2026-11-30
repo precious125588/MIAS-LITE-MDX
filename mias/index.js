@@ -6249,8 +6249,31 @@ async function connectToWA(_0x4ec381 = ![]) {
           if (_0x2dcef0 ? !_0x5de2c4?.["antiDStatus"] : _0x5de2c4?.['antiDeleteForceOff']) {
             continue;
           }
-          const _0x45269b = !_0x2dcef0 && !!_0x35b12e?.["antiDelete"];
-          const _0x408fa5 = !_0x2dcef0 && !!_0x5de2c4?.["antiDelete"] && matchesScopeValue(_0x5de2c4?.["antiDelScope"] || "all", _0x2b82cd);
+          const _isGroup = isGroupJidValue(_0x2b82cd);
+          const _ownerScope = normalizeScopeValue(_0x5de2c4?.["antiDelScope"] || "");
+          const _chatScope = normalizeScopeValue(_0x35b12e?.["antiDelScope"] || "");
+          const _effectiveScope = _ownerScope || _chatScope || "all";
+
+          // MODE GATEWAY INTEGRATION for Anti-Delete:
+          const _workMode = String(_0x5de2c4?.["workMode"] || 'public').toLowerCase();
+          const _chatWorkMode = String(_0x35b12e?.["workMode"] || '').toLowerCase();
+          const _isPrivateMode = Boolean(_0x5de2c4?.["privateMode"] || _0x5de2c4?.["forcePrivate"] || _workMode === "private" || _chatWorkMode === "private" || (typeof isBotPrivateModeActive === "function" && isBotPrivateModeActive()));
+
+          // If scope is inbox/pm only, NEVER capture or process deleted messages from groups!
+          if (!_0x2dcef0 && (_effectiveScope === 'pm') && _isGroup) {
+            continue;
+          }
+          // If scope is groups only, NEVER capture deleted messages from DMs
+          if (!_0x2dcef0 && (_effectiveScope === 'groups') && !_isGroup) {
+            continue;
+          }
+          // If workMode is inbox and group message deleted, skip completely
+          if (!_0x2dcef0 && (_workMode === 'inbox' || _chatWorkMode === 'inbox') && _isGroup) {
+            continue;
+          }
+
+          const _0x45269b = !_0x2dcef0 && !_isPrivateMode && !!_0x35b12e?.["antiDelete"] && (_effectiveScope !== 'pm' || !_isGroup);
+          const _0x408fa5 = !_0x2dcef0 && !!_0x5de2c4?.["antiDelete"] && matchesScopeValue(_effectiveScope, _0x2b82cd);
           if (!_0x2dcef0 && !(_0x45269b || _0x408fa5)) {
             continue;
           }
@@ -6266,7 +6289,7 @@ async function connectToWA(_0x4ec381 = ![]) {
             continue;
           }
           const _0x38f4f9 = _0x4a2201["_participant"] || _0x6a074a["participant"] || _0x2b82cd;
-          const _0x42d2e0 = _0x45269b ? _0x2b82cd : _0xf7399c;
+          const _0x42d2e0 = (_isPrivateMode || _effectiveScope === "pm" || !_0x45269b) ? _0xf7399c : _0x2b82cd;
           let _0x55576c;
           try {
             const _0x36c857 = String(_0x2b82cd || '')["endsWith"]('@g.us');
@@ -7571,10 +7594,10 @@ function normalizeScopeValue(_0x2cf913 = '') {
   if (["all", "global", "anywhere", "everywhere"]['includes'](_0x5933d0)) {
     return "all";
   }
-  if (['pm', "pms", 'dm', "dms", 'private', 'direct']["includes"](_0x5933d0)) {
+  if (['pm', "pms", 'dm', "dms", 'private', 'direct', 'inbox', 'only_inbox', 'inbox_only', 'only_pm', 'pm_only', 'only_dm', 'dm_only']["includes"](_0x5933d0)) {
     return 'pm';
   }
-  if (["group", "groups", 'gc', 'gcs']["includes"](_0x5933d0)) {
+  if (["group", "groups", 'gc', 'gcs', 'only_group', 'only_groups', 'group_only', 'groups_only']["includes"](_0x5933d0)) {
     return 'groups';
   }
   if (["here", 'this', "current", "local", "thischat", "thisgroup", 'chat']["includes"](_0x5933d0)) {
@@ -11778,7 +11801,7 @@ const MENU_CATEGORIES = [{
 }, {
   'name': "STATUS",
   'emoji': '🎬',
-  'cmds': ['naruto', "jjk", "demonslayer", 'onepiece', "bleach", 'dragonball', "attackontitan", "sololeveling", 'myheroacademia', "onepunchman", "blackclover", "chainsawman", "tokyorevengers", "bluelock", "cruise", 'discipline', "freefire", "fyp", 'feeling', "peak", "loveme", "mood", "lyrics", "babe", "prisonbreak", "familyguy", "theboys", "gameofthrones"]
+  'cmds': ['naruto', "jjk", "demonslayer", 'onepiece', "bleach", 'dragonball', "attackontitan", "sololeveling", 'myheroacademia', "onepunchman", "blackclover", "chainsawman", "tokyorevengers", "bluelock", "cruise", 'discipline', "freefire", "freefireedit", "fyp", 'feeling', "peak", "loveme", "mood", "lyrics", "babe", "prisonbreak", "familyguy", "theboys", "gameofthrones", "movie", "movieedit", "4kedit", "anime", "animeedit"]
 }, {
   'name': "AUDIO",
   'emoji': '🎵',
@@ -12548,14 +12571,20 @@ const SETTINGS_MAP = globalThis["SETTINGS_MAP"] = {
   },
   '25.1': _0x371cdf => {
     _0x371cdf["antiDelScope"] = "only_inbox";
+    _0x371cdf["antiDelete"] = !![];
+    _0x371cdf["antiDeleteForceOff"] = ![];
     return "✅ Anti-Del Scope: ONLY INBOX";
   },
   '25.2': _0x5be832 => {
     _0x5be832["antiDelScope"] = 'only_group';
+    _0x5be832["antiDelete"] = !![];
+    _0x5be832["antiDeleteForceOff"] = ![];
     return "✅ Anti-Del Scope: ONLY GROUP";
   },
   '25.3': _0x1f8703 => {
     _0x1f8703["antiDelScope"] = "all";
+    _0x1f8703["antiDelete"] = !![];
+    _0x1f8703["antiDeleteForceOff"] = ![];
     return "✅ Anti-Del Scope: ALL";
   },
   '26.1': _0x3f7382 => {

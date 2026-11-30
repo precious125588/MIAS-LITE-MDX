@@ -184,7 +184,7 @@ const CATEGORIES = {
                    tags: ['discipline','motivation','mindset','grind','focus','mentality','resilience','hardwork','growth','sigma'] },
   freefire:      { files: ['freefire.txt'],                         label: 'Free Fire',
                    directEditTerm: 'freefireedit',
-                   aliases: ['freefire','ff','freef'],
+                   aliases: ['freefireedit','freefire','ff','freef'],
                    usernames: ['nexus.120fps_','zoya.120fps','.nur._ff','o1zhik_19','e_s_t_ff','prince.aep5','tik_ff_n','demi_ae1','iamnasboyff','mrvawulencefff','chris_dline4','lyonnn3d_','otc4mena','arnaud.freefire.dancer','nexuss_44','primalhaloleader','aidaa.120fps','real_silva_ff','peersahabff'],
                    tags: ['freefire','ff','ffedit','garenafreefire','freefireedit','ffhighlights','120fps','freefiremena','free_fire','freefire120fps','freefire_lover','primalhalo','aidaa120fps'] },
   fyp:           { files: ['fyp.txt'],                              label: 'FYP',
@@ -248,6 +248,24 @@ const CATEGORIES = {
                    searchQuery: '#gameofthronesedit',
                    tags: ['gameofthronesedit','gameofthrones','got','asoiaf','houseofthedragon'],
                    mustMatch: ['gameofthrones','got','asoiaf','jonsnow','daenerys','targaryen','lannister','stark','westeros','tyrion','aryastark','sansastark','ramsay','cersei','khaleesi','nightking'] },
+  movie:         { files: ['movie.txt'],                           label: 'Movie',
+                   directEditTerm: 'movieedit',
+                   aliases: ['movieedit','movie','movies'],
+                   searchQuery: '#movieedit',
+                   tags: ['movieedit','movie','movies','film','filmedit','cinema','cinemaedit'],
+                   mustMatch: ['movie','movies','film','cinema','scene','hollywood','netflix','actor','movieedit','filmscene'] },
+  '4k':          { files: ['4k.txt'],                              label: '4K',
+                   directEditTerm: '4kedit',
+                   aliases: ['4kedit','4kedits'],
+                   searchQuery: '#4kedit',
+                   tags: ['4kedit','4k','4kedits','4kvideo','hd4k','ultra4k'],
+                   mustMatch: ['4k','4kedit','4kedits','hd','quality','cc','alightmotion','aftereffects','60fps'] },
+  anime:         { files: ['anime.txt'],                           label: 'Anime',
+                   directEditTerm: 'animeedit',
+                   aliases: ['animeedit','anime','animes'],
+                   searchQuery: '#animeedit',
+                   tags: ['animeedit','anime','animes','animeedits','amv','amvedit'],
+                   mustMatch: ['anime','animeedit','amv','manga','animetiktok','otaku','weeb'] },
 };
 
 // ── tiny fs helpers ───────────────────────────────────────────────────────
@@ -367,7 +385,10 @@ async function routeDirectSearch(cat) {
   const isSearchCat = TIKTOK_SEARCH_CATS.has(cat.key);
 
   try {
-    const rawVids = await directTikTokSearch(term, page);
+    let rawVids = await directTikTokSearch(term, page);
+    if ((!rawVids || !rawVids.length) && page !== 1) {
+      rawVids = await directTikTokSearch(term, 1);
+    }
     const retrievedCount = Array.isArray(rawVids) ? rawVids.length : 0;
 
     // Reuse existing quality & video validation rules:
@@ -671,7 +692,7 @@ function qualityOk(v) {
 }
 
 const TIKTOK_SEARCH_CATS = new Set(['loveme', 'mood', 'lyrics', 'lyric', 'babe', 'baby', 'bby',
-  'prisonbreak', 'familyguy', 'theboys', 'gameofthrones', 'got']);
+  'prisonbreak', 'familyguy', 'theboys', 'gameofthrones', 'got', 'movie', '4k', 'anime']);
 
 // ── routes ────────────────────────────────────────────────────────────────
 function routeZip(cat) {
@@ -682,7 +703,7 @@ function routeZip(cat) {
     return categoryCreators(cat).length ? true : matchesCat(i, cat);
   }).map(i => ({ ...i, src: 'zip', cid: 'zip_' + i.url }));
 }
-const NO_SHARED_CREATOR_FILES = new Set(['cruise.txt', 'discipline.txt', 'fyp.txt', 'freefire.txt', 'feeling.txt', 'peak.txt', 'loveme.txt', 'mood.txt', 'lyrics.txt', 'babe.txt', 'prisonbreak.txt', 'familyguy.txt', 'theboys.txt', 'gameofthrones.txt']);
+const NO_SHARED_CREATOR_FILES = new Set(['cruise.txt', 'discipline.txt', 'fyp.txt', 'freefire.txt', 'feeling.txt', 'peak.txt', 'loveme.txt', 'mood.txt', 'lyrics.txt', 'babe.txt', 'prisonbreak.txt', 'familyguy.txt', 'theboys.txt', 'gameofthrones.txt', 'movie.txt', '4k.txt', 'anime.txt']);
 async function routePages(cat) {
   if (!CVS) return [];
   // Creator categories keep their own creator list exactly as before (no tag filter).
