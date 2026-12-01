@@ -123,3 +123,15 @@ test('Bible command random verse works and clears reaction', async () => {
   assert.ok(messages.length === 1);
   assert.ok(messages[0].includes('Random Verse'));
 });
+
+test("Bible command output strictly excludes Public Domain text", () => {
+  const formatted = formatBibleMessage({
+    reference: "John 3:16",
+    translation_name: "World English Bible",
+    translation_id: "web",
+    text: "For God so loved the world...",
+    translation_note: "Public Domain"
+  });
+  assert.equal(/public\s*domain/i.test(formatted), false, "Must not contain Public Domain");
+  assert.ok(formatted.includes("John 3:16"));
+});

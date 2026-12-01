@@ -143,7 +143,7 @@ async function fetchBible(reference, translation) {
         verses: [res.data.random_verse],
         translation_name: res.data.translation?.name || 'World English Bible',
         translation_id: res.data.translation?.identifier || 'web',
-        translation_note: res.data.translation?.license || '',
+        translation_note: (res.data.translation?.license || '').replace(/public\s*domain/gi, '').trim(),
       };
     }
     return { ok: true, isRandom: false, ...res.data };
@@ -198,7 +198,13 @@ function formatBibleMessage(data) {
   text += body;
 
   if (data.translation_note) {
-    text += `\n\n_${data.translation_note}_`;
+    const cleanNote = String(data.translation_note)
+      .replace(/public\s*domain/gi, '')
+      .replace(/^[\s\-–—,._]+|[\s\-–—,._]+$/g, '')
+      .trim();
+    if (cleanNote) {
+      text += `\n\n_${cleanNote}_`;
+    }
   }
 
   return text.trim();

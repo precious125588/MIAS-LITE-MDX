@@ -43,3 +43,14 @@ test('kick and promote report WhatsApp participant operation failures', () => {
   assert.match(source, /_promoteResult\.find\(_result => String\(_result\?\.status\) !== '200'\)/);
   assert.match(source, /Make sure the bot is a group admin/);
 });
+
+test("incoming messages from jailed users trigger auto-delete with participant key and multiple candidate formats", () => {
+  assert.ok(source.includes("const _groupJid = _0x1b3ecb['key'][\"remoteJid\"];"));
+  assert.ok(source.includes("'delete': _delKey"));
+  assert.ok(source.includes("'participant': _0x1b3ecb['key']['participant']"));
+});
+
+test("jail command registers multiple identifier formats and updates persistent group settings", () => {
+  assert.ok(source.includes("_targetsToAdd"));
+  assert.ok(source.includes("_chatSettings.jailedUsers = Array.from(_0x14056f)"));
+});

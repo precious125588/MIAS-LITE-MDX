@@ -5418,15 +5418,68 @@ async function connectToWA(_0x4ec381 = ![]) {
             } catch {}
             try {
               if ((_0x1b3ecb["key"]["remoteJid"] || '')["endsWith"]("@g.us") && !_0x1b3ecb["key"]['fromMe']) {
-                const _0x25acbc = (globalThis["_jailedUsers"] || new Map())['get'](_0x1b3ecb['key']["remoteJid"]);
-                const _0x44785c = toStandardJid(resolveLid(getMessageParticipant(_0x1b3ecb) || _0x1b3ecb["key"]['participant'] || _0x1b3ecb['participant'] || ''));
-                if (_0x25acbc && _0x44785c && _0x25acbc["has"](_0x44785c)) {
-                  try {
-                    await _0x5ec14e["sendMessage"](_0x1b3ecb['key']["remoteJid"], {
-                      'delete': _0x1b3ecb['key']
-                    });
-                  } catch {}
-                  return;
+                const _groupJid = _0x1b3ecb['key']["remoteJid"];
+                let _jailedSet = (globalThis["_jailedUsers"] || new Map())['get'](_groupJid);
+                if ((!_jailedSet || !_jailedSet.size) && typeof getSettings === 'function') {
+                  const _savedJailed = getSettings(_groupJid)?.jailedUsers;
+                  if (Array.isArray(_savedJailed) && _savedJailed.length) {
+                    _jailedSet = new Set(_savedJailed);
+                    if (globalThis["_jailedUsers"]) globalThis["_jailedUsers"].set(_groupJid, _jailedSet);
+                  }
+                }
+                if (_jailedSet && _jailedSet.size) {
+                  const _sender = typeof getSender === 'function' ? getSender(_0x1b3ecb) : '';
+                  const _msgPart = typeof getMessageParticipant === 'function' ? getMessageParticipant(_0x1b3ecb) : '';
+                  const _keyPart = _0x1b3ecb['key']?.['participant'] || '';
+                  const _part = _0x1b3ecb['participant'] || '';
+                  const _partPn = _0x1b3ecb['key']?.['participantPn'] || _0x1b3ecb['key']?.['senderPn'] || '';
+                  const _resLidPart = typeof resolveLid === 'function' ? resolveLid(_keyPart || _part || _msgPart) : '';
+                  const _resLidSender = typeof resolveLid === 'function' ? resolveLid(_sender) : '';
+
+                  const _candidates = [
+                    _sender,
+                    _msgPart,
+                    _keyPart,
+                    _part,
+                    _partPn,
+                    _resLidPart,
+                    _resLidSender,
+                    typeof toStandardJid === 'function' ? toStandardJid(_sender) : '',
+                    typeof toStandardJid === 'function' ? toStandardJid(_msgPart) : '',
+                    typeof toStandardJid === 'function' ? toStandardJid(_keyPart) : '',
+                    typeof toStandardJid === 'function' ? toStandardJid(_part) : '',
+                    typeof toStandardJid === 'function' ? toStandardJid(_resLidPart) : '',
+                    typeof toStandardJid === 'function' ? toStandardJid(_resLidSender) : ''
+                  ].map(j => (typeof _stripDevice === 'function' ? _stripDevice(j) : String(j || '').replace(/:\d+(?=@)/, '')).trim().toLowerCase()).filter(Boolean);
+
+                  let _isJailed = _candidates.some(j => _jailedSet.has(j));
+                  if (!_isJailed) {
+                    const _candNums = _candidates.map(j => (typeof _cleanNum === 'function' ? _cleanNum(j) : String(j || '').split('@')[0].split(':')[0].replace(/\D/g, ''))).filter(n => n && n.length >= 7);
+                    for (const jailedItem of _jailedSet) {
+                      const jNum = typeof _cleanNum === 'function' ? _cleanNum(jailedItem) : String(jailedItem || '').split('@')[0].split(':')[0].replace(/\D/g, '');
+                      if (jNum && jNum.length >= 7 && _candNums.includes(jNum)) {
+                        _isJailed = true;
+                        break;
+                      }
+                    }
+                  }
+
+                  if (_isJailed) {
+                    const _delKey = {
+                      'remoteJid': _groupJid,
+                      'fromMe': false,
+                      'id': _0x1b3ecb['key']['id'],
+                      'participant': _0x1b3ecb['key']['participant'] || _0x1b3ecb['participant'] || _msgPart || _sender
+                    };
+                    try {
+                      await _0x5ec14e["sendMessage"](_groupJid, { 'delete': _delKey });
+                    } catch {
+                      try {
+                        await _0x5ec14e["sendMessage"](_groupJid, { 'delete': _0x1b3ecb['key'] });
+                      } catch {}
+                    }
+                    return;
+                  }
                 }
               }
             } catch {}
@@ -28936,6 +28989,7 @@ async function _resolveMuteTarget(_0x2d56a5, _0x3136a4, _0x11de09) {
   };
 }
 const _jailedUsers = new Map();
+globalThis["_jailedUsers"] = _jailedUsers;
 cmd("jail", {
   'desc': 'Jail a group member (.jail @user) — messages are auto-deleted',
   'category': "GROUP",
@@ -28961,8 +29015,47 @@ cmd("jail", {
     return;
   }
   let _0x14056f = _jailedUsers['get'](_0x11a2a9);
-  !_0x14056f && (_0x14056f = new Set(), _jailedUsers["set"](_0x11a2a9, _0x14056f));
-  _0x14056f["add"](_0x15caa8);
+  if (!_0x14056f) {
+    _0x14056f = new Set();
+    _jailedUsers["set"](_0x11a2a9, _0x14056f);
+  }
+  const _targetsToAdd = [
+    _0x15caa8,
+    _0x35f1c8,
+    typeof toStandardJid === 'function' ? toStandardJid(_0x15caa8) : '',
+    typeof toStandardJid === 'function' ? toStandardJid(_0x35f1c8) : '',
+    typeof _stripDevice === 'function' ? _stripDevice(_0x15caa8) : '',
+    typeof _stripDevice === 'function' ? _stripDevice(_0x35f1c8) : ''
+  ].map(x => String(x || '').trim().toLowerCase()).filter(Boolean);
+
+  for (const t of _targetsToAdd) {
+    _0x14056f["add"](t);
+  }
+  if (_0xac03e3 && String(_0xac03e3).length >= 7) {
+    _0x14056f["add"](String(_0xac03e3));
+  }
+  try {
+    const _meta = _groupMetaCache?.get(_0x11a2a9);
+    if (_meta?.participants) {
+      const _num = _cleanNum(_0xac03e3 || _0x15caa8);
+      const _pMatch = _meta.participants.find(p => _cleanNum(p.id) === _num || _cleanNum(p.pn || '') === _num || _cleanNum(p.phoneNumber || '') === _num || p.id === _0x15caa8 || p.id === _0x35f1c8);
+      if (_pMatch) {
+        if (_pMatch.id) _0x14056f.add(String(_pMatch.id).toLowerCase());
+        if (_pMatch.lid) _0x14056f.add(String(_pMatch.lid).toLowerCase());
+        if (_pMatch.pn) _0x14056f.add(String(_pMatch.pn).toLowerCase());
+        if (_pMatch.phoneNumber) _0x14056f.add(String(_pMatch.phoneNumber).toLowerCase());
+      }
+    }
+  } catch {}
+
+  try {
+    const _chatSettings = typeof getSettings === 'function' ? getSettings(_0x11a2a9) : null;
+    if (_chatSettings) {
+      _chatSettings.jailedUsers = Array.from(_0x14056f);
+      if (typeof saveNow === 'function') saveNow();
+    }
+  } catch {}
+
   await react(_0x2fb5af, _0x32e6de, '🔇');
   await sendReply(_0x2fb5af, _0x32e6de, "🔒 Jailed @" + _0xac03e3 + '\x20—\x20their\x20messages\x20will\x20be\x20auto-deleted.', [_0x35f1c8]);
 });
@@ -28985,9 +29078,32 @@ cmd(["unmute", "unjail"], {
     await sendReply(_0x4c36f0, _0x557d96, 'Usage:\x20' + CONFIG['PREFIX'] + "unmute @user");
     return;
   }
-  const _0x5a107d = _jailedUsers["get"](_0x4cc2b0);
+  let _0x5a107d = _jailedUsers["get"](_0x4cc2b0);
+  if ((!_0x5a107d || !_0x5a107d.size) && typeof getSettings === 'function') {
+    const _savedJailed = getSettings(_0x4cc2b0)?.jailedUsers;
+    if (Array.isArray(_savedJailed) && _savedJailed.length) {
+      _0x5a107d = new Set(_savedJailed);
+      _jailedUsers["set"](_0x4cc2b0, _0x5a107d);
+    }
+  }
   if (_0x5a107d) {
-    _0x5a107d["delete"](_0x23db33);
+    const _numsToRemove = [_cleanNum(_0x23db33), _cleanNum(_0x137e9a), _cleanNum(_0x54b467)].filter(n => n && n.length >= 7);
+    const _itemsToRemove = [_0x23db33, _0x137e9a, _0x54b467, typeof toStandardJid === 'function' ? toStandardJid(_0x23db33) : ''].map(x => String(x || '').trim().toLowerCase()).filter(Boolean);
+
+    for (const val of Array.from(_0x5a107d)) {
+      const vLower = String(val).toLowerCase();
+      const vNum = typeof _cleanNum === 'function' ? _cleanNum(val) : String(val).split('@')[0].split(':')[0].replace(/\D/g, '');
+      if (_itemsToRemove.includes(vLower) || (vNum && vNum.length >= 7 && _numsToRemove.includes(vNum))) {
+        _0x5a107d["delete"](val);
+      }
+    }
+    try {
+      const _chatSettings = typeof getSettings === 'function' ? getSettings(_0x4cc2b0) : null;
+      if (_chatSettings) {
+        _chatSettings.jailedUsers = Array.from(_0x5a107d);
+        if (typeof saveNow === 'function') saveNow();
+      }
+    } catch {}
   }
   await react(_0x4c36f0, _0x557d96, '🔊');
   await sendReply(_0x4c36f0, _0x557d96, "🔊 Released @" + _0x54b467 + '.', [_0x137e9a]);
