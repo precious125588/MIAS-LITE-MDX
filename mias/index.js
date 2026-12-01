@@ -28054,12 +28054,7 @@ cmd(["apk", 'apkdl', "apkdl2", 'apkdownload2'], {
       const _fileTitle = _apkBundle.safeFileName(_cleanTitle, "App");
       const _pkgName = _0x18de11['pkg'] || _fileTitle.replace(/[^a-zA-Z0-9_.]/g, '').toLowerCase() || "com.app";
       const _likelyBig = Boolean(_0x18de11['bundle'] || _0x18de11['obb']?.['url']) || _0x3340ba > 0x64 * 0x400 * 0x400;
-      if (_likelyBig && !_bundleNoticeSent) {
-        _bundleNoticeSent = true;
-        try {
-          await sendReply(_0x48dafb, _0x3db1c5, (_0x18de11['bundle'] || _0x18de11['obb']?.['url'] ? "📦 *" + _cleanTitle + " App/Obb*" : "📦 *" + _cleanTitle + "*") + (_0x3340ba ? " (" + _apkBundle.formatBytes(_0x3340ba) + ")" : "") + "\n\nDownloading, big files take a few minutes. Please wait…");
-        } catch {}
-      }
+      // Progress is shown with reactions only (🌀 → ✅/❌), no status text.
       _0xaa0303 = await _0x37f02b["promises"]["mkdtemp"](_0x137db9["join"](_0x82b84a['tmpdir'](), "apkdl-"));
       const _srcPath = _0x137db9.join(_0xaa0303, "source.bin");
       const _dlMs = _likelyBig ? _bundleDownloadMs : Math.max(0x1, Math.min(0x1d4c0, _0x3bccaa - Date.now() + 0xea60));
@@ -28118,7 +28113,19 @@ cmd(["apk", 'apkdl', "apkdl2", 'apkdownload2'], {
       } catch {}
       const _isArchiveBundle = Boolean(_info?.isBundle);
 
-      if (_isArchiveBundle || _obbFiles.length) {
+      // Free Fire / MAX always go out as the App/Obb ZIP, never a bare APK.
+      // A single APK only counts when it is a complete one (300 MB+ with the game data);
+      // a small base APK is useless without its data, so keep looking.
+      let _ffFullApk = false;
+      if (_isFF && !_isArchiveBundle && !_obbFiles.length) {
+        if (_c89784 < 0x12c * 0x400 * 0x400) {
+          _0x5e57aa = new Error("Only a partial Free Fire APK was found (no game data). Try again in a moment.");
+          continue;
+        }
+        _ffFullApk = true;
+      }
+
+      if (_isArchiveBundle || _obbFiles.length || _ffFullApk) {
         const _zipDest = _0x137db9.join(_0xaa0303, _fileTitle + ".zip");
         const _built = await _apkBundle.buildAppObbZip({
           'outPath': _zipDest,
