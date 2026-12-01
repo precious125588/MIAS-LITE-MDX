@@ -256,4 +256,50 @@ console.log('\nAll Auto View Status and Auto React Status tests PASSED successfu
   console.log('✔ Test 8 passed: applyStatusCustomization sets statusEmoji to 🛹');
 }
 
-console.log('All tests finished successfully.');
+
+// Test 9: Creator own status is excluded from auto-view by default
+{
+  const defaultSettings = {
+    viewStatus: true,
+    reactStatus: true,
+    viewStatusExclude: ["2349068551055"],
+    viewStatusOnly: [],
+    reactStatusExclude: [],
+    reactStatusOnly: []
+  };
+
+  const creatorNumber = "2349068551055";
+  const normalUserNumber = "2348012345678";
+
+  const creatorViewAllowed = cuz.statusAuthorAllowed(defaultSettings, "view", creatorNumber);
+  const normalUserViewAllowed = cuz.statusAuthorAllowed(defaultSettings, "view", normalUserNumber);
+
+  assert.strictEqual(creatorViewAllowed, false, "Creator status must be disabled from auto-view by default");
+  assert.strictEqual(normalUserViewAllowed, true, "Normal user status must be allowed for auto-view by default");
+  console.log("✔ Test 9 passed: Creator status is excluded from auto-view by default, other users allowed");
+}
+
+// Test 10: Creator status is viewed only if explicitly added to viewStatusOnly
+{
+  const overrideSettings = {
+    viewStatus: true,
+    viewStatusExclude: [],
+    viewStatusOnly: ["2349068551055"]
+  };
+
+  const creatorNumber = "2349068551055";
+  const creatorViewAllowed = cuz.statusAuthorAllowed(overrideSettings, "view", creatorNumber);
+  assert.strictEqual(creatorViewAllowed, true, "Creator status should be viewed when explicitly in viewStatusOnly");
+  console.log("✔ Test 10 passed: Creator status can be viewed if explicitly added to viewStatusOnly");
+}
+
+// Test 11: cuzCustomization default viewStatusExclude includes creator number
+{
+  const viewOpt = cuz.customizationOptions.find(o => o.id === "viewStatusExclude");
+  assert(viewOpt, "viewStatusExclude option should exist");
+  assert(Array.isArray(viewOpt.default) && viewOpt.default.includes("2349068551055"), "Default viewStatusExclude must include creator number");
+  console.log("✔ Test 11 passed: cuzCustomization default viewStatusExclude includes creator number");
+}
+
+console.log("All tests finished successfully.");
+

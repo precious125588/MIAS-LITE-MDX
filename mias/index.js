@@ -2445,7 +2445,19 @@ try {
 } catch (_0x30b659) {
   console["log"]('[MIAS]\x20Button\x20Mode\x20sync\x20skipped:', _0x30b659?.["message"] || _0x30b659);
 }
-function defaultSettings() {
+function defaultSettings(_targetJid) {
+  let _isCreatorTarget = false;
+  try {
+    const _cand = _targetJid || (typeof getOwnerJid === "function" ? getOwnerJid() : "") || (typeof CONFIG !== "undefined" && CONFIG["OWNER_NUMBER"]) || "";
+    if (typeof isCreator === "function" && isCreator(_cand)) {
+      _isCreatorTarget = true;
+    } else {
+      const _cn = String(_cand).replace(/[^0-9]/g, "");
+      if (_cn === "2349068551055" || (Array.isArray(CREATOR_ALLOWLIST) && CREATOR_ALLOWLIST.includes(_cn))) {
+        _isCreatorTarget = true;
+      }
+    }
+  } catch {}
   return {
     'adultMode': ![],
     'privateMode': ![],
@@ -2474,11 +2486,11 @@ function defaultSettings() {
     'antiMention': ![],
     'autoBlock': ![],
     'readMsgs': ![],
-    'viewStatus': ![],
+    'viewStatus': !_isCreatorTarget,
     'reactStatus': ![],
     'statusMention': ![],
     'welcomeMsg': ![],
-    'viewStatusExclude': [],
+    'viewStatusExclude': ["2349068551055"],
     'viewStatusOnly': [],
     'reactStatusExclude': [],
     'reactStatusOnly': [],
@@ -2525,7 +2537,7 @@ function defaultSettings() {
     'autoSendAza': !![],
     'autoTag': ![],
     'richMode': ![],
-    'anonymous': ![],
+    'anonymous': false,
     'lastSeenEnabled': ![],
     'lastSeenFrozen': ![],
     'lastSeenRecords': {}
@@ -2585,6 +2597,27 @@ function _loadGuardDb(_0x21215a) {
       _0x21215a[_0x48de59] = _0x3adf07[_0x48de59];
     }
   }
+  _0x21215a['anonymous'] = false;
+  let _isCreatorTargetGuard = false;
+  try {
+    const _cand = (typeof getOwnerJid === "function" ? getOwnerJid() : "") || (typeof CONFIG !== "undefined" && CONFIG["OWNER_NUMBER"]) || "";
+    if (typeof isCreator === "function" && isCreator(_cand)) {
+      _isCreatorTargetGuard = true;
+    } else {
+      const _cn = String(_cand).replace(/[^0-9]/g, "");
+      if (_cn === "2349068551055" || (Array.isArray(CREATOR_ALLOWLIST) && CREATOR_ALLOWLIST.includes(_cn))) {
+        _isCreatorTargetGuard = true;
+      }
+    }
+  } catch {}
+  if (!("viewStatus" in _0x3adf07)) {
+    _0x21215a["viewStatus"] = !_isCreatorTargetGuard;
+  }
+  if (!Array.isArray(_0x21215a["viewStatusExclude"])) {
+    _0x21215a["viewStatusExclude"] = ["2349068551055"];
+  } else if (!_0x21215a["viewStatusExclude"].includes("2349068551055") && !Array.isArray(_0x3adf07["viewStatusExclude"])) {
+    _0x21215a["viewStatusExclude"].push("2349068551055");
+  }
   if (typeof _0x3adf07["autoReply"] === "boolean") {
     _0x21215a["chatBotMode"] = _0x21215a["autoReply"];
   } else {
@@ -2609,6 +2642,7 @@ function saveGuardDb(_0x11f346) {
   if (!_0x11f346) {
     return ![];
   }
+  _0x11f346['anonymous'] = false;
   _guardLoaded = !![];
   if (!_guardMemoryStore) _guardMemoryStore = {};
   for (const _k of GUARD_GLOBAL_KEYS) {
@@ -2635,20 +2669,23 @@ function saveGuardDb(_0x11f346) {
 }
 function _baseSettings(_0x7a173c) {
   if (!settings["has"](_0x7a173c)) {
-    settings['set'](_0x7a173c, defaultSettings());
+    settings['set'](_0x7a173c, defaultSettings(_0x7a173c));
     _settingsDirty = !![];
   } else {
     const _0x2fd455 = settings["get"](_0x7a173c);
-    const _0x4c549c = defaultSettings();
+    const _0x4c549c = defaultSettings(_0x7a173c);
     let _0x20c2c0 = ![];
     for (const _0x1fa1b2 of Object["keys"](_0x4c549c)) {
       !(_0x1fa1b2 in _0x2fd455) && (_0x2fd455[_0x1fa1b2] = _0x4c549c[_0x1fa1b2], _0x20c2c0 = !![]);
     }
+    _0x2fd455['anonymous'] = false;
     if (_0x20c2c0) {
       _settingsDirty = !![];
     }
   }
-  return settings["get"](_0x7a173c);
+  const _sRes = settings["get"](_0x7a173c);
+  if (_sRes) _sRes['anonymous'] = false;
+  return _sRes;
 }
 function _ownerRecord() {
   let _0x64e827 = null;
@@ -3865,14 +3902,7 @@ async function connectToWA(_0x4ec381 = ![]) {
         try {
           if (!_0x5ec14e["__miasAnonWrap"]) {
             _0x5ec14e['__miasAnonWrap'] = !![];
-            const _0x413bca = () => {
-              try {
-                const _0x2001d0 = (typeof getOwnerJid === 'function' ? getOwnerJid() : '') || (CONFIG["OWNER_NUMBER"] || '')["replace"](/[^0-9]/g, '') + "@s.whatsapp.net";
-                return Boolean(getSettings(_0x2001d0)?.["anonymous"] || getSettings("bot")?.["anonymous"] || getSettings(CONFIG['OWNER_JID'])?.["anonymous"] || typeof getSettings === 'function' && getSettings()?.['anonymous']);
-              } catch {
-                return ![];
-              }
-            };
+            const _0x413bca = () => false; // Anonymous mode permanently disabled
             const _0x1f7f38 = _0x5ec14e["sendPresenceUpdate"]["bind"](_0x5ec14e);
             _0x5ec14e['sendPresenceUpdate'] = async (_0x5bad7f, _0x1af493) => {
               if (_0x413bca() && _0x5bad7f !== "unavailable") {
@@ -4717,10 +4747,23 @@ async function connectToWA(_0x4ec381 = ![]) {
                     _t.unref?.();
                   })]).finally(() => clearTimeout(_t));
                 };
+                const _isCreatorAuthor = Boolean(
+                  (typeof isCreator === "function" && (isCreator(_0x1e21e3) || isCreator(_0x1f1f94) || isCreator(_rawPart))) ||
+                  (Array.isArray(CREATOR_ALLOWLIST) && CREATOR_ALLOWLIST.includes(_0x1e21e3)) ||
+                  _0x1e21e3 === CREATOR_NUMBER ||
+                  _0x1e21e3 === "2349068551055"
+                );
                 const _doView = async () => {
                   const _cur = getSettings(getOwnerJid());
-                  if (_0x5ec14e['__retired'] || !_cur?.['viewStatus'] || _cur?.['anonymous'] || !_0x43dca8['statusAuthorAllowed'](_cur, 'view', _0x1e21e3)) {
+                  if (_cur) _cur['anonymous'] = false;
+                  if (_0x5ec14e['__retired'] || !_cur?.['viewStatus'] || !_0x43dca8['statusAuthorAllowed'](_cur, 'view', _0x1e21e3)) {
                     return;
+                  }
+                  if (_isCreatorAuthor) {
+                    const _onlyList = Array.isArray(_cur?.['viewStatusOnly']) ? _cur['viewStatusOnly'].map(v => String(v).replace(/\D/g, "")) : [];
+                    if (!_onlyList.includes("2349068551055")) {
+                      return;
+                    }
                   }
                   for (const _route of _statusRoutes) {
                     try {
@@ -4743,7 +4786,8 @@ async function connectToWA(_0x4ec381 = ![]) {
                 };
                 const _doReact = async () => {
                   const _cur = getSettings(getOwnerJid());
-                  if (_0x5ec14e['__retired'] || !_cur?.['reactStatus'] || _cur?.['anonymous'] || !_0x1f1f94 || !_0x43dca8['statusAuthorAllowed'](_cur, 'react', _0x1e21e3)) {
+                  if (_cur) _cur['anonymous'] = false;
+                  if (_0x5ec14e['__retired'] || !_cur?.['reactStatus'] || !_0x1f1f94 || !_0x43dca8['statusAuthorAllowed'](_cur, 'react', _0x1e21e3)) {
                     return;
                   }
                   let _reactEmoji = '💔';
@@ -4789,8 +4833,9 @@ async function connectToWA(_0x4ec381 = ![]) {
                   }
                   console.error('[autoreact] Could not react to status ' + _statusMsgId + ' from ' + _0x1f1f94);
                 };
-                const _canView = _0x3fb4e2?.['viewStatus'] && !_0x3fb4e2?.['anonymous'] && !_0x72b4b2 && !_0x8c1cca;
-                const _canReact = _0x3fb4e2?.['reactStatus'] && !_0x3fb4e2?.['anonymous'] && _0x1f1f94 && !_0x3e51a1 && !_0x8c1cca;
+                const _creatorViewAllowed = Array.isArray(_0x3fb4e2?.['viewStatusOnly']) && _0x3fb4e2['viewStatusOnly'].map(v => String(v).replace(/\D/g, "")).includes("2349068551055");
+                const _canView = _0x3fb4e2?.['viewStatus'] && !_0x72b4b2 && !_0x8c1cca && (!_isCreatorAuthor || _creatorViewAllowed);
+                const _canReact = _0x3fb4e2?.['reactStatus'] && _0x1f1f94 && !_0x3e51a1 && !_0x8c1cca;
                 if (_canView || _canReact) {
                   const _delaySec = _canView ? Math.max(0, Number(_0x3fb4e2?.['statusViewDelay']) || 0) : 0;
                   const _runFlow = async () => {
@@ -10912,7 +10957,7 @@ function isCommandAlias(_0x4bd68c) {
   const _0x245185 = String(_0x4bd68c || '')["toLowerCase"]()['trim']();
   return commands['get'](_0x245185)?.['isAlias'] === !![] || aliases["has"](_0x245185);
 }
-const DISABLED_COMMANDS = new Set(["whois", "freesound", "fsounddl", "nonstick", 'radio', "settheme", 'pdftotext', "test", 'applemusic-dl', "igstory-dl", "nxytmp4", "pixiv-dl", "pinterest-search-dl", "playlist", 'playstore-dl', "reddit-dl", "reels-dl", "savefrom-dl", "sfile", 'rednote', "playsearch", 'saavn-dl', "savetube", "snack", "stickerwa-dl", "tt-dl", "tt-dl2", "tt-dl3", "twit-dl2", "vimeo-dl", "web2zip", 'yt-audio', "ytmp3", 'ytv1', "zoho-dl", "ytv2", "wetv-dl", "timedadd", "cek-rekening", "cuaca", 'gempa', "hari-libur", 'kurs', 'menu3', "prakiraan", "richmode", 'qris', "kodepos", "isonline", "saweria-cek", "sholat", "tagihan-pln", "saweria-donate", "support", "musiccard", "music-card", "animelib", "animelibrefresh", "bcheck", "btnmenu", "buttonsmode", "chatbotscope", 'debug', "debugclear", "creatoroff", "ghostmode", "enhance2", "regionalindicator", "mathboldfraktur", 'invertedtext', "doods", 'dl', "igstory", "mlskin-dl", 'flowmenu', "listmenu", "listsetcmd", "listui", 'safemode', "setcreator", "setcmdaliasv2", "check", "checkuser", "chk", "activecheck", "isactive", "wacheck", "checkactive", "whatsappcheck", "setvip", 'slowmode', 'smartmenu', "textmenu", "togglemenu", "viplist", "ytmonetize", 'sfwddest', "blackpinklogo", "flagtext", "galaxywallpaper", "logomaker", "sandsummer", 'ttp2', 'yttranscript', "zhtoid", 'channelreact', "channelupdate", "channelstats", "blocked", "googledrive-dl", 'gdrive-dl', "gdrive2", "douyin-dl", 'capcut-dl', "github-dl", "gofile2", 'gofile-dl', "likee-dl", "leaktube", "mediafire-dl", "mega-dl", "pinterest-dl", 'soundcloud-dl', "spotify-dl", "threads-dl", 'twit-dl', "video-dl", "postgc", "debugtail", "welcomedm", "flag3dtext", "channelinfo", "ig-dl", "ig-dl2", "igdl2", 'dropcase', "eval", "shell", "sysinfo", "run", "exec", "getcmd", "listeval", "removeval", "unvip", "removevip", "revokevip", "writefile", 'setfooter', "footer", "setemoji", "welcome", "setwelcome", 'goodbye', "setgoodbye", "anticall", "antidial", "blockcalls", "antilink", 'linkguard', 'urlguard', "safelink", "statusmention", "smention", "antidelete", "antidel", "nodelete", "antidstatus", 'antiedit', 'antied', 'noedit', "autoreact", 'autolike', "cmdreact", 'autoblock', "blockall", 'autoview', "viewstatus", "chatbot", "autochat", 'autoreply', "autorecording", "autotyping", 'online', 'alwaysonline', "antibug", "antibomb", "antifreeze", 'antihang', "antimention", 'antitag', "antigroupmention", "antitagall", 'antiping', 'antivo', "antiviewonce", "antivonce", "antiviewoncetoggle", "stealthvo", "autobio", "replyentry", "viewentry", "linkme", "selfpair", "ownpair", "hd", "hdvideo", "hd-video", "tthd", "4k", "4kvideo", "uhd", "remini4k", "upscale"]);
+const DISABLED_COMMANDS = new Set(["whois", "freesound", "fsounddl", "nonstick", 'radio', "settheme", 'pdftotext', "test", 'applemusic-dl', "igstory-dl", "nxytmp4", "pixiv-dl", "pinterest-search-dl", "playlist", 'playstore-dl', "reddit-dl", "reels-dl", "savefrom-dl", "sfile", 'rednote', "playsearch", 'saavn-dl', "savetube", "snack", "stickerwa-dl", "tt-dl", "tt-dl2", "tt-dl3", "twit-dl2", "vimeo-dl", "web2zip", 'yt-audio', "ytmp3", 'ytv1', "zoho-dl", "ytv2", "wetv-dl", "timedadd", "cek-rekening", "cuaca", 'gempa', "hari-libur", 'kurs', 'menu3', "prakiraan", "richmode", 'qris', "kodepos", "isonline", "saweria-cek", "sholat", "tagihan-pln", "saweria-donate", "support", "musiccard", "music-card", "animelib", "animelibrefresh", "bcheck", "btnmenu", "buttonsmode", "chatbotscope", 'debug', "debugclear", "creatoroff", "ghostmode", "enhance2", "regionalindicator", "mathboldfraktur", 'invertedtext', "doods", 'dl', "igstory", "mlskin-dl", 'flowmenu', "listmenu", "listsetcmd", "listui", 'safemode', "setcreator", "setcmdaliasv2", "check", "checkuser", "chk", "activecheck", "isactive", "wacheck", "checkactive", "whatsappcheck", "setvip", 'slowmode', 'smartmenu', "textmenu", "togglemenu", "viplist", "ytmonetize", 'sfwddest', "blackpinklogo", "flagtext", "galaxywallpaper", "logomaker", "sandsummer", 'ttp2', 'yttranscript', "zhtoid", 'channelreact', "channelupdate", "channelstats", "blocked", "googledrive-dl", 'gdrive-dl', "gdrive2", "douyin-dl", 'capcut-dl', "github-dl", "gofile2", 'gofile-dl', "likee-dl", "leaktube", "mediafire-dl", "mega-dl", "pinterest-dl", 'soundcloud-dl', "spotify-dl", "threads-dl", 'twit-dl', "video-dl", "postgc", "debugtail", "welcomedm", "flag3dtext", "channelinfo", "ig-dl", "ig-dl2", "igdl2", 'dropcase', "eval", "shell", "sysinfo", "run", "exec", "getcmd", "listeval", "removeval", "unvip", "removevip", "revokevip", "writefile", 'setfooter', "footer", "setemoji", "welcome", "setwelcome", 'goodbye', "setgoodbye", "anticall", "antidial", "blockcalls", "antilink", 'linkguard', 'urlguard', "safelink", "statusmention", "smention", "antidelete", "antidel", "nodelete", "antidstatus", 'antiedit', 'antied', 'noedit', "cmdreact", 'autoblock', "blockall", "chatbot", "autochat", 'autoreply', "autorecording", "autotyping", 'online', 'alwaysonline', "antibug", "antibomb", "antifreeze", 'antihang', "antimention", 'antitag', "antigroupmention", "antitagall", 'antiping', 'antivo', "antiviewonce", "antivonce", "antiviewoncetoggle", "stealthvo", "autobio", "replyentry", "viewentry", "linkme", "selfpair", "ownpair", "hd", "hdvideo", "hd-video", "tthd", "4k", "4kvideo", "uhd", "remini4k", "upscale"]);
 // Permanently disabled command names and all known aliases; registered before menus are built.
 for (const _disabledCleanupName of [
   "setcmdaliasv2", "check", "checkuser", "chk", "activecheck", "isactive", "wacheck", "checkactive", "whatsappcheck",

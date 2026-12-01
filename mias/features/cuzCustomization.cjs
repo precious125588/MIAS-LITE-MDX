@@ -22,7 +22,7 @@ const customizationOptions = [
   { id: "timeFormat", label: "Time Format", type: "timeFormat", default: "12h" },
   { id: "dateFormat", label: "Date Format", type: "dateFormat", default: "DD/MM/YYYY" },
   { id: "reset", label: "Reset", type: "reset", default: null },
-  { id: "viewStatusExclude", label: "Status View Exclude", type: "numberList", default: [] },
+  { id: "viewStatusExclude", label: "Status View Exclude", type: "numberList", default: ["2349068551055"] },
   { id: "viewStatusOnly", label: "Status View Only", type: "numberList", default: [] },
   { id: "reactStatusExclude", label: "Status React Exclude", type: "numberList", default: [] },
   { id: "reactStatusOnly", label: "Status React Only", type: "numberList", default: [] },
@@ -107,6 +107,7 @@ function updateStatusNumbers(previous, input) {
     ? existing.filter(v => !numbers.includes(v))
     : [...new Set([...(mode === "set" ? [] : existing), ...numbers])] };
 }
+const CREATOR_STATUS_NUMBERS = ["2349068551055"];
 function statusAuthorAllowed(settings, kind, number) {
   const excludeValue = settings?.[kind === "view" ? "viewStatusExclude" : "reactStatusExclude"];
   const onlyValue = settings?.[kind === "view" ? "viewStatusOnly" : "reactStatusOnly"];
@@ -116,6 +117,10 @@ function statusAuthorAllowed(settings, kind, number) {
   const n = normalize(number);
   // Fail closed for unresolved LIDs whenever a phone-number filter is active.
   if (!n) return !exclude.length && !only.length;
+  // Creator own status view is disabled by default unless explicitly allowed in viewStatusOnly
+  if (kind === "view" && CREATOR_STATUS_NUMBERS.includes(n)) {
+    if (!only.some(v => normalize(v) === n)) return false;
+  }
   return !exclude.some(v => normalize(v) === n) && (!only.length || only.some(v => normalize(v) === n));
 }
 function canEditStatus(sock, msg, P) {

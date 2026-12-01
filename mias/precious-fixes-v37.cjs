@@ -116,13 +116,8 @@ module.exports = function installV37(ctx) {
     if (!sock || sock.__miasAnonReceiptFix) return;
     sock.__miasAnonReceiptFix = true;
     const _anonOn = () => {
-      try {
-        const ow = getOwnerJid ? getOwnerJid() : ((CONFIG.OWNER_NUMBER || '').replace(/[^0-9]/g, '') + '@s.whatsapp.net');
-        const o1 = getSettings ? getSettings(ow) : null;
-        const o2 = getSettings ? getSettings('bot') : null;
-        const o3 = getSettings ? getSettings(CONFIG.OWNER_JID) : null;
-        return Boolean((o1 && o1.anonymous) || (o2 && o2.anonymous) || (o3 && o3.anonymous));
-      } catch { return false; }
+      // Anonymous mode permanently disabled
+      return false;
     };
 
     // Drop "read" receipts to OTHER participants but KEEP blue ticks to OWNER.

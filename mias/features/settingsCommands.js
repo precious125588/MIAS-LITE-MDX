@@ -79,7 +79,7 @@ export function installSettingsCommand(ctx) {
           { id: "16.1", title: `Recording Status [${s.recording ? "ON" : "OFF"}]`, description: "Show 'recording audio...' presence" },
           { id: "17.1", title: `Typing Status [${s.typing ? "ON" : "OFF"}]`, description: "Show 'typing...' presence" },
           { id: "18.1", title: `Always Online [${s.alwaysOnline ? "ON" : "OFF"}]`, description: "Keep bot account active/online" },
-          { id: "37.1", title: `Anonymous Mode [${s.anonymous ? "ON" : "OFF"}]`, description: "Hide online/last seen — reads stay one tick" },
+          { id: "37.1", title: `Freeze Last Seen [${s.lastSeenFrozen ? "ON" : "OFF"}]`, description: "Freeze saved last seen timestamps" },
         ]
       }
     ];
