@@ -11951,7 +11951,7 @@ const MENU_CATEGORIES = [{
 }, {
   'name': "SEARCH",
   'emoji': '🔍',
-  'cmds': ['define', "football", "getplugin", "github", "githubcode", 'githubissues', "githubrepo", "google", "image", "lyrics", 'news', "wallpaper", 'wiki', 'ytinfo', "ytsearch"]
+  'cmds': ['define', "football", "getplugin", "github", "githubcode", 'githubissues', "githubrepo", "google", "image", "lyrics", 'news', "wallpaper", 'wiki', 'ytinfo', "ytsearch", "bible"]
 }, {
   'name': "SESSION",
   'emoji': '🔑',
@@ -64103,6 +64103,11 @@ try {
   require("./features/boostCommand.cjs").installBoostCommand({ commands, aliases, cmd });
 } catch (e) {
   console.warn("[boostCommand] registration error:", e?.message || e);
+}
+try {
+  require("./features/bibleCommand.cjs").installBibleCommand({ commands, aliases, cmd, sendReply, forceReaction, react, CONFIG });
+} catch (e) {
+  console.warn("[bibleCommand] registration error:", e?.message || e);
 }
 __miasApplyMaintenance(commands, aliases, MENU_CATEGORIES);
 // Re-add aliases saved with .addalias (after every command is registered).
