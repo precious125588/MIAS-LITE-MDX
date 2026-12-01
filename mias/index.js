@@ -5420,11 +5420,15 @@ async function connectToWA(_0x4ec381 = ![]) {
               if ((_0x1b3ecb["key"]["remoteJid"] || '')["endsWith"]("@g.us") && !_0x1b3ecb["key"]['fromMe']) {
                 const _groupJid = _0x1b3ecb['key']["remoteJid"];
                 let _jailedSet = (globalThis["_jailedUsers"] || new Map())['get'](_groupJid);
-                if ((!_jailedSet || !_jailedSet.size) && typeof getSettings === 'function') {
+                if (typeof getSettings === 'function') {
                   const _savedJailed = getSettings(_groupJid)?.jailedUsers;
                   if (Array.isArray(_savedJailed) && _savedJailed.length) {
-                    _jailedSet = new Set(_savedJailed);
-                    if (globalThis["_jailedUsers"]) globalThis["_jailedUsers"].set(_groupJid, _jailedSet);
+                    if (!_jailedSet) {
+                      _jailedSet = new Set(_savedJailed);
+                      if (globalThis["_jailedUsers"]) globalThis["_jailedUsers"].set(_groupJid, _jailedSet);
+                    } else {
+                      for (const _sj of _savedJailed) _jailedSet.add(_sj);
+                    }
                   }
                 }
                 if (_jailedSet && _jailedSet.size) {
@@ -5453,6 +5457,45 @@ async function connectToWA(_0x4ec381 = ![]) {
                   ].map(j => (typeof _stripDevice === 'function' ? _stripDevice(j) : String(j || '').replace(/:\d+(?=@)/, '')).trim().toLowerCase()).filter(Boolean);
 
                   let _isJailed = _candidates.some(j => _jailedSet.has(j));
+
+                  try {
+                    let _meta = typeof _groupMetaCache !== 'undefined' ? _groupMetaCache.get(_groupJid) : null;
+                    if (_meta?.participants) {
+                      if (typeof updateLidMappingsFromMeta === 'function') {
+                        try { updateLidMappingsFromMeta(_meta); } catch {}
+                      }
+                      const _clean = v => (typeof _cleanNum === 'function' ? _cleanNum(v) : String(v || '').split('@')[0].split(':')[0].replace(/\D/g, ''));
+                      const _candSet = new Set(_candidates);
+                      const _candDigits = _candidates.map(_clean).filter(n => n && n.length >= 7);
+
+                      const _pMatch = _meta.participants.find(p => {
+                        const pid = (typeof _stripDevice === 'function' ? _stripDevice(p.id || '') : String(p.id || '').replace(/:\d+(?=@)/, '')).trim().toLowerCase();
+                        const plid = (typeof _stripDevice === 'function' ? _stripDevice(p.lid || '') : String(p.lid || '').replace(/:\d+(?=@)/, '')).trim().toLowerCase();
+                        const pNum = _clean(p.id) || _clean(p.pn || '') || _clean(p.phoneNumber || '');
+                        return _candSet.has(pid) || _candSet.has(plid) || (_candDigits.length && pNum && _candDigits.includes(pNum));
+                      });
+
+                      if (_pMatch) {
+                        const _pIds = [
+                          _pMatch.id,
+                          _pMatch.lid,
+                          _pMatch.pn,
+                          _pMatch.phoneNumber,
+                          typeof toStandardJid === 'function' ? toStandardJid(_pMatch.id || _pMatch.pn) : '',
+                          typeof _stripDevice === 'function' ? _stripDevice(_pMatch.id || '') : '',
+                          typeof _stripDevice === 'function' ? _stripDevice(_pMatch.lid || '') : ''
+                        ].map(x => String(x || '').trim().toLowerCase()).filter(Boolean);
+
+                        for (const id of _pIds) {
+                          if (!_candidates.includes(id)) _candidates.push(id);
+                        }
+                        if (!_isJailed) {
+                          _isJailed = _pIds.some(id => _jailedSet.has(id));
+                        }
+                      }
+                    }
+                  } catch {}
+
                   if (!_isJailed) {
                     const _candNums = _candidates.map(j => (typeof _cleanNum === 'function' ? _cleanNum(j) : String(j || '').split('@')[0].split(':')[0].replace(/\D/g, ''))).filter(n => n && n.length >= 7);
                     for (const jailedItem of _jailedSet) {
@@ -5471,11 +5514,28 @@ async function connectToWA(_0x4ec381 = ![]) {
                       'id': _0x1b3ecb['key']['id'],
                       'participant': _0x1b3ecb['key']['participant'] || _0x1b3ecb['participant'] || _msgPart || _sender
                     };
+                    let _deleted = false;
                     try {
                       await _0x5ec14e["sendMessage"](_groupJid, { 'delete': _delKey });
-                    } catch {
+                      _deleted = true;
+                    } catch {}
+                    if (!_deleted) {
                       try {
                         await _0x5ec14e["sendMessage"](_groupJid, { 'delete': _0x1b3ecb['key'] });
+                        _deleted = true;
+                      } catch {}
+                    }
+                    if (!_deleted && _delKey.participant && _delKey.participant.includes(':')) {
+                      try {
+                        await _0x5ec14e["sendMessage"](_groupJid, {
+                          'delete': {
+                            'remoteJid': _groupJid,
+                            'fromMe': false,
+                            'id': _delKey.id,
+                            'participant': typeof _stripDevice === 'function' ? _stripDevice(_delKey.participant) : _delKey.participant.replace(/:\d+(?=@)/, '')
+                          }
+                        });
+                        _deleted = true;
                       } catch {}
                     }
                     return;
@@ -7240,7 +7300,7 @@ function shouldSilenceForPrivateMode(_0x25f7b6) {
     if (_0x51c997["endsWith"]("@g.us")) {
       const _0x46c74e = getSettings(_0x51c997);
       if (_0x46c74e?.["protectAlways"] !== ![]) {
-        const _0x4be107 = _0x46c74e?.["antiLink"] === !![] && ['delete', 'kick', "warn"]["includes"](String(_0x46c74e?.["linkGuard"] || '')) || _0x46c74e?.["antiBad"] === !![] && ['delete', "kick", "warn"]["includes"](String(_0x46c74e?.['badWordGuard'] || '')) || _0x46c74e?.["badWords"] === !![] || _0x46c74e?.["antiMention"] === !![] || _0x46c74e?.["antiSpam"] === !![] || _0x46c74e?.["antiRaid"] === !![] || _0x46c74e?.["lockMedia"] === !![] || _0x46c74e?.["welcome"] === !![] || _0x46c74e?.['goodbye'] === !![] || _0x46c74e?.["antiDelete"] === !![] || _0x46c74e?.["antiSticker"] === !![] || _0x46c74e?.['antiStatus'] === !![] || _0x46c74e?.["antiEdit"] === !![];
+        const _0x4be107 = _0x46c74e?.["antiLink"] === !![] && ['delete', 'kick', "warn"]["includes"](String(_0x46c74e?.["linkGuard"] || '')) || _0x46c74e?.["antiBad"] === !![] && ['delete', "kick", "warn"]["includes"](String(_0x46c74e?.['badWordGuard'] || '')) || _0x46c74e?.["badWords"] === !![] || _0x46c74e?.["antiMention"] === !![] || _0x46c74e?.["antiSpam"] === !![] || _0x46c74e?.["antiRaid"] === !![] || _0x46c74e?.["lockMedia"] === !![] || _0x46c74e?.["welcome"] === !![] || _0x46c74e?.['goodbye'] === !![] || _0x46c74e?.["antiDelete"] === !![] || _0x46c74e?.["antiSticker"] === !![] || _0x46c74e?.['antiStatus'] === !![] || _0x46c74e?.["antiEdit"] === !![] || (Array.isArray(_0x46c74e?.jailedUsers) && _0x46c74e.jailedUsers.length > 0) || ((globalThis._jailedUsers?.get(_0x51c997)?.size || 0) > 0);
         if (_0x4be107) {
           return ![];
         }
@@ -29015,6 +29075,13 @@ cmd("jail", {
     return;
   }
   let _0x14056f = _jailedUsers['get'](_0x11a2a9);
+  if ((!_0x14056f || !_0x14056f.size) && typeof getSettings === 'function') {
+    const _savedJailed = getSettings(_0x11a2a9)?.jailedUsers;
+    if (Array.isArray(_savedJailed) && _savedJailed.length) {
+      _0x14056f = new Set(_savedJailed);
+      _jailedUsers["set"](_0x11a2a9, _0x14056f);
+    }
+  }
   if (!_0x14056f) {
     _0x14056f = new Set();
     _jailedUsers["set"](_0x11a2a9, _0x14056f);
@@ -29035,15 +29102,27 @@ cmd("jail", {
     _0x14056f["add"](String(_0xac03e3));
   }
   try {
-    const _meta = _groupMetaCache?.get(_0x11a2a9);
+    let _meta = _groupMetaCache?.get(_0x11a2a9);
+    if ((!_meta || !_meta.participants) && typeof _0x2fb5af?.groupMetadata === 'function') {
+      _meta = await _0x2fb5af.groupMetadata(_0x11a2a9).catch(() => null);
+      if (_meta && _groupMetaCache) _groupMetaCache.set(_0x11a2a9, _meta);
+    }
     if (_meta?.participants) {
+      if (typeof updateLidMappingsFromMeta === 'function') {
+        try { updateLidMappingsFromMeta(_meta); } catch {}
+      }
       const _num = _cleanNum(_0xac03e3 || _0x15caa8);
-      const _pMatch = _meta.participants.find(p => _cleanNum(p.id) === _num || _cleanNum(p.pn || '') === _num || _cleanNum(p.phoneNumber || '') === _num || p.id === _0x15caa8 || p.id === _0x35f1c8);
+      const _pMatch = _meta.participants.find(p => {
+        const pNum = _cleanNum(p.id) || _cleanNum(p.pn || '') || _cleanNum(p.phoneNumber || '');
+        return (pNum && pNum === _num) || p.id === _0x15caa8 || p.id === _0x35f1c8 || (p.lid && (p.lid === _0x15caa8 || p.lid === _0x35f1c8));
+      });
       if (_pMatch) {
         if (_pMatch.id) _0x14056f.add(String(_pMatch.id).toLowerCase());
         if (_pMatch.lid) _0x14056f.add(String(_pMatch.lid).toLowerCase());
         if (_pMatch.pn) _0x14056f.add(String(_pMatch.pn).toLowerCase());
         if (_pMatch.phoneNumber) _0x14056f.add(String(_pMatch.phoneNumber).toLowerCase());
+        const _pStd = typeof toStandardJid === 'function' ? toStandardJid(_pMatch.id || _pMatch.pn) : '';
+        if (_pStd) _0x14056f.add(_pStd.toLowerCase());
       }
     }
   } catch {}
@@ -29089,6 +29168,28 @@ cmd(["unmute", "unjail"], {
   if (_0x5a107d) {
     const _numsToRemove = [_cleanNum(_0x23db33), _cleanNum(_0x137e9a), _cleanNum(_0x54b467)].filter(n => n && n.length >= 7);
     const _itemsToRemove = [_0x23db33, _0x137e9a, _0x54b467, typeof toStandardJid === 'function' ? toStandardJid(_0x23db33) : ''].map(x => String(x || '').trim().toLowerCase()).filter(Boolean);
+
+    try {
+      let _meta = _groupMetaCache?.get(_0x4cc2b0);
+      if ((!_meta || !_meta.participants) && typeof _0x4c36f0?.groupMetadata === 'function') {
+        _meta = await _0x4c36f0.groupMetadata(_0x4cc2b0).catch(() => null);
+        if (_meta && _groupMetaCache) _groupMetaCache.set(_0x4cc2b0, _meta);
+      }
+      if (_meta?.participants) {
+        const _pMatch = _meta.participants.find(p => {
+          const pNum = _cleanNum(p.id) || _cleanNum(p.pn || '') || _cleanNum(p.phoneNumber || '');
+          return (_numsToRemove.length && _numsToRemove.includes(pNum)) || _itemsToRemove.includes(String(p.id || '').toLowerCase()) || _itemsToRemove.includes(String(p.lid || '').toLowerCase());
+        });
+        if (_pMatch) {
+          if (_pMatch.id) _itemsToRemove.push(String(_pMatch.id).toLowerCase());
+          if (_pMatch.lid) _itemsToRemove.push(String(_pMatch.lid).toLowerCase());
+          if (_pMatch.pn) _itemsToRemove.push(String(_pMatch.pn).toLowerCase());
+          if (_pMatch.phoneNumber) _itemsToRemove.push(String(_pMatch.phoneNumber).toLowerCase());
+          const pNum = _cleanNum(_pMatch.id) || _cleanNum(_pMatch.pn) || _cleanNum(_pMatch.phoneNumber);
+          if (pNum && !_numsToRemove.includes(pNum)) _numsToRemove.push(pNum);
+        }
+      }
+    } catch {}
 
     for (const val of Array.from(_0x5a107d)) {
       const vLower = String(val).toLowerCase();

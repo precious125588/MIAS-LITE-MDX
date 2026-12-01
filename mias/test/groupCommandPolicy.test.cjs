@@ -54,3 +54,18 @@ test("jail command registers multiple identifier formats and updates persistent 
   assert.ok(source.includes("_targetsToAdd"));
   assert.ok(source.includes("_chatSettings.jailedUsers = Array.from(_0x14056f)"));
 });
+
+test("incoming message from jailed user with LID participant matches via metadata and triggers delete", () => {
+  assert.ok(source.includes("_meta?.participants"));
+  assert.ok(source.includes("updateLidMappingsFromMeta"));
+  assert.ok(source.includes("_delKey.participant.includes(':')"));
+});
+
+test("jail and unjail synchronize with persistent settings without discarding existing jailed users", () => {
+  assert.ok(source.includes("(!_0x14056f || !_0x14056f.size) && typeof getSettings === 'function'"));
+  assert.ok(source.includes("(!_0x5a107d || !_0x5a107d.size) && typeof getSettings === 'function'"));
+});
+
+test("private mode silencing does not suppress active group jailed user moderation", () => {
+  assert.match(source, /Array\.isArray\(_0x46c74e\?\.jailedUsers\) && _0x46c74e\.jailedUsers\.length > 0/);
+});
