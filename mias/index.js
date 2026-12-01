@@ -27463,26 +27463,37 @@ cmd(["apk", 'apkdl', "apkdl2", 'apkdownload2'], {
       if (_list["length"]) {
         const _qLower = _0x25ccda["toLowerCase"]();
         const _isFFSearch = /free[\s_-]*fire/i["test"](_qLower);
+        const _wantsMax = /\bmax\b/i["test"](_qLower);
+        const _wantsLite = /\blite\b/i["test"](_qLower);
         const _wantsGuide = /guide|tips|cheat|diamond|wallpaper|sticker/i["test"](_qLower);
         let _best = null;
         let _bestScore = -Infinity;
         for (const _app of _list) {
           const _fPath = _app?.["file"]?.["path"];
           if (!_fPath) continue;
+          if (_app?.["file"]?.["malware"]?.["rank"] === "WARNING") continue;
           const _n = String(_app?.["name"] || '')["trim"]();
           const _nLower = _n["toLowerCase"]();
           const _pkgName = String(_app?.["package"] || '')["toLowerCase"]();
           const _dev = String(_app?.["developer"]?.["name"] || _app?.["developer"] || '')["toLowerCase"]();
           const _dls = Number(_app?.["stats"]?.["downloads"] || 0x0);
+          const _size = Number(_app?.["file"]?.["filesize"] || _app?.["size"] || 0x0);
+
           let _score = 0x0;
           if (_isFFSearch) {
-            if (_pkgName === "com.dts.freefireth" || _pkgName === "com.dts.freefiremax") _score += 0x7d0;
+            if (!_wantsMax && (_pkgName.includes("max") || _nLower.includes("max"))) continue;
+            if (_wantsMax && !_pkgName.includes("max") && !_nLower.includes("max")) continue;
+            if (_size < 5000000) continue;
+            if (_pkgName === (_wantsMax ? "com.dts.freefiremax" : "com.dts.freefireth")) _score += 0x7d0;
             if (_dev["includes"]("garena") || _dev["includes"]("111dots")) _score += 0x5dc;
-            if (_nLower === "garena free fire" || _nLower["startsWith"]("free fire")) _score += 0x320;
+            if (_nLower === (_wantsMax ? "garena free fire max" : "garena free fire")) _score += 0x320;
             if (/terrorism|stickman|guide|diamond|wallpaper|skin|coins|cheat/i["test"](_nLower)) _score -= 0x1388;
-            if (!/free\s*fire/i["test"](_nLower) && !_dev["includes"]("garena") && !_pkgName["includes"]("freefire")) _score -= 0xbb8;
           } else {
-            if (!_wantsGuide && /guide|tips|cheat|diamond|wallpaper|sticker|tutorial/i["test"](_nLower)) _score -= 0x3e8;
+            if (!_wantsGuide && /guide|tips|cheat|diamond|wallpaper|sticker|tutorial/i["test"](_nLower)) _score -= 0x1388;
+            if (!_wantsMax && (_pkgName.includes("max") || _nLower.includes("max"))) _score -= 0x7d0;
+            if (_wantsMax && (_pkgName.includes("max") || _nLower.includes("max"))) _score += 0x7d0;
+            if (!_wantsLite && (_pkgName.includes("lite") || _nLower.includes("lite"))) _score -= 0x7d0;
+            if (_wantsLite && (_pkgName.includes("lite") || _nLower.includes("lite"))) _score += 0x7d0;
             if (_nLower === _qLower) _score += 0x3e8;
             else if (_nLower["startsWith"](_qLower)) _score += 0x1f4;
             else if (_nLower["includes"](_qLower)) _score += 0xc8;
@@ -27495,12 +27506,19 @@ cmd(["apk", 'apkdl', "apkdl2", 'apkdownload2'], {
             _best = _app;
           }
         }
-        if (_isFFSearch && _bestScore < 0x0) _best = null;
         if (_best && _best["file"]?.["path"]) {
-          const _cName = _isFFSearch && _bestScore >= 0x1f4 ? "Garena Free Fire" : (_best["name"] || _0x25ccda);
+          const _cName = _isFFSearch ? (_wantsMax ? "Garena Free Fire MAX" : "Garena Free Fire") : (_best["name"] || _0x25ccda);
+          const _hasObb = Boolean(_best?.["obb"]?.["main"]?.["path"]);
           return {
             'dl': _best["file"]["path"],
-            'name': _cName
+            'name': _cName,
+            'pkg': _best["package"],
+            'obb': _hasObb ? {
+              'url': _best["obb"]["main"]["path"],
+              'filename': _best["obb"]["main"]["filename"] || ('main.' + _best["package"] + '.obb'),
+              'patchUrl': _best["obb"]["patch"]?.["path"] || null,
+              'patchFilename': _best["obb"]["patch"]?.["filename"] || ('patch.' + _best["package"] + '.obb')
+            } : null
           };
         }
       }
@@ -27818,37 +27836,133 @@ cmd(["apk", 'apkdl', "apkdl2", 'apkdownload2'], {
   const _0x3bccaa = Date["now"]() + 0x249f0;
   const _0x31f2d0 = [];
   let _0x5e57aa = null;
+
+  const _cleanCaption = (_str) => {
+    if (!_str) return "";
+    return String(_str)
+      .replace(/[\p{Extended_Pictographic}\uFE0F\u200D\u20E3\uD83C-\uD83E\u2600-\u2B55]/gu, "")
+      .replace(/[\r\n]+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+  };
+
+  const _resolveApkPure = (_pkg, _type = "APK") => new Promise((resolve) => {
+    const { exec: _exec } = require("child_process");
+    const _url = `https://d.apkpure.com/b/${_type}/${encodeURIComponent(_pkg)}?version=latest`;
+    const _cmd = `curl -sI -A "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36" -e "https://apkpure.com/" "${_url}"`;
+    _exec(_cmd, { 'timeout': 0x2328 }, (_err, _stdout) => {
+      if (_err) return resolve(null);
+      const _m = _stdout ? _stdout.match(/location:\s*([^\r\n]+)/i) : null;
+      resolve(_m ? _m[1].trim() : null);
+    });
+  });
+
+  const _searchGooglePlay = async (_query) => {
+    try {
+      const _res = await fetch("https://play.google.com/store/search?q=" + encodeURIComponent(_query) + "&c=apps&hl=en", {
+        'headers': {
+          'User-Agent': "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+        },
+        'signal': AbortSignal.timeout(0x1770)
+      });
+      if (!_res.ok) return [];
+      const _html = await _res.text();
+      const _results = [];
+      const _re = /href="\/store\/apps\/details\?id=([^"&]+)"[^>]*>[\s\S]*?<span class="DdYX5"[^>]*>([^<]+)<\/span>/g;
+      let _m;
+      while ((_m = _re.exec(_html)) !== null) {
+        const _p = _m[1];
+        const _t = _m[2].trim();
+        if (_p && !_results.some(_r => _r.pkg === _p)) {
+          _results.push({ 'pkg': _p, 'title': _t });
+        }
+      }
+      return _results;
+    } catch {
+      return [];
+    }
+  };
+
   if (_0x2c3d7b) {
     _0x31f2d0["push"](async () => ({
       'dl': _0x2c3d7b,
-      'name': _0x25ccda["split"](/[?#]/)[0x0]["split"]('/')["pop"]()?.["replace"](/\.apk$/i, '') || 'APK'
+      'name': _cleanCaption(_0x25ccda["split"](/[?#]/)[0x0]["split"]('/')["pop"]()?.["replace"](/\.apk$/i, '')) || 'APK'
     }));
   }
-  const _isFFQuery = /free[\s_-]*fire/i["test"](_0x25ccda);
-  const _targetPkgDirect = _isFFQuery
-    ? (/max/i["test"](_0x25ccda) ? "com.dts.freefiremax" : "com.dts.freefireth")
-    : (/^[a-zA-Z0-9_]+(?:\.[a-zA-Z0-9_]+)+$/["test"](_0x25ccda) ? _0x25ccda : null);
-  if (_targetPkgDirect) {
-    _0x31f2d0["push"](async () => {
-      try {
-        const {
-          data: _pData
-        } = await _0x4a8c7e["get"]('https://ws75.aptoide.com/api/7/app/get?package_name=' + encodeURIComponent(_targetPkgDirect), {
-          'timeout': 0x3a98
-        });
-        const _pMeta = _pData?.["nodes"]?.["meta"]?.["data"];
-        const _pDl = _pMeta?.["file"]?.["path"];
-        if (_pDl) {
-          const _pName = _isFFQuery ? ("Garena Free Fire" + (/max/i["test"](_0x25ccda) ? " MAX" : "")) : (_pMeta?.["name"] || _0x25ccda);
-          return {
-            'dl': _pDl,
-            'name': _pName
-          };
+
+  const _qLower = _0x25ccda.toLowerCase();
+  const _wantsMax = /\bmax\b/i.test(_qLower);
+  const _wantsLite = /\blite\b/i.test(_qLower);
+  const _isFF = /free[\s_-]*fire/i.test(_qLower);
+  const _isDirectPkg = /^[a-zA-Z0-9_]+(?:\.[a-zA-Z0-9_]+)+$/.test(_0x25ccda);
+
+  // Highest priority: accurate package resolver with official sources and OBB detection
+  _0x31f2d0.push(async () => {
+    try {
+      let _targets = [];
+      if (_isDirectPkg) {
+        _targets.push({ 'pkg': _0x25ccda, 'title': _0x25ccda });
+      } else if (_isFF) {
+        if (_wantsMax) {
+          _targets.push({ 'pkg': "com.dts.freefiremax", 'title': "Free Fire MAX" });
+        } else {
+          _targets.push({ 'pkg': "com.dts.freefireth", 'title': "Free Fire" });
         }
-      } catch {}
-      return null;
-    });
-  }
+      } else {
+        const _playList = await _searchGooglePlay(_0x25ccda);
+        for (const _it of _playList) {
+          const _pLow = _it.pkg.toLowerCase();
+          const _tLow = _it.title.toLowerCase();
+          if (!_wantsMax && (_pLow.includes("max") || _tLow.includes("max"))) continue;
+          if (_wantsMax && !_pLow.includes("max") && !_tLow.includes("max")) continue;
+          if (!_wantsLite && (_pLow.includes("lite") || _tLow.includes("lite"))) continue;
+          if (_wantsLite && !_pLow.includes("lite") && !_tLow.includes("lite")) continue;
+          _targets.push(_it);
+        }
+      }
+
+      for (const _tg of _targets.slice(0, 3)) {
+        // 1. Check Aptoide for direct APK and OBB
+        try {
+          const { data: _aData } = await _0x4a8c7e.get("https://ws75.aptoide.com/api/7/app/get?package_name=" + encodeURIComponent(_tg.pkg), {
+            'timeout': 0x1f40
+          });
+          const _meta = _aData?.nodes?.meta?.data;
+          const _malware = _meta?.file?.malware?.rank;
+          const _size = _meta?.file?.filesize || _meta?.size || 0;
+          const _isGame = _isFF || /game|racing|shooter|battle/i.test(_tg.title);
+          if (_meta?.file?.path && _malware !== "WARNING" && (!_isGame || _size >= 5000000)) {
+            const _hasObb = Boolean(_meta?.obb?.main?.path);
+            return {
+              'dl': _meta.file.path,
+              'name': _cleanCaption(_meta.name || _tg.title),
+              'pkg': _tg.pkg,
+              'obb': _hasObb ? {
+                'url': _meta.obb.main.path,
+                'filename': _meta.obb.main.filename || `main.${_tg.pkg}.obb`,
+                'patchUrl': _meta.obb.patch?.path || null,
+                'patchFilename': _meta.obb.patch?.filename || `patch.${_tg.pkg}.obb`
+              } : null
+            };
+          }
+        } catch {}
+
+        // 2. Check APKPure direct APK
+        try {
+          const _apkpureUrl = await _resolveApkPure(_tg.pkg, "APK");
+          if (_apkpureUrl) {
+            return {
+              'dl': _apkpureUrl,
+              'name': _cleanCaption(_tg.title),
+              'pkg': _tg.pkg
+            };
+          }
+        } catch {}
+      }
+    } catch {}
+    return null;
+  });
+
   const _0x25a7c1 = 0x400 * 0x400 * 0x400;
   for (let _0x583458 = 0x0; _0x583458 < 0xc; _0x583458 += 0x3) {
     const _0x18c0ff = _0x583458;
@@ -27866,6 +27980,7 @@ cmd(["apk", 'apkdl', "apkdl2", 'apkdownload2'], {
       'timeoutMs': 0x2ee0
     }));
   }
+
   for (const _0x310f58 of _0x31f2d0) {
     let _0xaa0303 = null;
     try {
@@ -27890,36 +28005,124 @@ cmd(["apk", 'apkdl', "apkdl2", 'apkdownload2'], {
         continue;
       }
       _0xaa0303 = await _0x37f02b["promises"]["mkdtemp"](_0x137db9["join"](_0x82b84a['tmpdir'](), "apkdl-"));
-      const _0x3031b4 = (_0x18de11['name'] || _0x25ccda)["replace"](/[^a-zA-Z0-9_-]/g, '_')["slice"](0x0, 0x32) || "app";
-      const _0x4b6714 = _0x137db9['join'](_0xaa0303, _0x3031b4 + ".apk");
-      let _0xc89784 = 0x0;
-      try {
-        _0xc89784 = await _0x253ba4(_0x18de11['dl'], _0x4b6714, {
-          'timeoutMs': Math["max"](0x1, Math['min'](0x1d4c0, _0x3bccaa - Date["now"]())),
+      const _cleanTitle = _cleanCaption(_0x18de11['name'] || _0x25ccda);
+      const _safeName = (_cleanTitle)["replace"](/[^a-zA-Z0-9_-]/g, '_')["slice"](0x0, 0x32) || "app";
+      const _pkgName = _0x18de11['pkg'] || _safeName.toLowerCase();
+
+      // Case 1: Provider returned explicit OBB data -> deliver as ZIP with app, obb, and text guide
+      if (_0x18de11['obb']?.['url']) {
+        const _pkgDir = _0x137db9.join(_0xaa0303, "bundle");
+        await _0x37f02b.promises.mkdir(_pkgDir, { recursive: true });
+        const _apkDest = _0x137db9.join(_pkgDir, _safeName + ".apk");
+        const _obbFolder = _0x137db9.join(_pkgDir, "Android", "obb", _pkgName);
+        await _0x37f02b.promises.mkdir(_obbFolder, { recursive: true });
+        const _obbDest = _0x137db9.join(_obbFolder, _0x18de11.obb.filename || `main.${_pkgName}.obb`);
+
+        await _0x253ba4(_0x18de11['dl'], _apkDest, {
+          'timeoutMs': Math.max(0x1, Math.min(0x2bf20, _0x3bccaa - Date.now())),
           'maxBytes': _0x25a7c1,
           'createWriteStream': _0x37f02b['createWriteStream']
         });
-      } catch (_0x262c51) {
-        if (_0x262c51?.["code"] === "APK_TOO_LARGE") {
-          _0x5e57aa = new Error("APK exceeds the 1 GB delivery limit.");
-          continue;
+
+        const { downloadMediaToFile: _dlMedia } = require('../lib/reliableDl.js');
+        await _dlMedia(_0x18de11.obb.url, _obbDest, {
+          'timeout': Math.max(0x1, Math.min(0x3a980, _0x3bccaa - Date.now()))
+        });
+
+        if (_0x18de11.obb.patchUrl) {
+          const _patchDest = _0x137db9.join(_obbFolder, _0x18de11.obb.patchFilename || `patch.${_pkgName}.obb`);
+          try {
+            await _dlMedia(_0x18de11.obb.patchUrl, _patchDest, {
+              'timeout': Math.max(0x1, Math.min(0x3a980, _0x3bccaa - Date.now()))
+            });
+          } catch {}
         }
-        throw _0x262c51;
-      }
-      if (_0xc89784 > 0x3e8) {
-        await _0x339773(() => _0x48dafb["sendMessage"](_0x53279f, {
-          'document': {
-            'url': _0x4b6714
-          },
-          'mimetype': "application/vnd.android.package-archive",
-          'fileName': _0x3031b4 + ".apk",
-          'caption': "*" + (_0x18de11["name"] || _0x25ccda) + "*"
-        }, {
-          'quoted': _0x3db1c5,
-          'mediaUploadTimeoutMs': 0x1d4c0
-        }), 0x1fbd0, "APK_SEND_TIMEOUT");
-        await react(_0x48dafb, _0x3db1c5, '✅');
-        return;
+
+        const _guideContent = `HOW TO INSTALL:\n1. Install ${_safeName}.apk\n2. Move the .obb file(s) into:\n   Android/obb/${_pkgName}/\n3. Launch the game and enjoy!`;
+        await _0x37f02b.promises.writeFile(_0x137db9.join(_pkgDir, "HOW_TO_INSTALL.txt"), _guideContent, 'utf8');
+
+        const _zipDest = _0x137db9.join(_0xaa0303, _safeName + ".zip");
+        const { execSync: _execSync } = require('child_process');
+        _execSync(`cd "${_pkgDir}" && zip -q -r "${_zipDest}" .`, { 'timeout': 0x7530 });
+
+        if (_0x37f02b.existsSync(_zipDest) && _0x37f02b.statSync(_zipDest).size > 1000) {
+          await _0x339773(() => _0x48dafb["sendMessage"](_0x53279f, {
+            'document': { 'url': _zipDest },
+            'mimetype': "application/zip",
+            'fileName': _safeName + ".zip",
+            'caption': "*" + _cleanTitle + "*"
+          }, {
+            'quoted': _0x3db1c5,
+            'mediaUploadTimeoutMs': 0x3a980
+          }), 0x3a980, "APK_SEND_TIMEOUT");
+          await react(_0x48dafb, _0x3db1c5, '✅');
+          return;
+        }
+      } else {
+        // Case 2: Singular app or downloaded file
+        const _4b6714 = _0x137db9['join'](_0xaa0303, _safeName + ".apk");
+        let _c89784 = 0;
+        try {
+          _c89784 = await _0x253ba4(_0x18de11['dl'], _4b6714, {
+            'timeoutMs': Math.max(0x1, Math.min(0x1d4c0, _0x3bccaa - Date.now())),
+            'maxBytes': _0x25a7c1,
+            'createWriteStream': _0x37f02b['createWriteStream']
+          });
+        } catch (_262c51) {
+          if (_262c51?.code === "APK_TOO_LARGE") {
+            _0x5e57aa = new Error("APK exceeds the 1 GB delivery limit.");
+            continue;
+          }
+          throw _262c51;
+        }
+
+        // Check if the downloaded archive contains an OBB (e.g. XAPK)
+        const { execSync: _execSync } = require('child_process');
+        let _hasArchiveObb = false;
+        try {
+          const _entries = _execSync(`unzip -l "${_4b6714}"`, { encoding: 'utf8', timeout: 5000 });
+          _hasArchiveObb = /\.obb/i.test(_entries);
+        } catch {}
+
+        if (_hasArchiveObb) {
+          const _pkgDir = _0x137db9.join(_0xaa0303, "bundle");
+          await _0x37f02b.promises.mkdir(_pkgDir, { recursive: true });
+          _execSync(`unzip -o -q "${_4b6714}" -d "${_pkgDir}"`, { timeout: 30000 });
+          const _guideContent = `HOW TO INSTALL:\n1. Install the APK file\n2. Move the .obb file(s) into:\n   Android/obb/${_pkgName}/\n3. Launch the game and enjoy!`;
+          await _0x37f02b.promises.writeFile(_0x137db9.join(_pkgDir, "HOW_TO_INSTALL.txt"), _guideContent, 'utf8');
+
+          const _zipDest = _0x137db9.join(_0xaa0303, _safeName + ".zip");
+          _execSync(`cd "${_pkgDir}" && zip -q -r "${_zipDest}" .`, { 'timeout': 0x7530 });
+
+          if (_0x37f02b.existsSync(_zipDest) && _0x37f02b.statSync(_zipDest).size > 1000) {
+            await _0x339773(() => _0x48dafb["sendMessage"](_0x53279f, {
+              'document': { 'url': _zipDest },
+              'mimetype': "application/zip",
+              'fileName': _safeName + ".zip",
+              'caption': "*" + _cleanTitle + "*"
+            }, {
+              'quoted': _0x3db1c5,
+              'mediaUploadTimeoutMs': 0x3a980
+            }), 0x3a980, "APK_SEND_TIMEOUT");
+            await react(_0x48dafb, _0x3db1c5, '✅');
+            return;
+          }
+        }
+
+        // Singular app delivered directly as APK
+        if (_c89784 > 0x3e8) {
+          await _0x339773(() => _0x48dafb["sendMessage"](_0x53279f, {
+            'document': { 'url': _4b6714 },
+            'mimetype': "application/vnd.android.package-archive",
+            'fileName': _safeName + ".apk",
+            'caption': "*" + _cleanTitle + "*"
+          }, {
+            'quoted': _0x3db1c5,
+            'mediaUploadTimeoutMs': 0x1d4c0
+          }), 0x1fbd0, "APK_SEND_TIMEOUT");
+          await react(_0x48dafb, _0x3db1c5, '✅');
+          return;
+        }
       }
     } catch (_0x50232e) {
       _0x5e57aa = _0x50232e;
@@ -27928,10 +28131,10 @@ cmd(["apk", 'apkdl', "apkdl2", 'apkdownload2'], {
       }
       continue;
     } finally {
-      _0xaa0303 && (await _0x37f02b["promises"]['rm'](_0xaa0303, {
-        'recursive': !![],
-        'force': !![]
-      })["catch"](() => {}));
+      _0xaa0303 && (await _0x37f02b["promises"]["rm"](_0xaa0303, {
+        'recursive': true,
+        'force': true
+      }).catch(() => {}));
     }
   }
   await react(_0x48dafb, _0x3db1c5, '❌');
