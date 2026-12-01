@@ -281,3 +281,110 @@ test('deliverTikTokFile mode 1.4 HD document passes through high-quality streams
     try { fs.unlinkSync(tmpFile); } catch {}
   }
 });
+
+test("deliverTikTokFile videoNote mode 1.7 successfully sends as PTV", async () => {
+  const tmpFile = path.join(os.tmpdir(), "test_ptv_send_" + Date.now() + ".mp4");
+  fs.writeFileSync(tmpFile, Buffer.alloc(1024, 0x11));
+  let sentContent = null;
+  const mockSock = {
+    user: { id: "bot@s.whatsapp.net" },
+    sendMessage: async (jid, content) => {
+      sentContent = content;
+      return { key: { id: "PTV_MSG_CONFIRMED" } };
+    }
+  };
+  try {
+    const result = await delivery.deliverTikTokFile({
+      sock: mockSock,
+      jid: "user@s.whatsapp.net",
+      file: { path: tmpFile, bytes: 1024 },
+      mode: { id: "1.7", format: "video", videoNote: true },
+      caption: "Note Caption",
+      fileName: "test.mp4",
+      quoted: null,
+    });
+    assert.equal(result.type, "videoNote");
+    assert.equal(sentContent?.ptv, true, "ptv flag must be true");
+    assert.ok(sentContent?.video, "video payload must be present");
+  } finally {
+    try { fs.unlinkSync(tmpFile); } catch {}
+  }
+});
+
+test("mediaDeliveryCache relays cached video note as ptvMessage rather than videoMessage", async () => {
+  const mediaCache = require("../lib/mediaDeliveryCache.cjs");
+  let relayedPayload = null;
+  const mockSock = {
+    relayMessage: async (jid, payload) => {
+      relayedPayload = payload;
+      return { key: { id: "PTV_RELAY_ID" } };
+    }
+  };
+  const fakeCached = {
+    type: "video",
+    directPath: "/v/fake/ptv_note.mp4",
+    mediaKey: Buffer.alloc(32, 1),
+    fileSha256: Buffer.alloc(32, 2),
+    fileEncSha256: Buffer.alloc(32, 3),
+    fileLength: 50000,
+    mimetype: "video/mp4",
+    ptv: true,
+  };
+  await mediaCache.sendViaMediaKeys(mockSock, "target@s.whatsapp.net", fakeCached, { ptv: true });
+  assert.ok(relayedPayload?.ptvMessage, "Relayed message must be ptvMessage");
+  assert.equal(relayedPayload?.videoMessage, undefined, "Relayed message must NOT be videoMessage");
+});
+
+test("deliverTikTokFile audio mode 2.3 sends voice note with ptt: true", async () => {
+  const tmpFile = path.join(os.tmpdir(), "test_ptt_" + Date.now() + ".mp3");
+  fs.writeFileSync(tmpFile, Buffer.alloc(512, 0x22));
+  let sentContent = null;
+  const mockSock = {
+    user: { id: "bot@s.whatsapp.net" },
+    sendMessage: async (jid, content) => {
+      sentContent = content;
+      return { key: { id: "PTT_MSG_CONFIRMED" } };
+    }
+  };
+  try {
+    const result = await delivery.deliverTikTokFile({
+      sock: mockSock,
+      jid: "user@s.whatsapp.net",
+      file: { path: tmpFile, bytes: 512, mimetype: "audio/ogg; codecs=opus" },
+      kind: "audio",
+      mode: { id: "2.3", kind: "audio", voiceNote: true },
+      fileName: "audio.opus",
+    });
+    assert.equal(result.type, "voiceNote");
+    assert.equal(sentContent?.ptt, true, "ptt flag must be true");
+  } finally {
+    try { fs.unlinkSync(tmpFile); } catch {}
+  }
+});
+
+test("deliverTikTokFile audio mode 2.2 sends as document", async () => {
+  const tmpFile = path.join(os.tmpdir(), "test_audiodoc_" + Date.now() + ".mp3");
+  fs.writeFileSync(tmpFile, Buffer.alloc(512, 0x33));
+  let sentDocPath = null;
+  const mockSock = {
+    user: { id: "bot@s.whatsapp.net" },
+    sendMessage: async (jid, content) => {
+      sentDocPath = content?.document?.url || null;
+      return { key: { id: "AUDIODOC_CONFIRMED" } };
+    }
+  };
+  try {
+    const result = await delivery.deliverTikTokFile({
+      sock: mockSock,
+      jid: "user@s.whatsapp.net",
+      file: { path: tmpFile, bytes: 512, mimetype: "audio/mp4" },
+      kind: "audio",
+      mode: { id: "2.2", kind: "audio", document: true },
+      fileName: "audio.m4a",
+    });
+    assert.equal(result.type, "document");
+    assert.equal(sentDocPath, tmpFile, "Audio document path must match");
+  } finally {
+    try { fs.unlinkSync(tmpFile); } catch {}
+  }
+});

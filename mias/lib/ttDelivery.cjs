@@ -408,15 +408,24 @@ async function deliverTikTokFile({
     }
   }
   if (kind === "audio") {
+    const isAudioDoc = Boolean(mode && mode.document);
+    const isPtt = Boolean(mode && mode.voiceNote);
     const audioName = fileName.replace(/\.[a-z0-9]+$/i, "") + (file.mimetype === "audio/mp4" ? ".m4a" : ".mp3");
+    if (isAudioDoc) {
+      const sent = await disk.sendDocumentFromDisk(sock, jid, file.path, audioName, caption, quoted);
+      return finalizeResult({ type: "document", bytes: file.bytes, sent });
+    }
     const sent = await disk.sendWithRateLimitRetry(async () => {
       const result = await sock.sendMessage(jid, {
-        audio: { url: file.path }, mimetype: file.mimetype, ptt: false, fileName: audioName,
+        audio: { url: file.path },
+        mimetype: isPtt ? "audio/ogg; codecs=opus" : file.mimetype,
+        ptt: isPtt,
+        fileName: audioName,
       }, { quoted });
       if (!result?.key?.id) throw new Error("WhatsApp did not confirm the audio send; delivery is unconfirmed.");
       return result;
     });
-    return finalizeResult({ type: "audio", bytes: file.bytes, sent });
+    return finalizeResult({ type: isPtt ? "voiceNote" : "audio", bytes: file.bytes, sent });
   }
 
   // Document modes: send untouched source directly as original file only for non-HD modes (e.g. 1.2 SD document).

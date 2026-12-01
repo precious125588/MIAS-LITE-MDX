@@ -433,6 +433,20 @@ async function sendViaMediaKeys(sock, jid, cached, {
       height: cached.height || 0,
       width: cached.width || 0,
     };
+  } else if (isPtv) {
+    // Video Note (Push-to-video / PTV)
+    messageContent.ptvMessage = {
+      url: `https://mmg.whatsapp.net${cached.directPath}`,
+      directPath: cached.directPath,
+      mediaKey: mediaKeyBuf,
+      fileSha256: fileShaBuf,
+      fileEncSha256: fileEncShaBuf,
+      fileLength: cached.fileLength,
+      mimetype: cached.mimetype || "video/mp4",
+      seconds: cached.seconds || 0,
+      height: cached.height || 0,
+      width: cached.width || 0,
+    };
   } else {
     // Video
     messageContent.videoMessage = {
@@ -447,7 +461,6 @@ async function sendViaMediaKeys(sock, jid, cached, {
       seconds: cached.seconds || 0,
       height: cached.height || 0,
       width: cached.width || 0,
-      ...(isPtv ? { ptv: true } : {}),
     };
   }
 
@@ -485,22 +498,24 @@ async function sendViaMediaKeys(sock, jid, cached, {
 
   // Fallback direct sendMessage if relayMessage not present on mock
   if (typeof sock.sendMessage === "function") {
-    const contentKey = {
-      video: "videoMessage",
-      document: "documentMessage",
-      audio: "audioMessage",
-      image: "imageMessage",
-      sticker: "stickerMessage",
-    }[mediaType];
+    const contentKey = isPtv
+      ? "ptvMessage"
+      : {
+          video: "videoMessage",
+          document: "documentMessage",
+          audio: "audioMessage",
+          image: "imageMessage",
+          sticker: "stickerMessage",
+        }[mediaType];
     const payload = {};
     if (!contentKey || !messageContent[contentKey]) {
       throw new Error(`Unsupported cached media type: ${mediaType}`);
     }
     payload[mediaType] = messageContent[contentKey];
     if (mediaType === "document") payload.fileName = fileName || cached.fileName;
-    if (["image", "video", "document"].includes(mediaType)) payload.caption = caption;
+    if (["image", "video", "document"].includes(mediaType) && !isPtv) payload.caption = caption;
     if (mediaType === "audio") payload.ptt = Boolean(ptv || cached.ptv);
-    if (mediaType === "video" && isPtv) payload.ptv = true;
+    if (isPtv) payload.ptv = true;
     const res = await sock.sendMessage(jid, payload, { quoted, ...extraOptions });
     if (res && res.key) res.__cacheMethod = "primary_cdn_keys";
     return res;

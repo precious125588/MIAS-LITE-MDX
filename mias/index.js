@@ -26464,7 +26464,7 @@ cmd(["tiktok", 'tt', "ttdl"], {
       await react(_0x532305, _0x38f4a3, '❌');
       return;
     }
-    if (!_0xeba46e && _0x11190d?.["kind"] !== 'slider' && !_0x11190d?.["videoNote"]) {
+    if (!_0xeba46e && _0x11190d?.["kind"] !== 'slider') {
       const _0x1a4b25 = require("./lib/ttDelivery.cjs");
       const _0x2dffbc = _0x1a24a0 || _0x11190d?.["kind"] === "audio" ? "audio" : "video";
       const _0x1c66b5 = await _0x1a4b25["fetchTikTokToDisk"](require('./lib/mediaPipeline.cjs'), _0x2079aa, {
