@@ -249,19 +249,15 @@ function registerPicker(jid, sent, options, onPick, label) {
     const _qctx = msg?.message?.extendedTextMessage?.contextInfo
       || msg?.message?.imageMessage?.contextInfo
       || msg?.message?.videoMessage?.contextInfo || null;
-    // INVALID QUOTE GUARD: the user quoted one of our cards but typed something
-    // that is not one of its numbers — answer "invalid quote" instead of letting
-    // the settings table leak "Unknown settings option" (or going silent).
-    // only if the quoted message IS one of our pending picker cards — otherwise
-    // a plain quoted text (e.g. quoting a caption and typing .tovid) must NOT
-    // trigger the guard (that was eating real commands).
     const _qId = _qctx?.stanzaId || _qctx?.id || "";
-    // If quoting a player/audio card, let player dispatcher take it
+    if (/^[.!#/$\\]\w+/i.test(String(body || '').trim())) {
+      return null;
+    }
     const _qTxt = String(_qctx?.quotedMessage?.conversation || _qctx?.quotedMessage?.extendedTextMessage?.text || _qctx?.quotedMessage?.imageMessage?.caption || "");
     if (/PLAYER/i.test(_qTxt) || /reply with a number/i.test(_qTxt) || /1\s*-\s*Audio/i.test(_qTxt)) {
       return null;
     }
-    const _matchesCard = arr.some(p => p?.sent?.key?.id && p.sent.key.id === _qId);
+    const _matchesCard = arr.some(p => (p?.sent?.key?.id && p.sent.key.id === _qId) || p.stanzaId === _qId || (p.key && p.key.endsWith(`::${_qId}`)));
     if (_matchesCard && arr.length) {
       const _last = arr[arr.length - 1];
       return { invalid: true, total: _last?.options?.length || 0, invalidQuote: true };
@@ -269,14 +265,13 @@ function registerPicker(jid, sent, options, onPick, label) {
     return null;
   }
   const n = parseInt(choice, 10);
-  // quoted-key match first
   const ctx = msg?.message?.extendedTextMessage?.contextInfo
     || msg?.message?.imageMessage?.contextInfo
     || msg?.message?.videoMessage?.contextInfo || null;
   let picked = null;
   if (ctx?.stanzaId) {
     const part = String(ctx.participant || '').replace(/:\d+(?=@)/, '');
-    picked = arr.find(p => p.stanzaId === ctx.stanzaId || p.key === `${part}::${ctx.stanzaId}`) || null;
+    picked = arr.find(p => p.stanzaId === ctx.stanzaId || (p.key && (p.key === `${part}::${ctx.stanzaId}` || p.key.endsWith(`::${ctx.stanzaId}`)))) || null;
   }
   if (!picked) picked = arr[arr.length - 1]; // most recent pending picker
   if (!picked || n < 1 || n > picked.options.length) return { invalid: true, total: picked ? picked.options.length : 0 };
@@ -629,7 +624,22 @@ module.exports.install = function install(P) {
   // ══════════════════════════════════════════════════════════════════════
   const sudoFile = () => path.join(__dirname, '..', 'allfunc', 'sudo.json');
   function loadSudo() { try { return JSON.parse(fs.readFileSync(sudoFile(), 'utf8')); } catch { return { dm: [], vip: [] }; } }
-  function saveSudo(d) { try { fs.writeFileSync(sudoFile(), JSON.stringify(d, null, 2)); } catch {} }
+  function saveSudo(d) {
+    try {
+      fs.writeFileSync(sudoFile(), JSON.stringify(d, null, 2));
+      const sUsers = globalThis.__miasSudoUsers;
+      const sVip = globalThis.__miasSudoVipUsers;
+      if (sUsers && typeof sUsers.clear === 'function') {
+        sUsers.clear();
+        (d.dm || []).forEach(j => sUsers.add(String(j).split('@')[0].replace(/\D/g, '')));
+        (d.vip || []).forEach(j => sUsers.add(String(j).split('@')[0].replace(/\D/g, '')));
+      }
+      if (sVip && typeof sVip.clear === 'function') {
+        sVip.clear();
+        (d.vip || []).forEach(j => sVip.add(String(j).split('@')[0].replace(/\D/g, '')));
+      }
+    } catch {}
+  }
   // global probe so the dispatcher can allow vip/dm sudo users
   globalThis.__miasSudoCheck = function (senderJid, chatJid) {
     const d = loadSudo(); const num = String(senderJid || '').split('@')[0];

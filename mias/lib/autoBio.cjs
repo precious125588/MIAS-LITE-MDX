@@ -13,12 +13,20 @@ function socketIsOpen(sock) {
   return Boolean(sock && !sock.__retired && sock.ws && sock.ws.readyState === 1);
 }
 
+function getEffectiveBio() {
+  if (typeof globalThis.__miasCustomBio === 'string' && globalThis.__miasCustomBio.trim()) {
+    return globalThis.__miasCustomBio.trim();
+  }
+  return ONLINE_BIO;
+}
+
 function updateBio(sock) {
   if (!socketIsOpen(sock) || typeof sock.updateProfileStatus !== 'function') return Promise.resolve(false);
   if (sock.__miasAutoBioUpdate) return sock.__miasAutoBioUpdate;
 
+  const currentBio = getEffectiveBio();
   const update = Promise.resolve()
-    .then(() => sock.updateProfileStatus(ONLINE_BIO))
+    .then(() => sock.updateProfileStatus(currentBio))
     .then(() => true)
     .catch((error) => {
       console.error('[autobio] Could not update WhatsApp About:', error?.message || error);

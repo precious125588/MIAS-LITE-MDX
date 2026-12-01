@@ -10912,7 +10912,7 @@ function isCommandAlias(_0x4bd68c) {
   const _0x245185 = String(_0x4bd68c || '')["toLowerCase"]()['trim']();
   return commands['get'](_0x245185)?.['isAlias'] === !![] || aliases["has"](_0x245185);
 }
-const DISABLED_COMMANDS = new Set(["freesound", "fsounddl", "nonstick", 'radio', "settheme", 'pdftotext', "test", 'applemusic-dl', "igstory-dl", "nxytmp4", "pixiv-dl", "pinterest-search-dl", "playlist", 'playstore-dl', "reddit-dl", "reels-dl", "savefrom-dl", "sfile", 'rednote', "playsearch", 'saavn-dl', "savetube", "snack", "stickerwa-dl", "tt-dl", "tt-dl2", "tt-dl3", "twit-dl2", "vimeo-dl", "web2zip", 'yt-audio', "ytmp3", 'ytv1', "zoho-dl", "ytv2", "wetv-dl", "timedadd", "cek-rekening", "cuaca", 'gempa', "hari-libur", 'kurs', 'menu3', "prakiraan", "richmode", 'qris', "kodepos", "isonline", "saweria-cek", "sholat", "tagihan-pln", "saweria-donate", "support", "musiccard", "music-card", "animelib", "animelibrefresh", "bcheck", "btnmenu", "buttonsmode", "chatbotscope", 'debug', "debugclear", "creatoroff", "ghostmode", "enhance2", "regionalindicator", "mathboldfraktur", 'invertedtext', "doods", 'dl', "igstory", "mlskin-dl", 'flowmenu', "listmenu", "listsetcmd", "listui", 'safemode', "setcreator", "setcmdaliasv2", "check", "checkuser", "chk", "activecheck", "isactive", "wacheck", "checkactive", "whatsappcheck", "setvip", 'slowmode', 'smartmenu', "textmenu", "togglemenu", "viplist", "ytmonetize", 'sfwddest', "blackpinklogo", "flagtext", "galaxywallpaper", "logomaker", "sandsummer", 'ttp2', 'yttranscript', "zhtoid", 'channelreact', "channelupdate", "channelstats", "blocked", "googledrive-dl", 'gdrive-dl', "gdrive2", "douyin-dl", 'capcut-dl', "github-dl", "gofile2", 'gofile-dl', "likee-dl", "leaktube", "mediafire-dl", "mega-dl", "pinterest-dl", 'soundcloud-dl', "spotify-dl", "threads-dl", 'twit-dl', "video-dl", "postgc", "debugtail", "welcomedm", "flag3dtext", "channelinfo", "ig-dl", "ig-dl2", "igdl2", 'dropcase', "eval", "shell", "sysinfo", "run", "exec", "getcmd", "listeval", "removeval", "unvip", "removevip", "revokevip", "writefile", 'setfooter', "footer", "setemoji", "welcome", "setwelcome", 'goodbye', "setgoodbye", "anticall", "antidial", "blockcalls", "antilink", 'linkguard', 'urlguard', "safelink", "statusmention", "smention", "antidelete", "antidel", "nodelete", "antidstatus", 'antiedit', 'antied', 'noedit', "autoreact", 'autolike', "cmdreact", 'autoblock', "blockall", 'autoview', "viewstatus", "chatbot", "autochat", 'autoreply', "autorecording", "autotyping", 'online', 'alwaysonline', "antibug", "antibomb", "antifreeze", 'antihang', "antimention", 'antitag', "antigroupmention", "antitagall", 'antiping', 'antivo', "antiviewonce", "antivonce", "antiviewoncetoggle", "stealthvo", "autobio", "replyentry", "viewentry", "linkme", "selfpair", "ownpair", "hd", "hdvideo", "hd-video", "tthd", "4k", "4kvideo", "uhd", "remini4k", "upscale"]);
+const DISABLED_COMMANDS = new Set(["whois", "freesound", "fsounddl", "nonstick", 'radio', "settheme", 'pdftotext', "test", 'applemusic-dl', "igstory-dl", "nxytmp4", "pixiv-dl", "pinterest-search-dl", "playlist", 'playstore-dl', "reddit-dl", "reels-dl", "savefrom-dl", "sfile", 'rednote', "playsearch", 'saavn-dl', "savetube", "snack", "stickerwa-dl", "tt-dl", "tt-dl2", "tt-dl3", "twit-dl2", "vimeo-dl", "web2zip", 'yt-audio', "ytmp3", 'ytv1', "zoho-dl", "ytv2", "wetv-dl", "timedadd", "cek-rekening", "cuaca", 'gempa', "hari-libur", 'kurs', 'menu3', "prakiraan", "richmode", 'qris', "kodepos", "isonline", "saweria-cek", "sholat", "tagihan-pln", "saweria-donate", "support", "musiccard", "music-card", "animelib", "animelibrefresh", "bcheck", "btnmenu", "buttonsmode", "chatbotscope", 'debug', "debugclear", "creatoroff", "ghostmode", "enhance2", "regionalindicator", "mathboldfraktur", 'invertedtext', "doods", 'dl', "igstory", "mlskin-dl", 'flowmenu', "listmenu", "listsetcmd", "listui", 'safemode', "setcreator", "setcmdaliasv2", "check", "checkuser", "chk", "activecheck", "isactive", "wacheck", "checkactive", "whatsappcheck", "setvip", 'slowmode', 'smartmenu', "textmenu", "togglemenu", "viplist", "ytmonetize", 'sfwddest', "blackpinklogo", "flagtext", "galaxywallpaper", "logomaker", "sandsummer", 'ttp2', 'yttranscript', "zhtoid", 'channelreact', "channelupdate", "channelstats", "blocked", "googledrive-dl", 'gdrive-dl', "gdrive2", "douyin-dl", 'capcut-dl', "github-dl", "gofile2", 'gofile-dl', "likee-dl", "leaktube", "mediafire-dl", "mega-dl", "pinterest-dl", 'soundcloud-dl', "spotify-dl", "threads-dl", 'twit-dl', "video-dl", "postgc", "debugtail", "welcomedm", "flag3dtext", "channelinfo", "ig-dl", "ig-dl2", "igdl2", 'dropcase', "eval", "shell", "sysinfo", "run", "exec", "getcmd", "listeval", "removeval", "unvip", "removevip", "revokevip", "writefile", 'setfooter', "footer", "setemoji", "welcome", "setwelcome", 'goodbye', "setgoodbye", "anticall", "antidial", "blockcalls", "antilink", 'linkguard', 'urlguard', "safelink", "statusmention", "smention", "antidelete", "antidel", "nodelete", "antidstatus", 'antiedit', 'antied', 'noedit', "autoreact", 'autolike', "cmdreact", 'autoblock', "blockall", 'autoview', "viewstatus", "chatbot", "autochat", 'autoreply', "autorecording", "autotyping", 'online', 'alwaysonline', "antibug", "antibomb", "antifreeze", 'antihang', "antimention", 'antitag', "antigroupmention", "antitagall", 'antiping', 'antivo', "antiviewonce", "antivonce", "antiviewoncetoggle", "stealthvo", "autobio", "replyentry", "viewentry", "linkme", "selfpair", "ownpair", "hd", "hdvideo", "hd-video", "tthd", "4k", "4kvideo", "uhd", "remini4k", "upscale"]);
 // Permanently disabled command names and all known aliases; registered before menus are built.
 for (const _disabledCleanupName of [
   "setcmdaliasv2", "check", "checkuser", "chk", "activecheck", "isactive", "wacheck", "checkactive", "whatsappcheck",
@@ -20436,7 +20436,8 @@ function _countryFromNumber(_0x4b265f) {
 }
 cmd("whois", {
   'desc': "Full user info",
-  'category': "INFO"
+  'category': "INFO",
+  'disabled': !![]
 }, async (_0x240c64, _0x2f6f9c, _0x538060) => {
   await react(_0x240c64, _0x2f6f9c, '🔍');
   const _0x509585 = _0x2f6f9c['message']?.["extendedTextMessage"]?.["contextInfo"] || _0x2f6f9c["message"]?.['imageMessage']?.["contextInfo"] || _0x2f6f9c['message']?.["videoMessage"]?.['contextInfo'];
@@ -49380,16 +49381,8 @@ if (typeof __miasApplyDynamicOwnerName === 'function') {
         }
       } catch {}
     }
-    if (!_0x45e708) {
-      const _0x2a6945 = require("crypto");
-      _0x45e708 = [{
-        'key': {
-          'remoteJid': _0x53c186,
-          'fromMe': !![],
-          'id': "BAE5" + _0x2a6945["randomBytes"](0x8)["toString"]("hex")["toUpperCase"]()
-        },
-        'messageTimestamp': Math["floor"](Date["now"]() / 0x3e8)
-      }];
+    if ('pin' in _0x3858f6) {
+      _0x3858f6.pin = Boolean(_0x3858f6.pin);
     }
     const _0x328c2e = _0x45e708 ? [{
       ..._0x3858f6,
@@ -49516,9 +49509,8 @@ if (typeof __miasApplyDynamicOwnerName === 'function') {
       return;
     }
     await react(_0x3c5295, _0x1b0667, '⏳');
-    const _0x4c802e = Math["floor"](Date['now']() / 0x3e8);
     const _0x2fbde7 = await _0xa70dd4(_0x3c5295, {
-      'pin': _0x4c802e
+      'pin': !![]
     }, _0x244aec);
     _0x2fbde7['ok'] ? (await react(_0x3c5295, _0x1b0667, '📌'), await sendReply(_0x3c5295, _0x1b0667, "📌 *Chat pinned!*")) : (await react(_0x3c5295, _0x1b0667, '❌'), await sendReply(_0x3c5295, _0x1b0667, "❌ Pin failed.\n_" + _0x2fbde7['err'] + '_'));
   };
@@ -59484,7 +59476,7 @@ try {
     }
     try {
       await _0x29f000["chatModify"]({
-        'pin': Math["floor"](Date["now"]() / 0x3e8)
+        'pin': !![]
       }, _0x3ec765);
       await react(_0x29f000, _0x170232, '📌');
       await sendReply(_0x29f000, _0x170232, '📌\x20*Chat\x20pinned!*');
@@ -59993,25 +59985,23 @@ try {
       return ![];
     }
     const _0x570b9c = typeof getSender === 'function' ? getSender(_0x137802) : _0x137802?.["key"]?.["participant"] || _0x137802?.["key"]?.["remoteJid"] || '';
-    const _0x12a3f8 = !!_0x137802?.["key"]?.["fromMe"] || typeof isOwner === "function" && isOwner(_0x570b9c) || typeof isSudo === "function" && isSudo(_0x570b9c);
+    const _0x299073 = _0x1a6838 => String((typeof resolveLid === 'function' ? resolveLid(_0x1a6838) : _0x1a6838) || _0x1a6838 || '')["toLowerCase"]()["replace"](/:\d+(?=@)/g, '');
+    const _senderStd = typeof toStandardJid === 'function' ? toStandardJid(_0x570b9c) : _0x299073(_0x570b9c);
+    let _0x12a3f8 = !!_0x137802?.["key"]?.["fromMe"] ||
+      (typeof isOwner === "function" && (isOwner(_0x570b9c) || isOwner(_senderStd))) ||
+      (typeof isCreator === "function" && (isCreator(_0x570b9c) || isCreator(_senderStd))) ||
+      (typeof isSudo === "function" && (isSudo(_0x570b9c) || isSudo(_senderStd)));
+    if (!_0x12a3f8 && String(_0x1833cd || '')["endsWith"]("@g.us") && typeof isGroupAdmin === "function") {
+      try {
+        _0x12a3f8 = await isGroupAdmin(_0x400a0b, _0x1833cd, _0x570b9c);
+      } catch {}
+    }
     if (!_0x12a3f8) {
       return ![];
     }
-    const _0x299073 = _0x1a6838 => String(resolveLid(_0x1a6838) || _0x1a6838 || '')["toLowerCase"]()["replace"](/:\d+(?=@)/g, '');
     const _0x10d0c8 = _0x17e1b2 && typeof _0x17e1b2 === "object" ? _0x17e1b2['sender'] : '';
     if (_0x26ddaa && _0x10d0c8 && _0x299073(_0x10d0c8) !== _0x299073(_0x570b9c)) {
       return ![];
-    }
-    if (!_0x10d0c8 && (_0x26ddaa || _0x189a69)) {
-      let _0x3c2865 = !!_0x137802?.['key']?.["fromMe"] || typeof isOwner === "function" && isOwner(_0x570b9c) || typeof isCreator === "function" && isCreator(_0x570b9c) || typeof isSudo === "function" && isSudo(_0x570b9c);
-      if (!_0x3c2865 && String(_0x1833cd || '')["endsWith"]("@g.us") && typeof isGroupAdmin === "function") {
-        try {
-          _0x3c2865 = await isGroupAdmin(_0x400a0b, _0x1833cd, _0x570b9c);
-        } catch {}
-      }
-      if (!_0x3c2865) {
-        return ![];
-      }
     }
     if (_0x37530b === '0') {
       try {
@@ -61068,19 +61058,24 @@ try {
     return __rdlNorm(_0x3dbfb7)["replace"](/[^0-9]/g, '');
   }
   function __rdlSame(_0x15d35f, _0x395e90) {
-    const _0x5f4521 = __rdlNum(_0x15d35f);
-    const _0x242858 = __rdlNum(_0x395e90);
-    return _0x5f4521 && _0x242858 ? _0x5f4521 === _0x242858 : __rdlNorm(_0x15d35f) === __rdlNorm(_0x395e90);
+    const _a = typeof toStandardJid === 'function' ? toStandardJid(_0x15d35f) : _0x15d35f;
+    const _b = typeof toStandardJid === 'function' ? toStandardJid(_0x395e90) : _0x395e90;
+    const _0x5f4521 = __rdlNum(_a);
+    const _0x242858 = __rdlNum(_b);
+    return _0x5f4521 && _0x242858 ? _0x5f4521 === _0x242858 : __rdlNorm(_a) === __rdlNorm(_b);
   }
   function __rdlSender(_0x590195) {
     try {
-      return typeof getSender === 'function' ? String(getSender(_0x590195) || '') : '';
+      const _s = typeof getSender === 'function' ? String(getSender(_0x590195) || '') : '';
+      return typeof toStandardJid === 'function' ? toStandardJid(_s) : _s;
     } catch (_0x435f62) {
       return '';
     }
   }
   function __rdlText(_0x2babea) {
-    return String(_0x2babea?.['message']?.['conversation'] || _0x2babea?.["message"]?.["extendedTextMessage"]?.['text'] || '')["trim"]();
+    const _body = typeof getBody === 'function' ? getBody(_0x2babea) : '';
+    if (_body) return String(_body).trim();
+    return String(_0x2babea?.['message']?.['conversation'] || _0x2babea?.["message"]?.["extendedTextMessage"]?.['text'] || _0x2babea?.['message']?.['imageMessage']?.['caption'] || '')["trim"]();
   }
   function __rdlSweep() {
     const _0x225d52 = Date["now"]();
@@ -61189,7 +61184,10 @@ try {
           __rdlSweep();
           const _0x3f069d = _0x1b30e7["key"]["remoteJid"];
           let _0x2f274a = null;
-          const _0x1e3fbb = _0x1b30e7["message"]?.['extendedTextMessage']?.['contextInfo'];
+          const _0x1e3fbb = _0x1b30e7["message"]?.['extendedTextMessage']?.['contextInfo']
+            || _0x1b30e7["message"]?.['imageMessage']?.['contextInfo']
+            || _0x1b30e7["message"]?.['videoMessage']?.['contextInfo']
+            || _0x1b30e7["message"]?.['documentMessage']?.['contextInfo'];
           if (_0x1e3fbb?.["stanzaId"] && __RDL_PENDING["has"](_0x1e3fbb["stanzaId"])) {
             const _0x514984 = __RDL_PENDING['get'](_0x1e3fbb['stanzaId']);
             if (_0x514984 && __rdlSame(_0x514984["jid"], _0x3f069d)) {
@@ -62877,6 +62875,12 @@ globalThis['__miasSudoNumeric'] = async (_0x789e84, _0x4903c6, _0x4606ee) => {
       globalThis["__lastSudoPending"] && Date['now']() - (globalThis["__lastSudoPending"]['ts'] || 0x0) <= 0x3 * 0x3c * 0x3e8 && (_0x620c25 = globalThis["__lastSudoPending"]);
     }
     if (!_0x620c25) {
+      if (typeof globalThis.__PRECIOUS_SETTINGS_REPLY__ === 'function') {
+        try {
+          const handled = await globalThis.__PRECIOUS_SETTINGS_REPLY__(_0x789e84, _0x4903c6, _0x49db5e);
+          if (handled) return !![];
+        } catch {}
+      }
       if (_0x145450) {
         await sendReply(_0x789e84, _0x4903c6, "⌛ That sudo session expired — run *" + (typeof CONFIG !== 'undefined' && CONFIG["PREFIX"] || '.') + 'sudo\x20@user*\x20again\x20to\x20issue\x20a\x20fresh\x20card,\x20then\x20reply\x201,\x202\x20or\x203.');
         return !![];
@@ -63101,55 +63105,93 @@ cmd(["tkick", 'tempkick', 'tk'], {
   }
 });
 cmd(["cleanlast", "clearlast"], {
-  'desc': 'Delete\x20the\x20last\x20N\x20messages\x20(user\x20AND\x20bot)',
+  'desc': 'Delete the last N messages (user AND bot) — .cleanlast 20 OR .cleanlast 1h / 30m',
   'category': 'GROUP',
   'ownerOnly': !![]
 }, async (_0x54bd74, _0x22dbfb, _0x1e1276) => {
   const _0x1260fe = _0x22dbfb["key"]['remoteJid'];
-  const _0x2b5bbb = Math["min"](0x32, Math["max"](0x1, parseInt(_0x1e1276[0x0] || '5', 0xa)));
   await react(_0x54bd74, _0x22dbfb, '🧹')['catch'](() => {});
-  let _0x1b763a = 0x0;
   try {
-    const _0x3255a2 = [];
-    const _0x1caeaf = globalThis["__miasMsgStore"] || globalThis['msgStore'] || null;
-    if (_0x1caeaf && typeof _0x1caeaf['getRecent'] === "function") {
-      const _0x1e6398 = _0x1caeaf["getRecent"](_0x1260fe, _0x2b5bbb) || [];
-      for (const _0x3c12ec of _0x1e6398) {
-        _0x3255a2["push"](_0x3c12ec);
-      }
+    const rawArg = (_0x1e1276[0] || '5').toString().trim().toLowerCase();
+    let mode = 'count';
+    let count = 5;
+    let timeWindowMs = 0;
+    const timeMatch = rawArg.match(/^(\d+)\s*(s|m|h|d)$/);
+    if (timeMatch) {
+      mode = 'time';
+      const num = parseInt(timeMatch[1], 10);
+      const unit = timeMatch[2];
+      timeWindowMs = num * (unit === 's' ? 1000 : unit === 'm' ? 60000 : unit === 'h' ? 3600000 : 86400000);
+    } else {
+      count = Math.min(100, Math.max(1, parseInt(rawArg, 10) || 5));
     }
-    _0x3255a2["push"](_0x22dbfb["key"]);
-    for (const _0x17bb7a of _0x3255a2["slice"](0x0, _0x2b5bbb + 0x1)) {
+
+    const isGrp = String(_0x1260fe || '').endsWith('@g.us');
+    let isBotAdmin = false;
+    if (isGrp) {
       try {
-        await _0x54bd74["sendMessage"](_0x1260fe, {
-          'delete': _0x17bb7a
+        const metadata = await _0x54bd74.groupMetadata(_0x1260fe);
+        const botDigits = (_0x54bd74.user?.id || '').split(':')[0].replace(/\D/g, '');
+        isBotAdmin = (metadata?.participants || []).some(p => {
+          const pDigits = (p.id || '').split(':')[0].replace(/\D/g, '');
+          return pDigits === botDigits && (p.admin === 'admin' || p.admin === 'superadmin');
         });
-        _0x1b763a++;
       } catch {}
     }
-    if (!_0x1b763a) {
-      const _0xaf165e = _0x22dbfb["message"]?.['extendedTextMessage']?.["contextInfo"];
-      if (_0xaf165e?.['stanzaId']) {
-        try {
-          await _0x54bd74["sendMessage"](_0x1260fe, {
-            'delete': {
-              'remoteJid': _0x1260fe,
-              'id': _0xaf165e["stanzaId"],
-              'fromMe': ![],
-              'participant': _0xaf165e["participant"]
-            }
-          });
-          _0x1b763a++;
-        } catch {}
-      }
-      try {
-        await _0x54bd74['sendMessage'](_0x1260fe, {
-          'delete': _0x22dbfb["key"]
+
+    const store = globalThis._msgRetryStore || globalThis._msgStore || (typeof _msgRetryStore !== 'undefined' ? _msgRetryStore : null);
+    const now = Date.now();
+    const candidateMap = new Map();
+
+    if (store && typeof store.entries === 'function') {
+      for (const [key, val] of store.entries()) {
+        if (!val || val._jid !== _0x1260fe) continue;
+        const rawId = String(key).includes('|') ? String(key).slice(String(key).lastIndexOf('|') + 1) : String(key);
+        if (!rawId) continue;
+        if (!val._fromMe && isGrp && !isBotAdmin) continue;
+        const ts = Number(val._ts) || now;
+        if (mode === 'time' && (now - ts > timeWindowMs)) continue;
+        candidateMap.set(rawId, {
+          id: rawId,
+          fromMe: Boolean(val._fromMe),
+          participant: val._participant || undefined,
+          ts
         });
-        _0x1b763a++;
+      }
+    }
+
+    const sorted = Array.from(candidateMap.values()).sort((a, b) => a.ts - b.ts);
+    const toDelete = mode === 'time' ? sorted : sorted.slice(-count);
+
+    let deletedCount = 0;
+    for (const item of toDelete) {
+      try {
+        await _0x54bd74.sendMessage(_0x1260fe, {
+          delete: {
+            remoteJid: _0x1260fe,
+            id: item.id,
+            fromMe: item.fromMe,
+            participant: item.fromMe ? undefined : item.participant
+          }
+        });
+        deletedCount++;
       } catch {}
     }
+
+    try {
+      await _0x54bd74.sendMessage(_0x1260fe, { delete: _0x22dbfb.key });
+      deletedCount++;
+    } catch {}
+
     await react(_0x54bd74, _0x22dbfb, '✅')['catch'](() => {});
+    const summary = mode === 'time'
+      ? (isBotAdmin || !isGrp
+          ? `🧹 Cleaned *${deletedCount}* message(s) from the last *${rawArg}*.`
+          : `🧹 Cleaned *${deletedCount}* of my message(s) from the last *${rawArg}*.\n_Make me admin to also delete others' messages._`)
+      : (isBotAdmin || !isGrp
+          ? `🧹 Deleted *${deletedCount}* message(s) successfully.`
+          : `🧹 Deleted *${deletedCount}* of my message(s).\n_Make me admin to delete messages for everyone._`);
+    await sendReply(_0x54bd74, _0x22dbfb, summary);
   } catch (_0x370ab5) {
     await sendReply(_0x54bd74, _0x22dbfb, "❌ Clean failed: " + (_0x370ab5?.["message"] || _0x370ab5));
   }
