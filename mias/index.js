@@ -27902,6 +27902,10 @@ cmd(["apk", 'apkdl', "apkdl2", 'apkdownload2'], {
   // Highest priority: full-package resolver. Games come as APK + OBB or as split
   // APKs/asset packs (XAPK); both are delivered together as one "App/Obb" ZIP.
   const _apkBundle = require('../lib/apkBundle.cjs');
+  // What the user actually asked for, once resolved. Used to reject stubs/installers
+  // and wrong apps that the generic fallback providers sometimes return.
+  let _expect = null;
+  const _STUB_MAX = 0xa * 0x400 * 0x400; // anything under 10 MB is suspicious for a known big app
   _0x31f2d0.push(async () => {
     try {
       let _targets = [];
@@ -27914,30 +27918,57 @@ cmd(["apk", 'apkdl', "apkdl2", 'apkdownload2'], {
           _targets.push({ 'pkg': "com.dts.freefireth", 'title': "Free Fire" });
         }
       } else {
-        const _playList = await _searchGooglePlay(_0x25ccda);
-        for (const _it of _playList) {
-          const _pLow = _it.pkg.toLowerCase();
+        // Search APKPure (best relevance) and Google Play together, then keep only
+        // results whose title really matches what was typed.
+        const [_pureList, _playList] = await Promise.all([
+          _apkBundle.searchApkPure(_0x25ccda).catch(() => []),
+          _searchGooglePlay(_0x25ccda)
+        ]);
+        const _variantOk = (_it) => {
+          const _pLow = String(_it.pkg).toLowerCase();
           const _tLow = String(_it.title || '').toLowerCase();
-          if (!_wantsMax && (_pLow.includes("max") || _tLow.includes("max"))) continue;
-          if (_wantsMax && !_pLow.includes("max") && !_tLow.includes("max")) continue;
-          if (!_wantsLite && (_pLow.includes("lite") || _tLow.includes("lite"))) continue;
-          if (_wantsLite && !_pLow.includes("lite") && !_tLow.includes("lite")) continue;
-          _targets.push(_it);
+          if (!_wantsMax && /\bmax\b/.test(_tLow) && _pLow.includes("max")) return false;
+          if (_wantsMax && !_pLow.includes("max") && !_tLow.includes("max")) return false;
+          if (!_wantsLite && (/\blite\b/.test(_tLow) || /\.lite$|lite$/.test(_pLow))) return false;
+          if (_wantsLite && !_pLow.includes("lite") && !_tLow.includes("lite")) return false;
+          return true;
+        };
+        _targets = _apkBundle.rankCandidates(_0x25ccda, [_pureList.filter(_variantOk), _playList.filter(_variantOk)]);
+        if (!_targets.length) {
+          const _loose = _apkBundle.rankCandidates(_0x25ccda, [_pureList.filter(_variantOk), _playList.filter(_variantOk)], { 'minScore': 0.5 });
+          if (_loose.length) _targets.push(_loose[0]);
         }
-        if (!_targets.length && _playList.length) _targets.push(_playList[0]);
       }
 
       for (const _tg of _targets.slice(0, 3)) {
         // 1. APKPure: full package (XAPK with OBB / split APKs) when the app has one, else the APK
         try {
-          const _pick = _apkBundle.pickApkPure(await _apkBundle.resolveApkPure(_tg.pkg));
+          const _res = await _apkBundle.resolveApkPure(_tg.pkg);
+          const _pick = _apkBundle.pickApkPure(_res);
           if (_pick?.url) {
+            const _name = _cleanCaption(_tg.title && _tg.title !== _tg.pkg ? _tg.title : (_pick.name || _tg.title));
+            _expect = _expect || { 'pkg': _tg.pkg, 'name': _name, 'apkSize': _res?.apk?.size || 0, 'fullSize': _pick.size || 0 };
+            if (_pick.bundle && _pick.size > _apkBundle.WHATSAPP_DOC_LIMIT && _res?.apk?.url && _res.apk.size >= 0xf * 0x400 * 0x400) {
+              // Full package is over WhatsApp's 2 GB cap: send the real base APK,
+              // which downloads the rest of the game on first launch (never a stub).
+              return {
+                'dl': _res.apk.url,
+                'name': _name,
+                'pkg': _tg.pkg,
+                'size': _res.apk.size,
+                'bundle': false,
+                'baseOnly': true,
+                'fullSize': _pick.size,
+                'trusted': true
+              };
+            }
             return {
               'dl': _pick.url,
-              'name': _cleanCaption(_tg.title && _tg.title !== _tg.pkg ? _tg.title : (_pick.name || _tg.title)),
+              'name': _name,
               'pkg': _tg.pkg,
               'size': _pick.size,
-              'bundle': _pick.bundle
+              'bundle': _pick.bundle,
+              'trusted': true
             };
           }
         } catch {}
@@ -27950,13 +27981,16 @@ cmd(["apk", 'apkdl', "apkdl2", 'apkdownload2'], {
           const _meta = _aData?.nodes?.meta?.data;
           const _malware = _meta?.file?.malware?.rank;
           const _size = _meta?.file?.filesize || _meta?.size || 0;
-          const _isGame = _isFF || /game|racing|shooter|battle/i.test(String(_tg.title || ''));
+          const _isGame = _isFF || /game|racing|shooter|battle|duty|mobile legends|pubg/i.test(String(_tg.title || '') + ' ' + _tg.pkg);
           if (_meta?.file?.path && _malware !== "WARNING" && (!_isGame || _size >= 5000000)) {
             const _hasObb = Boolean(_meta?.obb?.main?.path);
+            const _name = _cleanCaption(_isDirectPkg || !_tg.title ? (_meta.name || _tg.title) : _tg.title);
+            _expect = _expect || { 'pkg': _tg.pkg, 'name': _name, 'apkSize': _size, 'fullSize': _size };
             return {
               'dl': _meta.file.path,
-              'name': _cleanCaption(_isDirectPkg || !_tg.title ? (_meta.name || _tg.title) : _tg.title),
+              'name': _name,
               'pkg': _tg.pkg,
+              'trusted': true,
               'obb': _hasObb ? {
                 'url': _meta.obb.main.path,
                 'filename': _meta.obb.main.filename || `main.${_tg.pkg}.obb`,
@@ -28047,6 +28081,18 @@ cmd(["apk", 'apkdl', "apkdl2", 'apkdownload2'], {
         continue;
       }
 
+      // Stub / wrong-app guard for the generic fallback providers: a few-MB
+      // "installer" is not the app the user searched for.
+      if (!_0x18de11['trusted'] && !_0x2c3d7b) {
+        const _gotName = String(_0x18de11['name'] || '');
+        const _nameOk = !_gotName || _apkBundle.matchScore(_0x25ccda, _gotName) >= 0.5 || (_expect && _apkBundle.matchScore(_expect.name, _gotName) >= 0.5);
+        const _minReal = _expect ? Math.min(Math.max(_STUB_MAX, (_expect.apkSize || 0) * 0.4), 0x3c * 0x400 * 0x400) : 0;
+        if ((_expect && _c89784 < _minReal) || (!_nameOk && _c89784 < _STUB_MAX)) {
+          _0x5e57aa = new Error("Only a small installer/stub was found for \"" + (_expect?.name || _0x25ccda) + "\", not the real app. Try again in a moment.");
+          continue;
+        }
+      }
+
       // Separate OBB files listed by the provider (Aptoide)
       const _obbFiles = [];
       if (_0x18de11['obb']?.['url']) {
@@ -28111,7 +28157,7 @@ cmd(["apk", 'apkdl', "apkdl2", 'apkdownload2'], {
         'document': { 'url': _srcPath },
         'mimetype': "application/vnd.android.package-archive",
         'fileName': _fileTitle + ".apk",
-        'caption': "*" + _cleanTitle + "*"
+        'caption': _0x18de11['baseOnly'] ? "*" + _cleanTitle + "*\n\nThe full App/Obb package is " + _apkBundle.formatBytes(_0x18de11['fullSize']) + ", over WhatsApp's 2 GB limit, so this is the official base APK. Install it and the game downloads the rest on first launch." : "*" + _cleanTitle + "*"
       }, {
         'quoted': _0x3db1c5,
         'mediaUploadTimeoutMs': _likelyBig ? _bundleUploadMs : 0x1d4c0

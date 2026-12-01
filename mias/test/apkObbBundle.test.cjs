@@ -55,3 +55,21 @@ test('apkBundle: prefers the XAPK only when it carries more than the base APK', 
   assert.equal(b.pickApkPure({ apk, xapk: { url: 'https://x/a.xapk', size: 15.5e6 } }).bundle, false);
   assert.equal(b.pickApkPure({ apk, xapk: null }).bundle, false);
 });
+
+// ── search matching: what the user typed must win over stubs/look-alikes ──
+{
+  const assert = require('assert');
+  const b = require('../../lib/apkBundle.cjs');
+  const pure = [
+    { pkg: 'com.activision.callofduty.shooter', title: 'Call of Duty®: Mobile' },
+    { pkg: 'com.helloduty.phoneduty', title: 'Phone Duty Helper' },
+    { pkg: 'com.ws.kickthe.ragdoll.game', title: 'Kick the Ragdoll' },
+  ];
+  const r = b.rankCandidates('call of duty', [pure]);
+  assert.strictEqual(r[0].pkg, 'com.activision.callofduty.shooter');
+  assert.ok(!r.some((x) => x.pkg === 'com.ws.kickthe.ragdoll.game'), 'unrelated app must be dropped');
+  assert.strictEqual(b.rankCandidates('codm', [[]])[0].pkg, 'com.activision.callofduty.shooter');
+  assert.ok(b.matchScore('spotify', 'Spotify: Music and Podcasts') >= 1);
+  assert.ok(b.matchScore('call of duty', 'Kick the Ragdoll') < 0.5);
+  console.log('ok - search ranking picks the real app');
+}
