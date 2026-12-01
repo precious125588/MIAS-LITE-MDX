@@ -12,6 +12,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libpixman-1-dev \
     libvips-dev \
     ffmpeg \
+    curl \
+    ca-certificates \
+    zip \
+    unzip \
     fonts-noto fonts-noto-cjk fonts-noto-color-emoji fonts-dejavu \
     python3 \
     make \

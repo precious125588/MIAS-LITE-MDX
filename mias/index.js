@@ -27868,14 +27868,17 @@ cmd(["apk", 'apkdl', "apkdl2", 'apkdownload2'], {
       if (!_res.ok) return [];
       const _html = await _res.text();
       const _results = [];
-      const _re = /href="\/store\/apps\/details\?id=([^"&]+)"[^>]*>[\s\S]*?<span class="DdYX5"[^>]*>([^<]+)<\/span>/g;
+      // Bound each match to one card so a title never pairs with another app's package.
+      const _re = /href="\/store\/apps\/details\?id=([^"&]+)"((?:(?!\/store\/apps\/details\?id=)[\s\S]){0,4000})/g;
+      const _decode = (_t) => String(_t).replace(/&amp;/g, '&').replace(/&#39;/g, "'").replace(/&quot;/g, '"').replace(/&lt;/g, '<').replace(/&gt;/g, '>').trim();
       let _m;
       while ((_m = _re.exec(_html)) !== null) {
         const _p = _m[1];
-        const _t = _m[2].trim();
-        if (_p && !_results.some(_r => _r.pkg === _p)) {
-          _results.push({ 'pkg': _p, 'title': _t });
-        }
+        const _tm = _m[2].match(/<span class="DdYX5"[^>]*>([^<]+)<\/span>/);
+        const _t = _tm ? _decode(_tm[1]) : '';
+        const _prev = _results.find(_r => _r.pkg === _p);
+        if (!_prev) _results.push({ 'pkg': _p, 'title': _t });
+        else if (!_prev.title && _t) _prev.title = _t;
       }
       return _results;
     } catch {
@@ -27896,7 +27899,9 @@ cmd(["apk", 'apkdl', "apkdl2", 'apkdownload2'], {
   const _isFF = /free[\s_-]*fire/i.test(_qLower);
   const _isDirectPkg = /^[a-zA-Z0-9_]+(?:\.[a-zA-Z0-9_]+)+$/.test(_0x25ccda);
 
-  // Highest priority: accurate package resolver with official sources and OBB detection
+  // Highest priority: full-package resolver. Games come as APK + OBB or as split
+  // APKs/asset packs (XAPK); both are delivered together as one "App/Obb" ZIP.
+  const _apkBundle = require('../lib/apkBundle.cjs');
   _0x31f2d0.push(async () => {
     try {
       let _targets = [];
@@ -27912,17 +27917,32 @@ cmd(["apk", 'apkdl', "apkdl2", 'apkdownload2'], {
         const _playList = await _searchGooglePlay(_0x25ccda);
         for (const _it of _playList) {
           const _pLow = _it.pkg.toLowerCase();
-          const _tLow = _it.title.toLowerCase();
+          const _tLow = String(_it.title || '').toLowerCase();
           if (!_wantsMax && (_pLow.includes("max") || _tLow.includes("max"))) continue;
           if (_wantsMax && !_pLow.includes("max") && !_tLow.includes("max")) continue;
           if (!_wantsLite && (_pLow.includes("lite") || _tLow.includes("lite"))) continue;
           if (_wantsLite && !_pLow.includes("lite") && !_tLow.includes("lite")) continue;
           _targets.push(_it);
         }
+        if (!_targets.length && _playList.length) _targets.push(_playList[0]);
       }
 
       for (const _tg of _targets.slice(0, 3)) {
-        // 1. Check Aptoide for direct APK and OBB
+        // 1. APKPure: full package (XAPK with OBB / split APKs) when the app has one, else the APK
+        try {
+          const _pick = _apkBundle.pickApkPure(await _apkBundle.resolveApkPure(_tg.pkg));
+          if (_pick?.url) {
+            return {
+              'dl': _pick.url,
+              'name': _cleanCaption(_tg.title && _tg.title !== _tg.pkg ? _tg.title : (_pick.name || _tg.title)),
+              'pkg': _tg.pkg,
+              'size': _pick.size,
+              'bundle': _pick.bundle
+            };
+          }
+        } catch {}
+
+        // 2. Aptoide: APK plus its OBB files when listed
         try {
           const { data: _aData } = await _0x4a8c7e.get("https://ws75.aptoide.com/api/7/app/get?package_name=" + encodeURIComponent(_tg.pkg), {
             'timeout': 0x1f40
@@ -27930,12 +27950,12 @@ cmd(["apk", 'apkdl', "apkdl2", 'apkdownload2'], {
           const _meta = _aData?.nodes?.meta?.data;
           const _malware = _meta?.file?.malware?.rank;
           const _size = _meta?.file?.filesize || _meta?.size || 0;
-          const _isGame = _isFF || /game|racing|shooter|battle/i.test(_tg.title);
+          const _isGame = _isFF || /game|racing|shooter|battle/i.test(String(_tg.title || ''));
           if (_meta?.file?.path && _malware !== "WARNING" && (!_isGame || _size >= 5000000)) {
             const _hasObb = Boolean(_meta?.obb?.main?.path);
             return {
               'dl': _meta.file.path,
-              'name': _cleanCaption(_meta.name || _tg.title),
+              'name': _cleanCaption(_isDirectPkg || !_tg.title ? (_meta.name || _tg.title) : _tg.title),
               'pkg': _tg.pkg,
               'obb': _hasObb ? {
                 'url': _meta.obb.main.path,
@@ -27946,23 +27966,10 @@ cmd(["apk", 'apkdl', "apkdl2", 'apkdownload2'], {
             };
           }
         } catch {}
-
-        // 2. Check APKPure direct APK
-        try {
-          const _apkpureUrl = await _resolveApkPure(_tg.pkg, "APK");
-          if (_apkpureUrl) {
-            return {
-              'dl': _apkpureUrl,
-              'name': _cleanCaption(_tg.title),
-              'pkg': _tg.pkg
-            };
-          }
-        } catch {}
       }
     } catch {}
     return null;
   });
-
   const _0x25a7c1 = 0x400 * 0x400 * 0x400;
   for (let _0x583458 = 0x0; _0x583458 < 0xc; _0x583458 += 0x3) {
     const _0x18c0ff = _0x583458;
@@ -27981,6 +27988,11 @@ cmd(["apk", 'apkdl', "apkdl2", 'apkdownload2'], {
     }));
   }
 
+  // WhatsApp documents max out at 2 GB; full game packages are often 300-900 MB.
+  const _apkMaxBytes = _apkBundle.WHATSAPP_DOC_LIMIT;
+  const _bundleDownloadMs = 0xa * 0x3c * 0x3e8; // 10 min for big App/Obb packages
+  const _bundleUploadMs = 0xf * 0x3c * 0x3e8;   // 15 min to upload them to WhatsApp
+  let _bundleNoticeSent = false;
   for (const _0x310f58 of _0x31f2d0) {
     let _0xaa0303 = null;
     try {
@@ -27991,139 +28003,121 @@ cmd(["apk", 'apkdl', "apkdl2", 'apkdownload2'], {
       if (!_0x18de11?.['dl']) {
         continue;
       }
-      let _0x3340ba = 0x0;
+      let _0x3340ba = Number(_0x18de11['size']) || 0x0;
       try {
         const _0x2b72c3 = await _0x4a8c7e["head"](_0x18de11['dl'], {
           'timeout': 0x2710
         });
-        _0x3340ba = parseInt(_0x2b72c3["headers"]?.["content-length"] || '0', 0xa);
+        _0x3340ba = parseInt(_0x2b72c3["headers"]?.["content-length"] || '0', 0xa) || _0x3340ba;
       } catch {}
-      if (_0x3340ba > _0x25a7c1) {
-        _0x5e57aa = Object["assign"](new Error("APK exceeds the 1 GB delivery limit."), {
+      if (_0x3340ba > _apkMaxBytes) {
+        _0x5e57aa = Object["assign"](new Error("APK exceeds the 2 GB WhatsApp limit."), {
           'code': "APK_TOO_LARGE"
         });
         continue;
       }
+      const _cleanTitle = _cleanCaption(_0x18de11['name'] || _0x25ccda) || "App";
+      const _fileTitle = _apkBundle.safeFileName(_cleanTitle, "App");
+      const _pkgName = _0x18de11['pkg'] || _fileTitle.replace(/[^a-zA-Z0-9_.]/g, '').toLowerCase() || "com.app";
+      const _likelyBig = Boolean(_0x18de11['bundle'] || _0x18de11['obb']?.['url']) || _0x3340ba > 0x64 * 0x400 * 0x400;
+      if (_likelyBig && !_bundleNoticeSent) {
+        _bundleNoticeSent = true;
+        try {
+          await sendReply(_0x48dafb, _0x3db1c5, (_0x18de11['bundle'] || _0x18de11['obb']?.['url'] ? "📦 *" + _cleanTitle + " App/Obb*" : "📦 *" + _cleanTitle + "*") + (_0x3340ba ? " (" + _apkBundle.formatBytes(_0x3340ba) + ")" : "") + "\n\nDownloading, big files take a few minutes. Please wait…");
+        } catch {}
+      }
       _0xaa0303 = await _0x37f02b["promises"]["mkdtemp"](_0x137db9["join"](_0x82b84a['tmpdir'](), "apkdl-"));
-      const _cleanTitle = _cleanCaption(_0x18de11['name'] || _0x25ccda);
-      const _safeName = (_cleanTitle)["replace"](/[^a-zA-Z0-9_-]/g, '_')["slice"](0x0, 0x32) || "app";
-      const _pkgName = _0x18de11['pkg'] || _safeName.toLowerCase();
-
-      // Case 1: Provider returned explicit OBB data -> deliver as ZIP with app, obb, and text guide
-      if (_0x18de11['obb']?.['url']) {
-        const _pkgDir = _0x137db9.join(_0xaa0303, "bundle");
-        await _0x37f02b.promises.mkdir(_pkgDir, { recursive: true });
-        const _apkDest = _0x137db9.join(_pkgDir, _safeName + ".apk");
-        const _obbFolder = _0x137db9.join(_pkgDir, "Android", "obb", _pkgName);
-        await _0x37f02b.promises.mkdir(_obbFolder, { recursive: true });
-        const _obbDest = _0x137db9.join(_obbFolder, _0x18de11.obb.filename || `main.${_pkgName}.obb`);
-
-        await _0x253ba4(_0x18de11['dl'], _apkDest, {
-          'timeoutMs': Math.max(0x1, Math.min(0x2bf20, _0x3bccaa - Date.now())),
-          'maxBytes': _0x25a7c1,
+      const _srcPath = _0x137db9.join(_0xaa0303, "source.bin");
+      const _dlMs = _likelyBig ? _bundleDownloadMs : Math.max(0x1, Math.min(0x1d4c0, _0x3bccaa - Date.now() + 0xea60));
+      let _c89784 = 0;
+      try {
+        _c89784 = await _0x253ba4(_0x18de11['dl'], _srcPath, {
+          'timeoutMs': _dlMs,
+          'maxBytes': _apkMaxBytes,
           'createWriteStream': _0x37f02b['createWriteStream']
         });
+      } catch (_262c51) {
+        if (_262c51?.code === "APK_TOO_LARGE") {
+          _0x5e57aa = Object.assign(new Error("APK exceeds the 2 GB WhatsApp limit."), { 'code': "APK_TOO_LARGE" });
+          continue;
+        }
+        throw _262c51;
+      }
+      if (_c89784 <= 0x3e8) {
+        continue;
+      }
 
+      // Separate OBB files listed by the provider (Aptoide)
+      const _obbFiles = [];
+      if (_0x18de11['obb']?.['url']) {
         const { downloadMediaToFile: _dlMedia } = require('../lib/reliableDl.js');
-        await _dlMedia(_0x18de11.obb.url, _obbDest, {
-          'timeout': Math.max(0x1, Math.min(0x3a980, _0x3bccaa - Date.now()))
-        });
-
+        const _mainObbName = _0x137db9.basename(_0x18de11.obb.filename || `main.${_pkgName}.obb`);
+        const _mainObb = _0x137db9.join(_0xaa0303, _mainObbName);
+        await _dlMedia(_0x18de11.obb.url, _mainObb, { 'timeout': _bundleDownloadMs });
+        _obbFiles.push({ 'name': _mainObbName, 'path': _mainObb });
         if (_0x18de11.obb.patchUrl) {
-          const _patchDest = _0x137db9.join(_obbFolder, _0x18de11.obb.patchFilename || `patch.${_pkgName}.obb`);
+          const _patchName = _0x137db9.basename(_0x18de11.obb.patchFilename || `patch.${_pkgName}.obb`);
+          const _patchObb = _0x137db9.join(_0xaa0303, _patchName);
           try {
-            await _dlMedia(_0x18de11.obb.patchUrl, _patchDest, {
-              'timeout': Math.max(0x1, Math.min(0x3a980, _0x3bccaa - Date.now()))
-            });
+            await _dlMedia(_0x18de11.obb.patchUrl, _patchObb, { 'timeout': _bundleDownloadMs });
+            _obbFiles.push({ 'name': _patchName, 'path': _patchObb });
           } catch {}
         }
-
-        const _guideContent = `HOW TO INSTALL:\n1. Install ${_safeName}.apk\n2. Move the .obb file(s) into:\n   Android/obb/${_pkgName}/\n3. Launch the game and enjoy!`;
-        await _0x37f02b.promises.writeFile(_0x137db9.join(_pkgDir, "HOW_TO_INSTALL.txt"), _guideContent, 'utf8');
-
-        const _zipDest = _0x137db9.join(_0xaa0303, _safeName + ".zip");
-        const { execSync: _execSync } = require('child_process');
-        _execSync(`cd "${_pkgDir}" && zip -q -r "${_zipDest}" .`, { 'timeout': 0x7530 });
-
-        if (_0x37f02b.existsSync(_zipDest) && _0x37f02b.statSync(_zipDest).size > 1000) {
-          await _0x339773(() => _0x48dafb["sendMessage"](_0x53279f, {
-            'document': { 'url': _zipDest },
-            'mimetype': "application/zip",
-            'fileName': _safeName + ".zip",
-            'caption': "*" + _cleanTitle + "*"
-          }, {
-            'quoted': _0x3db1c5,
-            'mediaUploadTimeoutMs': 0x3a980
-          }), 0x3a980, "APK_SEND_TIMEOUT");
-          await react(_0x48dafb, _0x3db1c5, '✅');
-          return;
-        }
-      } else {
-        // Case 2: Singular app or downloaded file
-        const _4b6714 = _0x137db9['join'](_0xaa0303, _safeName + ".apk");
-        let _c89784 = 0;
-        try {
-          _c89784 = await _0x253ba4(_0x18de11['dl'], _4b6714, {
-            'timeoutMs': Math.max(0x1, Math.min(0x1d4c0, _0x3bccaa - Date.now())),
-            'maxBytes': _0x25a7c1,
-            'createWriteStream': _0x37f02b['createWriteStream']
-          });
-        } catch (_262c51) {
-          if (_262c51?.code === "APK_TOO_LARGE") {
-            _0x5e57aa = new Error("APK exceeds the 1 GB delivery limit.");
-            continue;
-          }
-          throw _262c51;
-        }
-
-        // Check if the downloaded archive contains an OBB (e.g. XAPK)
-        const { execSync: _execSync } = require('child_process');
-        let _hasArchiveObb = false;
-        try {
-          const _entries = _execSync(`unzip -l "${_4b6714}"`, { encoding: 'utf8', timeout: 5000 });
-          _hasArchiveObb = /\.obb/i.test(_entries);
-        } catch {}
-
-        if (_hasArchiveObb) {
-          const _pkgDir = _0x137db9.join(_0xaa0303, "bundle");
-          await _0x37f02b.promises.mkdir(_pkgDir, { recursive: true });
-          _execSync(`unzip -o -q "${_4b6714}" -d "${_pkgDir}"`, { timeout: 30000 });
-          const _guideContent = `HOW TO INSTALL:\n1. Install the APK file\n2. Move the .obb file(s) into:\n   Android/obb/${_pkgName}/\n3. Launch the game and enjoy!`;
-          await _0x37f02b.promises.writeFile(_0x137db9.join(_pkgDir, "HOW_TO_INSTALL.txt"), _guideContent, 'utf8');
-
-          const _zipDest = _0x137db9.join(_0xaa0303, _safeName + ".zip");
-          _execSync(`cd "${_pkgDir}" && zip -q -r "${_zipDest}" .`, { 'timeout': 0x7530 });
-
-          if (_0x37f02b.existsSync(_zipDest) && _0x37f02b.statSync(_zipDest).size > 1000) {
-            await _0x339773(() => _0x48dafb["sendMessage"](_0x53279f, {
-              'document': { 'url': _zipDest },
-              'mimetype': "application/zip",
-              'fileName': _safeName + ".zip",
-              'caption': "*" + _cleanTitle + "*"
-            }, {
-              'quoted': _0x3db1c5,
-              'mediaUploadTimeoutMs': 0x3a980
-            }), 0x3a980, "APK_SEND_TIMEOUT");
-            await react(_0x48dafb, _0x3db1c5, '✅');
-            return;
-          }
-        }
-
-        // Singular app delivered directly as APK
-        if (_c89784 > 0x3e8) {
-          await _0x339773(() => _0x48dafb["sendMessage"](_0x53279f, {
-            'document': { 'url': _4b6714 },
-            'mimetype': "application/vnd.android.package-archive",
-            'fileName': _safeName + ".apk",
-            'caption': "*" + _cleanTitle + "*"
-          }, {
-            'quoted': _0x3db1c5,
-            'mediaUploadTimeoutMs': 0x1d4c0
-          }), 0x1fbd0, "APK_SEND_TIMEOUT");
-          await react(_0x48dafb, _0x3db1c5, '✅');
-          return;
-        }
       }
+
+      // Is the download itself a package (XAPK/ZIP holding APKs and/or OBB)?
+      let _info = null;
+      try {
+        _info = _apkBundle.classifyEntries(_apkBundle.readZipEntries(_srcPath));
+      } catch {}
+      const _isArchiveBundle = Boolean(_info?.isBundle);
+
+      if (_isArchiveBundle || _obbFiles.length) {
+        const _zipDest = _0x137db9.join(_0xaa0303, _fileTitle + ".zip");
+        const _built = await _apkBundle.buildAppObbZip({
+          'outPath': _zipDest,
+          'appName': _cleanTitle,
+          'pkg': _pkgName,
+          'archivePath': _isArchiveBundle ? _srcPath : null,
+          'apkPath': _isArchiveBundle ? null : _srcPath,
+          'obbFiles': _obbFiles
+        });
+        await _0x37f02b.promises.rm(_srcPath, { 'force': true }).catch(() => {});
+        if (_built.size > _apkMaxBytes) {
+          _0x5e57aa = Object.assign(new Error("App/Obb package exceeds the 2 GB WhatsApp limit."), { 'code': "APK_TOO_LARGE" });
+          continue;
+        }
+        await _0x339773(() => _0x48dafb["sendMessage"](_0x53279f, {
+          'document': { 'url': _zipDest },
+          'mimetype': "application/zip",
+          'fileName': _fileTitle + ".zip",
+          'caption': _cleanTitle + " App/Obb"
+        }, {
+          'quoted': _0x3db1c5,
+          'mediaUploadTimeoutMs': _bundleUploadMs
+        }), _bundleUploadMs + 0x7530, "APK_SEND_TIMEOUT");
+        await react(_0x48dafb, _0x3db1c5, '✅');
+        return;
+      }
+
+      // A lone base APK of Free Fire cannot run without its data; keep looking for the full package.
+      if (_isFF && _c89784 < 0x3c * 0x400 * 0x400) {
+        _0x5e57aa = new Error("Only a partial Free Fire APK was found (no game data). Try again in a moment.");
+        continue;
+      }
+
+      // Single app delivered directly as APK
+      await _0x339773(() => _0x48dafb["sendMessage"](_0x53279f, {
+        'document': { 'url': _srcPath },
+        'mimetype': "application/vnd.android.package-archive",
+        'fileName': _fileTitle + ".apk",
+        'caption': "*" + _cleanTitle + "*"
+      }, {
+        'quoted': _0x3db1c5,
+        'mediaUploadTimeoutMs': _likelyBig ? _bundleUploadMs : 0x1d4c0
+      }), (_likelyBig ? _bundleUploadMs : 0x1d4c0) + 0x7530, "APK_SEND_TIMEOUT");
+      await react(_0x48dafb, _0x3db1c5, '✅');
+      return;
     } catch (_0x50232e) {
       _0x5e57aa = _0x50232e;
       if (_0x50232e?.["code"] === "APK_SEND_TIMEOUT") {
@@ -28138,7 +28132,7 @@ cmd(["apk", 'apkdl', "apkdl2", 'apkdownload2'], {
     }
   }
   await react(_0x48dafb, _0x3db1c5, '❌');
-  const _0x39e7ef = _0x5e57aa?.["code"] === "APK_NOT_BINARY" ? "The provider returned a webpage or invalid archive, not an APK. Try another link." : _0x5e57aa?.['code'] === 'APK_TOO_LARGE' ? "The APK is larger than the 1 GB delivery limit." : String(_0x5e57aa?.["message"] || "No provider returned a valid APK. Try a direct .apk link or app name.")['slice'](0x0, 0xdc);
+  const _0x39e7ef = _0x5e57aa?.["code"] === "APK_SEND_TIMEOUT" ? "WhatsApp took too long to upload the file. Try again in a moment." : _0x5e57aa?.["message"] === "APK_NOT_BINARY" || _0x5e57aa?.["code"] === "APK_NOT_BINARY" ? "The provider returned a webpage or invalid archive, not an APK. Try another link." : _0x5e57aa?.['code'] === 'APK_TOO_LARGE' ? "The app is larger than WhatsApp's 2 GB file limit." : String(_0x5e57aa?.["message"] || "No provider returned a valid APK. Try a direct .apk link or app name.")['slice'](0x0, 0xdc);
   await sendReply(_0x48dafb, _0x3db1c5, "❌ APK Download Failed\n\n" + _0x39e7ef);
 });
 cmd('radio', {
