@@ -1720,13 +1720,16 @@ function install(ctx) {
         if (primary?.status === true && /^https?:\/\//i.test(String(primary?.apk?.downloadLink || ''))) {
           const fetched = await _downloadFirstWorkingMedia([primary.apk.downloadLink], { kind: 'document', maxBytes: 300 * 1024 * 1024, prefix: 'apkdc-' });
           const icon = await _thumbBufferFromUrl(primary?.apk?.icon);
-          const caption = `📱 *${primary?.apk?.name || query}*${primary?.apk?.package ? `\n📦 Package: ${primary.apk.package}` : ''}${primary?.apk?.lastUpdated ? `\n🆕 Version: ${primary.apk.lastUpdated}` : ''}`;
+          const caption = `*${primary?.apk?.name || query}*`;
           if (icon) await sock.sendMessage(msg.key.remoteJid, { image: icon, caption }, { quoted: msg }).catch(() => {});
           await sendByFetched(sock, msg, fetched, `${_safeBaseName(primary?.apk?.name || query)}.apk`, caption);
           return safeReact(sock, msg, '✅');
         }
         const secondary = await dcJson(`${DC}/download/android1`, { q: query }, 45000);
-        if (secondary?.success === true && Array.isArray(secondary?.data) && secondary.data.length && typeof previousApkHandler === 'function') return previousApkHandler(sock, msg, [secondary.data[0]?.name || query]);
+        if (secondary?.success === true && Array.isArray(secondary?.data) && secondary.data.length && typeof previousApkHandler === 'function') {
+          const chosen = secondary.data.find(d => /garena/i.test(d?.developer || '') || (/free\s*fire/i.test(d?.name || '') && !/guide|cheat|mod/i.test(d?.name || ''))) || secondary.data[0];
+          return previousApkHandler(sock, msg, [chosen?.name || query]);
+        }
         throw new Error(primary?.error || primary?.message || secondary?.message || 'no working apk download was returned');
       } catch (e) {
         if (typeof previousApkHandler === 'function') return previousApkHandler(sock, msg, args);

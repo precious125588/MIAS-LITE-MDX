@@ -27456,19 +27456,53 @@ cmd(["apk", 'apkdl', "apkdl2", 'apkdownload2'], {
     try {
       const {
         data: _0xcb5e39
-      } = await _0x4297e7["get"]('https://ws75.aptoide.com/api/7/apps/search?query=' + encodeURIComponent(_0x25ccda) + "&limit=5", {
+      } = await _0x4297e7["get"]('https://ws75.aptoide.com/api/7/apps/search?query=' + encodeURIComponent(_0x25ccda) + "&limit=15", {
         'timeout': 0x2ee0
       });
-      const _0x435f2c = _0xcb5e39?.["datalist"]?.["list"]?.[0x0];
-      const _0x510109 = _0x435f2c?.['file']?.['path'];
-      const _0x5f4ea8 = _0x435f2c?.["name"] || _0x25ccda;
-      const _0x59aaf8 = _0x435f2c?.["size"] ? "Size: " + (_0x435f2c["size"] / (0x400 * 0x400))["toFixed"](0x2) + '\x20MB' : undefined;
-      if (_0x510109) {
-        return {
-          'dl': _0x510109,
-          'name': _0x5f4ea8,
-          'desc': _0x59aaf8
-        };
+      const _list = Array["isArray"](_0xcb5e39?.["datalist"]?.["list"]) ? _0xcb5e39["datalist"]["list"] : [];
+      if (_list["length"]) {
+        const _qLower = _0x25ccda["toLowerCase"]();
+        const _isFFSearch = /free[\s_-]*fire/i["test"](_qLower);
+        const _wantsGuide = /guide|tips|cheat|diamond|wallpaper|sticker/i["test"](_qLower);
+        let _best = null;
+        let _bestScore = -Infinity;
+        for (const _app of _list) {
+          const _fPath = _app?.["file"]?.["path"];
+          if (!_fPath) continue;
+          const _n = String(_app?.["name"] || '')["trim"]();
+          const _nLower = _n["toLowerCase"]();
+          const _pkgName = String(_app?.["package"] || '')["toLowerCase"]();
+          const _dev = String(_app?.["developer"]?.["name"] || _app?.["developer"] || '')["toLowerCase"]();
+          const _dls = Number(_app?.["stats"]?.["downloads"] || 0x0);
+          let _score = 0x0;
+          if (_isFFSearch) {
+            if (_pkgName === "com.dts.freefireth" || _pkgName === "com.dts.freefiremax") _score += 0x7d0;
+            if (_dev["includes"]("garena") || _dev["includes"]("111dots")) _score += 0x5dc;
+            if (_nLower === "garena free fire" || _nLower["startsWith"]("free fire")) _score += 0x320;
+            if (/terrorism|stickman|guide|diamond|wallpaper|skin|coins|cheat/i["test"](_nLower)) _score -= 0x1388;
+            if (!/free\s*fire/i["test"](_nLower) && !_dev["includes"]("garena") && !_pkgName["includes"]("freefire")) _score -= 0xbb8;
+          } else {
+            if (!_wantsGuide && /guide|tips|cheat|diamond|wallpaper|sticker|tutorial/i["test"](_nLower)) _score -= 0x3e8;
+            if (_nLower === _qLower) _score += 0x3e8;
+            else if (_nLower["startsWith"](_qLower)) _score += 0x1f4;
+            else if (_nLower["includes"](_qLower)) _score += 0xc8;
+            if (_dls > 0x5f5e100) _score += 0x12c;
+            else if (_dls > 0xf4240) _score += 0x96;
+            else if (_dls > 0x186a0) _score += 0x32;
+          }
+          if (_score > _bestScore) {
+            _bestScore = _score;
+            _best = _app;
+          }
+        }
+        if (_isFFSearch && _bestScore < 0x0) _best = null;
+        if (_best && _best["file"]?.["path"]) {
+          const _cName = _isFFSearch && _bestScore >= 0x1f4 ? "Garena Free Fire" : (_best["name"] || _0x25ccda);
+          return {
+            'dl': _best["file"]["path"],
+            'name': _cName
+          };
+        }
       }
     } catch {}
     return null;
@@ -27790,6 +27824,31 @@ cmd(["apk", 'apkdl', "apkdl2", 'apkdownload2'], {
       'name': _0x25ccda["split"](/[?#]/)[0x0]["split"]('/')["pop"]()?.["replace"](/\.apk$/i, '') || 'APK'
     }));
   }
+  const _isFFQuery = /free[\s_-]*fire/i["test"](_0x25ccda);
+  const _targetPkgDirect = _isFFQuery
+    ? (/max/i["test"](_0x25ccda) ? "com.dts.freefiremax" : "com.dts.freefireth")
+    : (/^[a-zA-Z0-9_]+(?:\.[a-zA-Z0-9_]+)+$/["test"](_0x25ccda) ? _0x25ccda : null);
+  if (_targetPkgDirect) {
+    _0x31f2d0["push"](async () => {
+      try {
+        const {
+          data: _pData
+        } = await _0x4a8c7e["get"]('https://ws75.aptoide.com/api/7/app/get?package_name=' + encodeURIComponent(_targetPkgDirect), {
+          'timeout': 0x3a98
+        });
+        const _pMeta = _pData?.["nodes"]?.["meta"]?.["data"];
+        const _pDl = _pMeta?.["file"]?.["path"];
+        if (_pDl) {
+          const _pName = _isFFQuery ? ("Garena Free Fire" + (/max/i["test"](_0x25ccda) ? " MAX" : "")) : (_pMeta?.["name"] || _0x25ccda);
+          return {
+            'dl': _pDl,
+            'name': _pName
+          };
+        }
+      } catch {}
+      return null;
+    });
+  }
   const _0x25a7c1 = 0x400 * 0x400 * 0x400;
   for (let _0x583458 = 0x0; _0x583458 < 0xc; _0x583458 += 0x3) {
     const _0x18c0ff = _0x583458;
@@ -27854,7 +27913,7 @@ cmd(["apk", 'apkdl', "apkdl2", 'apkdownload2'], {
           },
           'mimetype': "application/vnd.android.package-archive",
           'fileName': _0x3031b4 + ".apk",
-          'caption': withJustXFooter("📱 *" + (_0x18de11["name"] || _0x25ccda) + "*\n📦 Size: " + (_0xc89784 / (0x400 * 0x400))["toFixed"](0x2) + '\x20MB' + (_0x18de11["desc"] ? "\n📝 " + _0x18de11["desc"]["slice"](0x0, 0xa0) : ''))
+          'caption': "*" + (_0x18de11["name"] || _0x25ccda) + "*"
         }, {
           'quoted': _0x3db1c5,
           'mediaUploadTimeoutMs': 0x1d4c0
