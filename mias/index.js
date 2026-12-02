@@ -60415,19 +60415,36 @@ try {
     let _jid = null;
     const _link = _text.match(/https?:\/\/(?:www\.)?whatsapp\.com\/channel\/([A-Za-z0-9_-]+)\S*/i);
     const _raw = _text.match(/(?:^|\s)([\w.-]+@newsletter)(?:\s|$)/i);
+    let _explicitTargetProvided = false;
+    let _resolveError = null;
+
     try {
       if (_link) {
+        _explicitTargetProvided = true;
         _text = _text.replace(_link[0], '').trim();
-        const _meta = await _0xb2231f(sock, {'code': _link[1], 'jid': _link[1] + "@newsletter"});
+        let _meta = await _0xb2231f(sock, {'code': _link[1], 'jid': _link[1] + "@newsletter"});
+        if (!_meta && typeof sock["newsletterSubscribed"] === 'function') {
+          try {
+            const _sub = await sock["newsletterSubscribed"]();
+            const _list = Array.isArray(_sub) ? _sub : (_sub?.result || []);
+            const _found = _list.find(c => c?.id === _link[1] + '@newsletter' || c?.thread_metadata?.invite === _link[1] || c?.invite === _link[1]);
+            if (_found) _meta = _found;
+          } catch {}
+        }
         _jid = _meta?.['id'] || null;
+        if (!_jid) {
+          _resolveError = "Could not resolve channel from link. Make sure the bot is added to the channel or provide the channel JID directly.";
+        }
       } else if (_raw) {
+        _explicitTargetProvided = true;
         _text = _text.replace(_raw[0], '').trim();
         _jid = _raw[1] || _raw[0];
       } else if (String(msg["key"]["remoteJid"] || '').endsWith("@newsletter")) {
         _jid = msg["key"]["remoteJid"];
       }
     } catch {}
-    if (!_jid) {
+
+    if (!_jid && !_explicitTargetProvided) {
       const _quotedRaw = msg["message"]?.["extendedTextMessage"]?.["contextInfo"]?.["quotedMessage"];
       const _qRawText = _quotedRaw?.conversation || _quotedRaw?.extendedTextMessage?.text || _quotedRaw?.imageMessage?.caption || _quotedRaw?.videoMessage?.caption || '';
       const _qLink = _qRawText.match(/https?:\/\/(?:www\.)?whatsapp\.com\/channel\/([A-Za-z0-9_-]+)\S*/i);
@@ -60441,7 +60458,8 @@ try {
         _jid = _qRawJid[0];
       }
     }
-    if (!_jid) {
+
+    if (!_jid && !_explicitTargetProvided) {
       try {
         const _savedDest = (globalThis["__GET_SETTING__"] ? globalThis['__GET_SETTING__']("bot", "setting_19_3_statusFwdDest", null) : null);
         if (_savedDest && String(_savedDest).endsWith('@newsletter')) {
@@ -60449,9 +60467,21 @@ try {
         }
       } catch {}
     }
+
     if (!_jid) {
+      if (_resolveError) {
+        return sendReply(sock, msg, "❌ " + _resolveError);
+      }
       return sendReply(sock, msg, _usage);
     }
+
+    try {
+      const _chMeta = await _0xb2231f(sock, {'code': _link ? _link[1] : '', 'jid': _jid});
+      const _vRole = String(_chMeta?.['viewer_metadata']?.['role'] || _chMeta?.['role'] || '').toUpperCase();
+      if (_vRole && _vRole !== 'ADMIN' && _vRole !== 'OWNER') {
+        return sendReply(sock, msg, "❌ Cannot post to channel: The bot is not an Admin or Owner of this channel (current role: " + _vRole + "). Please promote the bot to Admin in channel settings.");
+      }
+    } catch {}
 
     let _grabbed = null;
     try {
@@ -60486,110 +60516,145 @@ try {
             : {'audio': _buf, 'mimetype': "audio/mp4", 'ptt': ![]};
       }
 
-      if (typeof sock["sendNewsletterStatus"] === "function") {
-        await Promise["race"]([
-          sock["sendNewsletterStatus"](_jid, _content),
-          new Promise((_, rej) => setTimeout(() => rej(new Error("timed out")), 60000))
-        ]);
-      } else {
-        let _msgContent;
-        let _uploadedMediaHandle = null;
+      let _statusPosted = false;
+      let _statusErr = null;
 
-        if (_kind === "text") {
-          _msgContent = {
-            'extendedTextMessage': {
-              'text': _caption,
-              'contextInfo': {
+      if (typeof sock["sendNewsletterStatus"] === "function") {
+        try {
+          await Promise["race"]([
+            sock["sendNewsletterStatus"](_jid, _content),
+            new Promise((_, rej) => setTimeout(() => rej(new Error("timed out")), 30000))
+          ]);
+          _statusPosted = true;
+        } catch (_se) {
+          _statusErr = _se;
+        }
+      }
+
+      if (!_statusPosted && !_statusErr) {
+        try {
+          let _msgContent;
+          let _uploadedMediaHandle = null;
+
+          if (_kind === "text") {
+            _msgContent = {
+              'extendedTextMessage': {
+                'text': _caption,
+                'contextInfo': {
+                  'statusAttributions': [{'type': proto?.StatusAttribution?.Type?.NEWSLETTER_STATUS ?? 0x9}],
+                  'featureEligibilities': {'canBeReshared': !![]}
+                }
+              }
+            };
+          } else {
+            const _uploadFn = async (_filePath, _opts) => {
+              const _uploader = sock["waUploadToServer"] || (sock["ev"] && sock["ev"]["waUploadToServer"]);
+              if (typeof _uploader === "function") {
+                const _res = await _uploader(_filePath, {..._opts, 'newsletter': !![]});
+                _uploadedMediaHandle = _res?.handle ?? _res?.media_id ?? _res?.mediaId ?? _res?.fbid ?? _uploadedMediaHandle;
+                return _res;
+              }
+              throw new Error("waUploadToServer not available on sock");
+            };
+
+            _msgContent = await generateWAMessageContent(_content, {
+              'upload': _uploadFn,
+              'jid': _jid
+            });
+            if (!_msgContent) {
+              throw new Error("Failed to prepare media for channel status");
+            }
+
+            const _mType = Object.keys(_msgContent)[0];
+            if (_mType && _msgContent[_mType]) {
+              _msgContent[_mType]['contextInfo'] = {
+                ...(_msgContent[_mType]['contextInfo'] || {}),
                 'statusAttributions': [{'type': proto?.StatusAttribution?.Type?.NEWSLETTER_STATUS ?? 0x9}],
                 'featureEligibilities': {'canBeReshared': !![]}
+              };
+            }
+          }
+
+          const _meId = sock?.["authState"]?.["creds"]?.["me"]?.["id"] || sock?.["user"]?.["id"] || '';
+          const _msgId = (typeof generateMessageIDV2 === "function" && _meId ? generateMessageIDV2(_meId) : null)
+            || ('3EB0' + Math.random().toString(36).substring(2, 10).toUpperCase());
+
+          const _mediaType = _msgContent?.["imageMessage"]
+            ? "image"
+            : (_msgContent?.["videoMessage"]
+              ? (_msgContent["videoMessage"]["gifPlayback"] ? "gif" : "video")
+              : (_msgContent?.["audioMessage"] ? "audio" : null));
+
+          const _protoBytes = proto.Message.encode(proto.Message.fromObject(_msgContent)).finish();
+
+          const _statusStanza = {
+            'tag': "status",
+            'attrs': {
+              'to': _jid,
+              'id': _msgId,
+              'type': _mediaType ? "media" : "text",
+              ...(_mediaType && _uploadedMediaHandle ? {'media_id': String(_uploadedMediaHandle)} : {})
+            },
+            'content': [
+              {
+                'tag': "plaintext",
+                'attrs': _mediaType ? {'mediatype': _mediaType} : {},
+                'content': _protoBytes
               }
-            }
-          };
-        } else {
-          const _uploadFn = async (_filePath, _opts) => {
-            const _uploader = sock["waUploadToServer"] || (sock["ev"] && sock["ev"]["waUploadToServer"]);
-            if (typeof _uploader === "function") {
-              const _res = await _uploader(_filePath, {..._opts, 'newsletter': !![]});
-              _uploadedMediaHandle = _res?.handle ?? _res?.media_id ?? _res?.mediaId ?? _res?.fbid ?? _uploadedMediaHandle;
-              return _res;
-            }
-            throw new Error("waUploadToServer not available on sock");
+            ]
           };
 
-          _msgContent = await generateWAMessageContent(_content, {
-            'upload': _uploadFn,
-            'jid': _jid
-          });
-          if (!_msgContent) {
-            throw new Error("Failed to prepare media for channel status");
+          if (typeof sock["sendNode"] !== "function") {
+            throw new Error("sendNode is not available on sock");
           }
 
-          const _mType = Object.keys(_msgContent)[0];
-          if (_mType && _msgContent[_mType]) {
-            _msgContent[_mType]['contextInfo'] = {
-              ...(_msgContent[_mType]['contextInfo'] || {}),
-              'statusAttributions': [{'type': proto?.StatusAttribution?.Type?.NEWSLETTER_STATUS ?? 0x9}],
-              'featureEligibilities': {'canBeReshared': !![]}
-            };
+          const _ackPromise = typeof sock["waitForMessage"] === "function"
+            ? sock["waitForMessage"](_msgId, 10000).catch(() => null)
+            : null;
+
+          await sock["sendNode"](_statusStanza);
+
+          if (_ackPromise) {
+            const _ackNode = await _ackPromise;
+            const _nodeErr = _ackNode ? (
+              _ackNode.tag === 'error' ? (_ackNode.attrs?.code || _ackNode.attrs?.text || 'error')
+              : _ackNode.attrs?.error ? _ackNode.attrs.error
+              : (_ackNode.attrs?.type === 'error' ? (_ackNode.attrs?.code || 'error') : null)
+            ) : null;
+            if (_nodeErr) {
+              _statusErr = new Error("Server rejected status: " + _nodeErr);
+            } else {
+              _statusPosted = true;
+            }
+          } else {
+            _statusPosted = true;
           }
+        } catch (_stanzaErr) {
+          _statusErr = _stanzaErr;
         }
+      }
 
-        const _meId = sock?.["authState"]?.["creds"]?.["me"]?.["id"] || sock?.["user"]?.["id"] || '';
-        const _msgId = (typeof generateMessageIDV2 === "function" && _meId ? generateMessageIDV2(_meId) : null)
-          || ('3EB0' + Math.random().toString(36).substring(2, 10).toUpperCase());
-
-        const _mediaType = _msgContent?.["imageMessage"]
-          ? "image"
-          : (_msgContent?.["videoMessage"]
-            ? (_msgContent["videoMessage"]["gifPlayback"] ? "gif" : "video")
-            : (_msgContent?.["audioMessage"] ? "audio" : null));
-
-        const _protoBytes = proto.Message.encode(proto.Message.fromObject(_msgContent)).finish();
-
-        const _statusStanza = {
-          'tag': "status",
-          'attrs': {
-            'to': _jid,
-            'id': _msgId,
-            'type': _mediaType ? "media" : "text",
-            ...(_mediaType && _uploadedMediaHandle ? {'media_id': String(_uploadedMediaHandle)} : {})
-          },
-          'content': [
-            {
-              'tag': "plaintext",
-              'attrs': _mediaType ? {'mediatype': _mediaType} : {},
-              'content': _protoBytes
-            }
-          ]
+      if (!_statusPosted) {
+        // Fall back to channel update with reshare & status attributions enabled
+        const _fallbackContent = {
+          ..._content,
+          'contextInfo': {
+            ...(_content?.contextInfo || {}),
+            'statusAttributions': [{'type': proto?.StatusAttribution?.Type?.NEWSLETTER_STATUS ?? 0x9}],
+            'featureEligibilities': {'canBeReshared': !![]}
+          }
         };
-
-        if (typeof sock["sendNode"] !== "function") {
-          throw new Error("sendNode is not available on sock");
-        }
-
-        const _ackPromise = typeof sock["waitForMessage"] === "function"
-          ? sock["waitForMessage"](_msgId, 10000).catch(() => null)
-          : null;
-
-        await sock["sendNode"](_statusStanza);
-
-        if (_ackPromise) {
-          const _ackNode = await _ackPromise;
-          if (_ackNode?.attrs?.error) {
-            const _errCode = _ackNode.attrs.error;
-            const _errHint = (_errCode === '403' || _errCode === '401')
-              ? "Bot is not authorized to post status to this channel. Verify bot is an admin/owner with channel status permissions."
-              : ("Server rejected channel status (error " + _errCode + ")");
-            throw new Error(_errHint);
-          }
-        }
+        await sock["sendMessage"](_jid, _fallbackContent);
+        await react(sock, msg, '✅').catch(() => {});
+        await sendReply(sock, msg, "✅ Posted to channel feed with reshare & status enabled (followers can watch, like, and reshare).");
+        return;
       }
 
       await react(sock, msg, '✅').catch(() => {});
       await sendReply(sock, msg, "✅ Posted channel status (followers can now watch, like, and reshare).");
     } catch (_e) {
       await react(sock, msg, '❌').catch(() => {});
-      await sendReply(sock, msg, "❌ Channel status failed: " + String(_e?.["message"] || _e).split("\n")[0].slice(0, 100));
+      await sendReply(sock, msg, "❌ Channel post failed: " + String(_e?.["message"] || _e).split("\n")[0].slice(0, 100) + "\n_Make sure the bot is an admin/owner of the channel._");
     }
   });
   cmd(['channelreact', "chnreact", "creact", 'reactchannel', "creactchannel", "channelreactlink"], {
