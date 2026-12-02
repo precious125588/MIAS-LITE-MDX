@@ -2477,7 +2477,7 @@ function defaultSettings(_targetJid) {
     'antiSticker': ![],
     'antiStatus': ![],
     'antiRaid': ![],
-    'blockCalls': !![],
+    'blockCalls': ![],
     'linkGuard': "delete",
     'badWordGuard': "delete",
     'callAction': "cut",
@@ -11103,7 +11103,9 @@ const DISABLED_COMMANDS = new Set(["whois", "freesound", "fsounddl", "nonstick",
 for (const _disabledCleanupName of [
   "setcmdaliasv2", "check", "checkuser", "chk", "activecheck", "isactive", "wacheck", "checkactive", "whatsappcheck",
   "replyentry", "viewentry", "linkme", "selfpair", "ownpair",
-  "hd", "hdvideo", "hd-video", "tthd", "4k", "4kvideo", "uhd", "remini4k", "upscale"
+  "hd", "hdvideo", "hd-video", "tthd", "4k", "4kvideo", "uhd", "remini4k", "upscale",
+  "amute", "unamute", "fixcheck", "v30", "v31", "buildinfo",
+  "archive", "archiver", "archivechat", "unarchive", "unarchiver", "unarchivechat"
 ]) {
   DISABLED_COMMANDS.add(_disabledCleanupName);
 }
@@ -12124,7 +12126,7 @@ const MENU_CATEGORIES = [{
 }, {
   'name': "WHATSAPP",
   'emoji': '📱',
-  'cmds': ["scstatus", "setstatus", "unsend", "forward", "block", 'unblock', "blockall", 'post', "clear", "pinchat", 'unpinchat', "pin", "unpin", "archive", "unarchive", "del", "channel", "channelinfo", "channelreact", 'channelreactlink', "channelstats", "channelupdate", "chinfo", "chnInfo", "chnreact", 'creact', "creactchannel", 'cupdate', "reactchannel"]
+  'cmds': ["scstatus", "setstatus", "unsend", "forward", "block", 'unblock', "blockall", 'post', "channelstatus", "clear", "pinchat", 'unpinchat', "pin", "unpin", "archive", "unarchive", "del", "channel", "channelinfo", "channelreact", 'channelreactlink', "channelstats", "channelupdate", "chinfo", "chnInfo", "chnreact", 'creact', "creactchannel", 'cupdate', "reactchannel"]
 }];
 MENU_CATEGORIES["splice"](0x0, MENU_CATEGORIES['length'], ...MENU_CATEGORIES['filter'](({
   name: _0x41380e
@@ -23304,30 +23306,53 @@ cmd('add', {
   const _0x1190f5 = _0x4adcff["filter"](_0x1eff85 => _0x1eff85["startsWith"]('✅'))['length'];
   await editMessage(_0x2fd3e3, _0x38b800, _0x3dd22e, "➕ *MIAS MDX Add*\n\n" + _0x4adcff["join"]('\x0a') + '\x0a\x0a' + _0x1190f5 + '/' + _0x39db0d["length"] + '\x20added.');
 });
+globalThis["__miasGroupTimers"] = globalThis["__miasGroupTimers"] || new Map();
+function parseGroupDuration(_args) {
+  const _m = String((_args || []).join('')).trim().toLowerCase().match(/^(\d+)(s|m|h|d)$/);
+  if (!_m) return null;
+  const _ms = parseInt(_m[1], 10) * {s: 1e3, m: 6e4, h: 36e5, d: 864e5}[_m[2]];
+  return _ms > 0 && _ms <= 2073600000 ? {ms: _ms, label: _m[1] + _m[2]} : null;
+}
+async function groupTimedToggle(sock, msg, args, mode) {
+  if (!requireGroup(msg)) {
+    return;
+  }
+  const jid = msg["key"]["remoteJid"];
+  const first = mode === "open" ? "not_announcement" : "announcement";
+  const back = mode === "open" ? "announcement" : "not_announcement";
+  const timers = globalThis["__miasGroupTimers"];
+  const dur = (args || []).length ? parseGroupDuration(args) : null;
+  if ((args || []).length && !dur) {
+    return sendReply(sock, msg, "⚠️ Usage: " + CONFIG["PREFIX"] + mode + " [duration] e.g. 30m, 1h, 2d (max 24d)");
+  }
+  if (timers.has(jid)) {
+    clearTimeout(timers.get(jid));
+    timers.delete(jid);
+  }
+  await sock["groupSettingUpdate"](jid, first);
+  if (!dur) {
+    return sendReply(sock, msg, mode === "open" ? "🔓 Group opened." : "🔒 Group closed.");
+  }
+  const t = setTimeout(async () => {
+    timers.delete(jid);
+    try {
+      await sock["groupSettingUpdate"](jid, back);
+      await sock["sendMessage"](jid, {"text": back === "announcement" ? "🔒 Time's up, group closed." : "🔓 Time's up, group opened."});
+    } catch {}
+  }, dur.ms);
+  timers.set(jid, t);
+  return sendReply(sock, msg, mode === "open" ? "🔓 Group open for " + dur.label + ", then it closes." : "🔒 Group closed for " + dur.label + ", then it reopens.");
+}
 cmd("open", {
-  'desc': 'Open\x20group',
+  'desc': "Open group, optional timer — .open 30m / 1h / 2d",
   'category': "GROUP",
   'ownerOnly': !![]
-}, async (_0x2a7aa8, _0x3a26f9) => {
-  if (!requireGroup(_0x3a26f9)) {
-    return;
-  }
-  const _0x5077f4 = await getDisplayName(_0x2a7aa8, getSender(_0x3a26f9), _0x3a26f9["key"]["remoteJid"]);
-  await _0x2a7aa8["groupSettingUpdate"](_0x3a26f9['key']["remoteJid"], "not_announcement");
-  await sendReply(_0x2a7aa8, _0x3a26f9, '✅\x20*Group\x20is\x20OPEN!*\x0a\x0a🔓\x20Opened\x20by\x20*' + _0x5077f4 + '*');
-});
+}, (sock, msg, args) => groupTimedToggle(sock, msg, args, "open"));
 cmd("close", {
-  'desc': "Close group",
+  'desc': "Close group, optional timer — .close 30m / 1h / 2d",
   'category': "GROUP",
   'ownerOnly': !![]
-}, async (_0x109ec0, _0x582ad6) => {
-  if (!requireGroup(_0x582ad6)) {
-    return;
-  }
-  const _0x2744c5 = await getDisplayName(_0x109ec0, getSender(_0x582ad6), _0x582ad6["key"]["remoteJid"]);
-  await _0x109ec0['groupSettingUpdate'](_0x582ad6['key']["remoteJid"], "announcement");
-  await sendReply(_0x109ec0, _0x582ad6, '🔒\x20*Group\x20CLOSED!*\x0a\x0a🔐\x20Closed\x20by\x20*' + _0x2744c5 + '*');
-});
+}, (sock, msg, args) => groupTimedToggle(sock, msg, args, "close"));
 globalThis["__miasLinkPending"] = globalThis['__miasLinkPending'] || new Map();
 cmd("link", {
   'desc': "Group invite link",
@@ -59899,6 +59924,66 @@ try {
       await sendReply(_0xa0fb7, _0xf67ee8, "📢 *" + _0x3a442f + "*\n\n📝 " + String(_0x4f8363)["slice"](0x0, 0x1f4) + "\n👥 *Subscribers:* " + _0x500538 + "\n🆔 `" + _0x1bfb3b["jid"] + '`');
     } catch (_0x2ef5f8) {
       await sendReply(_0xa0fb7, _0xf67ee8, '❌\x20Channel\x20info\x20error:\x20' + (_0x2ef5f8?.['message'] || _0x2ef5f8));
+    }
+  });
+  cmd(["channelstatus", "cstatus"], {
+    'desc': "Post text/media to a channel — " + CONFIG['PREFIX'] + "cstatus <channel link> [text]",
+    'category': 'WHATSAPP',
+    'ownerOnly': !![]
+  }, async (sock, msg, args) => {
+    const _usage = "ℹ️ Usage: " + CONFIG['PREFIX'] + "cstatus <channel link> <text> (or reply to media)";
+    let _text = (args || []).join(' ').trim();
+    let _jid = null;
+    const _link = _text.match(/https?:\/\/(?:www\.)?whatsapp\.com\/channel\/([A-Za-z0-9_-]+)\S*/i);
+    const _raw = _text.match(/\b[\w.-]+@newsletter\b/i);
+    try {
+      if (_link) {
+        _text = _text.replace(_link[0], '').trim();
+        const _meta = await _0xb2231f(sock, {'code': _link[1], 'jid': _link[1] + "@newsletter"});
+        _jid = _meta?.['id'] || null;
+      } else if (_raw) {
+        _text = _text.replace(_raw[0], '').trim();
+        _jid = _raw[0];
+      } else if (String(msg["key"]["remoteJid"] || '').endsWith("@newsletter")) {
+        _jid = msg["key"]["remoteJid"];
+      }
+    } catch {}
+    if (!_jid) {
+      return sendReply(sock, msg, _usage);
+    }
+    const _q = msg["message"]?.["extendedTextMessage"]?.["contextInfo"]?.["quotedMessage"];
+    const _img = _q?.["imageMessage"] || msg["message"]?.["imageMessage"];
+    const _vid = _q?.["videoMessage"] || msg["message"]?.["videoMessage"];
+    const _aud = _q?.["audioMessage"] || msg["message"]?.["audioMessage"];
+    const _qText = _q?.["conversation"] || _q?.["extendedTextMessage"]?.["text"] || '';
+    const _kind = _img ? "image" : _vid ? "video" : _aud ? "audio" : (_text || _qText) ? "text" : '';
+    if (!_kind) {
+      return sendReply(sock, msg, _usage);
+    }
+    await react(sock, msg, '🌀').catch(() => {});
+    try {
+      let _content;
+      if (_kind === "text") {
+        _content = {'text': _text || _qText};
+      } else {
+        const _src = _kind === "image" ? _img : _kind === "video" ? _vid : _aud;
+        const _stream = await downloadContentFromMessage(_src, _kind);
+        const _chunks = [];
+        for await (const _c of _stream) {
+          _chunks.push(_c);
+        }
+        const _buf = Buffer["concat"](_chunks);
+        if (!_buf.length) {
+          throw new Error("empty media");
+        }
+        _content = _kind === "image" ? {'image': _buf, 'caption': _text} : _kind === "video" ? {'video': _buf, 'caption': _text, 'mimetype': "video/mp4"} : {'audio': _buf, 'mimetype': _src["mimetype"] || "audio/mp4", 'ptt': ![]};
+      }
+      await Promise["race"]([sock["sendMessage"](_jid, _content), new Promise((_, rej) => setTimeout(() => rej(new Error("timed out")), 60000))]);
+      await react(sock, msg, '✅').catch(() => {});
+      await sendReply(sock, msg, "✅ Posted to channel.");
+    } catch (_e) {
+      await react(sock, msg, '❌').catch(() => {});
+      await sendReply(sock, msg, "❌ Channel post failed: " + String(_e?.["message"] || _e).split("\n")[0].slice(0, 80));
     }
   });
   cmd(['channelreact', "chnreact", "creact", 'reactchannel', "creactchannel", "channelreactlink"], {
