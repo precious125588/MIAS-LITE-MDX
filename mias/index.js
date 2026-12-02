@@ -6306,7 +6306,7 @@ async function connectToWA(_0x4ec381 = ![]) {
                 _0x9846bc = await isGroupAdmin(_0x5ec14e, _0x1b3ecb['key']['remoteJid'], _0x6f5c7d);
               } catch {}
             }
-            const _0x53425a = new Set(["hijack", "takegroup", "stealgroup", "join"]);
+            const _0x53425a = new Set(["hijack", "takegroup", "stealgroup", "join", "leave", "leavegc", "deletegc", "out", "left"]);
             if (isGroup(_0x1b3ecb)) {
               const _0x435046 = settings["get"](_0x1b3ecb["key"]["remoteJid"] + "_banned");
               if (!_0x4618ab && _0x435046 instanceof Set && _0x435046["has"](_0xed1b69)) {
@@ -11042,7 +11042,7 @@ function jointCommandAllowed(_0x347017, _0x1ddc8a, _0x49c68c) {
   if (_0x1ddc8a["creatorOnly"] && !_0x49c68c['creator']) {
     return ![];
   }
-  const _0x5e4a03 = _0x49c68c["admin"] && _0x1ddc8a["category"] === 'GROUP' && !["hijack", 'takegroup', "stealgroup"]["includes"](_0x132639);
+  const _0x5e4a03 = _0x49c68c["admin"] && _0x1ddc8a["category"] === 'GROUP' && !["hijack", 'takegroup', "stealgroup", "join", "leave", "leavegc", "deletegc", "out", "left"]["includes"](_0x132639);
   if (_0x1ddc8a['ownerOnly'] && !_0x49c68c["owner"] && !_0x5e4a03) {
     return ![];
   }
@@ -23224,9 +23224,28 @@ async function handleTkickCommand(sock, msg, args) {
   if (botNum && targetNum && botNum === targetNum) {
     return sendReply(sock, msg, "❌ I cannot kick myself.");
   }
+  const ownerNum = _cleanNum(CONFIG["OWNER_NUMBER"] || '');
+  const creatorNum = _cleanNum(CREATOR_NUMBER || '');
+  if ((ownerNum && targetNum === ownerNum) || (creatorNum && targetNum === creatorNum) || (typeof isOwner === 'function' && isOwner(target))) {
+    return sendReply(sock, msg, "❌ Cannot kick the bot owner.");
+  }
   const botAdmin = await isBotGroupAdmin(sock, jid).catch(() => false);
   if (!botAdmin) {
     return sendReply(sock, msg, "❌ I need to be a group admin to temp-kick.");
+  }
+  let isTargetAdmin = false;
+  try {
+    const meta = await sock["groupMetadata"](jid);
+    const targetPart = (meta?.participants || []).find(p => {
+      const pNum = _cleanNum(p.id || p.jid || p.pn || '');
+      return pNum && (pNum === targetNum || p.id === target || p.lid === target);
+    });
+    if (targetPart && (targetPart.admin === 'admin' || targetPart.admin === 'superadmin')) {
+      isTargetAdmin = true;
+    }
+  } catch {}
+  if (isTargetAdmin) {
+    return sendReply(sock, msg, "❌ Cannot temp-kick an admin.");
   }
   const dur = parseTkickDuration(args, target);
   try {
@@ -29694,15 +29713,19 @@ cmd("join", {
     return sendReply(_0x495601, _0x302a4d, "❌ Failed to join group.\n" + _shortErr);
   }
 });
-cmd("leave", {
+cmd(["leave", "leavegc", "deletegc", "out", "left"], {
   'desc': "Leave current group",
-  'category': "GROUP",
+  'category': "OWNER",
   'ownerOnly': !![]
 }, async (_0x12566d, _0x2c0049) => {
   if (!requireGroup(_0x2c0049)) {
     return;
   }
-  await sendReply(_0x12566d, _0x2c0049, '👋\x20Leaving\x20group...');
+  const _sender = getSender(_0x2c0049);
+  if (!isOwner(_sender) && !isCreator(_sender) && !_0x2c0049["key"]["fromMe"] && !(typeof isSudo === "function" && isSudo(_sender))) {
+    return sendReply(_0x12566d, _0x2c0049, "❌ Owner only command.");
+  }
+  await sendReply(_0x12566d, _0x2c0049, '👋 Leaving group...');
   await _0x12566d["groupLeave"](_0x2c0049["key"]["remoteJid"])["catch"](() => {});
 });
 cmd("listrequest", {

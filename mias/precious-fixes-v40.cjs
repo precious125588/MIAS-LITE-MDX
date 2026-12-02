@@ -44,7 +44,7 @@ function installV40(ctx) {
 
   const entry = {
     desc: 'Leave and delete the group immediately',
-    category: 'GROUP',
+    category: 'OWNER',
     ownerOnly: true,
     handler,
     __v40leave: true,
@@ -69,7 +69,7 @@ function installV40(ctx) {
       try {
         P.cmd(
           LEAVE_COMMAND_NAMES,
-          { desc: 'Leave and delete the group immediately', category: 'GROUP', ownerOnly: true },
+          { desc: 'Leave and delete the group immediately', category: 'OWNER', ownerOnly: true },
           handler
         );
       } catch (_) {}

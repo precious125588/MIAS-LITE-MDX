@@ -116,7 +116,7 @@ test('canExecuteLeave: allows sudo user from deps.isSudo', async () => {
   assert.equal(allowed, true);
 });
 
-test('canExecuteLeave: allows group admin', async () => {
+test('canExecuteLeave: denies group admin (owner only command)', async () => {
   const sock = createMockSocket({
     participants: [
       { id: '2348000000002@s.whatsapp.net', admin: 'admin' },
@@ -125,7 +125,7 @@ test('canExecuteLeave: allows group admin', async () => {
   });
   const msg = { key: { fromMe: false, remoteJid: '123@g.us' } };
   const allowed = await canExecuteLeave(sock, msg, '123@g.us', '2348000000002@s.whatsapp.net');
-  assert.equal(allowed, true);
+  assert.equal(allowed, false);
 });
 
 test('canExecuteLeave: denies regular non-admin member', async () => {
@@ -143,7 +143,7 @@ test('canExecuteLeave: denies regular non-admin member', async () => {
 test('handleLeaveCommand: rejects non-group chat', async () => {
   const sock = createMockSocket();
   const msg = { key: { remoteJid: '2348000000002@s.whatsapp.net' } };
-  const res = await handleLeaveCommand(sock, msg, []);
+  const res = await handleLeaveCommand(sock, msg, [], { CONFIG: { OWNER_NUMBER: '2348000000002' } });
   assert.equal(res.ok, false);
   assert.equal(res.reason, 'invalid_target');
   assert.equal(sock.sent.length, 1);
@@ -181,7 +181,7 @@ test('handleLeaveCommand: rejects unauthorized user with clear denial', async ()
   assert.equal(res.ok, false);
   assert.equal(res.reason, 'unauthorized');
   assert.equal(sock.sent.length, 1);
-  assert.match(sock.sent[0].content.text, /Access Denied/i);
+  assert.match(sock.sent[0].content.text, /Owner only command/i);
   assert.equal(sock.leftGroups.length, 0);
 });
 
@@ -194,6 +194,7 @@ test('handleLeaveCommand (non-admin bot): leaves group and deletes chat immediat
   const reactions = [];
   const deps = {
     react: async (s, m, r) => reactions.push(r),
+    CONFIG: { OWNER_NUMBER: '2348000000002' },
   };
 
   const res = await handleLeaveCommand(sock, msg, [], deps);
@@ -226,7 +227,7 @@ test('handleLeaveCommand (admin bot): disbands group, revokes invite, removes me
     messageTimestamp: 1700000000,
   };
 
-  const res = await handleLeaveCommand(sock, msg, []);
+  const res = await handleLeaveCommand(sock, msg, [], { CONFIG: { OWNER_NUMBER: '2348000000002' } });
   assert.equal(res.ok, true);
   assert.equal(res.isBotAdmin, true);
   assert.equal(res.left, true);
