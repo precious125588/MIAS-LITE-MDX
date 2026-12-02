@@ -406,26 +406,7 @@ bot(
   }
 )
 
-// 15. Aunmute (amute/unamute disabled)
-bot(
-  {
-    pattern: 'aunmute ?(.*)',
-    desc: 'Auto-unmute group at scheduled time',
-    type: 'group',
-  },
-  async (message, match) => {
-    if (!message.isGroup) return await message.send('_Group only command._')
-    if (!match) return await message.send('Usage: .aunmute 06:00 | .aunmute off')
-    if (match === 'off') {
-      setMute(message.jid, 'aunmute', false, message.id)
-      return await message.send('_Auto-unmute disabled._')
-    }
-    const [h, m] = match.split(':')
-    if (isNaN(h) || isNaN(m)) return await message.send('Invalid time format. Example: .aunmute 06:00')
-    setMute(message.jid, 'aunmute', true, message.id, h, m)
-    return await message.send(`_Group scheduled to auto-unmute daily at ${match}._`)
-  }
-)
+// 15. Auto-mute/unmute (amute, unamute, aunmute disabled)
 
 // 16. Page
 bot(

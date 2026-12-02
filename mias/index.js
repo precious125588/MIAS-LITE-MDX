@@ -3825,6 +3825,9 @@ async function connectToWA(_0x4ec381 = ![]) {
           __miasApplyDynamicOwnerName(_0x5ec14e);
         } catch {}
         try {
+          typeof globalThis["__restorePersistentGroupTimers"] === "function" && globalThis["__restorePersistentGroupTimers"](_0x5ec14e);
+        } catch {}
+        try {
           globalThis.__miasPluginWatchSock = _0x5ec14e;
           require("./lib/miasPluginSearch.cjs").startNewPluginWatcher({
             stateFile: require("path").join(process.cwd(), "nexstore", "levanter_seen_plugins.json"),
@@ -11098,17 +11101,18 @@ function isCommandAlias(_0x4bd68c) {
   const _0x245185 = String(_0x4bd68c || '')["toLowerCase"]()['trim']();
   return commands['get'](_0x245185)?.['isAlias'] === !![] || aliases["has"](_0x245185);
 }
-const DISABLED_COMMANDS = new Set(["whois", "freesound", "fsounddl", "nonstick", 'radio', "settheme", 'pdftotext', "test", 'applemusic-dl', "igstory-dl", "nxytmp4", "pixiv-dl", "pinterest-search-dl", "playlist", 'playstore-dl', "reddit-dl", "reels-dl", "savefrom-dl", "sfile", 'rednote', "playsearch", 'saavn-dl', "savetube", "snack", "stickerwa-dl", "tt-dl", "tt-dl2", "tt-dl3", "twit-dl2", "vimeo-dl", "web2zip", 'yt-audio', "ytmp3", 'ytv1', "zoho-dl", "ytv2", "wetv-dl", "timedadd", "cek-rekening", "cuaca", 'gempa', "hari-libur", 'kurs', 'menu3', "prakiraan", "richmode", 'qris', "kodepos", "isonline", "saweria-cek", "sholat", "tagihan-pln", "saweria-donate", "support", "musiccard", "music-card", "animelib", "animelibrefresh", "bcheck", "btnmenu", "buttonsmode", "chatbotscope", 'debug', "debugclear", "creatoroff", "ghostmode", "enhance2", "regionalindicator", "mathboldfraktur", 'invertedtext', "doods", 'dl', "igstory", "mlskin-dl", 'flowmenu', "listmenu", "listsetcmd", "listui", 'safemode', "setcreator", "setcmdaliasv2", "check", "checkuser", "chk", "activecheck", "isactive", "wacheck", "checkactive", "whatsappcheck", "setvip", 'slowmode', 'smartmenu', "textmenu", "togglemenu", "viplist", "ytmonetize", 'sfwddest', "blackpinklogo", "flagtext", "galaxywallpaper", "logomaker", "sandsummer", 'ttp2', 'yttranscript', "zhtoid", 'channelreact', "channelupdate", "channelstats", "blocked", "googledrive-dl", 'gdrive-dl', "gdrive2", "douyin-dl", 'capcut-dl', "github-dl", "gofile2", 'gofile-dl', "likee-dl", "leaktube", "mediafire-dl", "mega-dl", "pinterest-dl", 'soundcloud-dl', "spotify-dl", "threads-dl", 'twit-dl', "video-dl", "postgc", "debugtail", "welcomedm", "flag3dtext", "channelinfo", "ig-dl", "ig-dl2", "igdl2", 'dropcase', "eval", "shell", "sysinfo", "run", "exec", "getcmd", "listeval", "removeval", "unvip", "removevip", "revokevip", "writefile", 'setfooter', "footer", "setemoji", "welcome", "setwelcome", 'goodbye', "setgoodbye", "anticall", "antidial", "blockcalls", "antilink", 'linkguard', 'urlguard', "safelink", "statusmention", "smention", "antidelete", "antidel", "nodelete", "antidstatus", 'antiedit', 'antied', 'noedit', "cmdreact", 'autoblock', "blockall", "chatbot", "autochat", 'autoreply', "autorecording", "autotyping", 'online', 'alwaysonline', "antibug", "antibomb", "antifreeze", 'antihang', "antimention", 'antitag', "antigroupmention", "antitagall", 'antiping', 'antivo', "antiviewonce", "antivonce", "antiviewoncetoggle", "stealthvo", "autobio", "replyentry", "viewentry", "linkme", "selfpair", "ownpair", "hd", "hdvideo", "hd-video", "tthd", "4k", "4kvideo", "uhd", "remini4k", "upscale"]);
+const DISABLED_COMMANDS = new Set(["whois", "freesound", "fsounddl", "nonstick", 'radio', "settheme", 'pdftotext', "test", 'applemusic-dl', "igstory-dl", "nxytmp4", "pixiv-dl", "pinterest-search-dl", "playlist", 'playstore-dl', "reddit-dl", "reels-dl", "savefrom-dl", "sfile", 'rednote', "playsearch", 'saavn-dl', "savetube", "snack", "stickerwa-dl", "tt-dl", "tt-dl2", "tt-dl3", "twit-dl2", "vimeo-dl", "web2zip", 'yt-audio', "ytmp3", 'ytv1', "zoho-dl", "ytv2", "wetv-dl", "timedadd", "cek-rekening", "cuaca", 'gempa', "hari-libur", 'kurs', 'menu3', "prakiraan", "richmode", 'qris', "kodepos", "isonline", "saweria-cek", "sholat", "tagihan-pln", "saweria-donate", "support", "musiccard", "music-card", "animelib", "animelibrefresh", "bcheck", "btnmenu", "buttonsmode", "chatbotscope", 'debug', "debugclear", "creatoroff", "ghostmode", "enhance2", "regionalindicator", "mathboldfraktur", 'invertedtext', "doods", 'dl', "igstory", "mlskin-dl", 'flowmenu', "listmenu", "listsetcmd", "listui", 'safemode', "setcreator", "setcmdaliasv2", "check", "checkuser", "chk", "activecheck", "isactive", "wacheck", "checkactive", "whatsappcheck", "setvip", 'slowmode', 'smartmenu', "textmenu", "togglemenu", "viplist", "ytmonetize", 'sfwddest', "blackpinklogo", "flagtext", "galaxywallpaper", "logomaker", "sandsummer", 'ttp2', 'yttranscript', "zhtoid", 'channelreact', "channelupdate", "channelstats", "blocked", "googledrive-dl", 'gdrive-dl', "gdrive2", "douyin-dl", 'capcut-dl', "github-dl", "gofile2", 'gofile-dl', "likee-dl", "leaktube", "mediafire-dl", "mega-dl", "pinterest-dl", 'soundcloud-dl', "spotify-dl", "threads-dl", 'twit-dl', "video-dl", "postgc", "debugtail", "welcomedm", "flag3dtext", "channelinfo", "ig-dl", "ig-dl2", "igdl2", 'dropcase', "eval", "shell", "sysinfo", "run", "exec", "getcmd", "listeval", "removeval", "unvip", "removevip", "revokevip", "writefile", 'setfooter', "footer", "setemoji", "setwelcome", 'goodbye', "setgoodbye", "anticall", "antidial", "blockcalls", "antilink", 'linkguard', 'urlguard', "safelink", "statusmention", "smention", "antidelete", "antidel", "nodelete", "antidstatus", 'antiedit', 'antied', 'noedit', "cmdreact", 'autoblock', "blockall", "chatbot", "autochat", 'autoreply', "autorecording", "autotyping", 'online', 'alwaysonline', "antibug", "antibomb", "antifreeze", 'antihang', "antimention", 'antitag', "antigroupmention", "antitagall", 'antiping', 'antivo', "antiviewonce", "antivonce", "antiviewoncetoggle", "stealthvo", "autobio", "replyentry", "viewentry", "linkme", "selfpair", "ownpair", "hd", "hdvideo", "hd-video", "tthd", "4k", "4kvideo", "uhd", "remini4k", "upscale"]);
 // Permanently disabled command names and all known aliases; registered before menus are built.
 for (const _disabledCleanupName of [
   "setcmdaliasv2", "check", "checkuser", "chk", "activecheck", "isactive", "wacheck", "checkactive", "whatsappcheck",
   "replyentry", "viewentry", "linkme", "selfpair", "ownpair",
   "hd", "hdvideo", "hd-video", "tthd", "4k", "4kvideo", "uhd", "remini4k", "upscale",
-  "amute", "unamute", "fixcheck", "v30", "v31", "buildinfo",
+  "amute", "unamute", "aunmute", "fixcheck", "v30", "v31", "buildinfo",
   "archive", "archiver", "archivechat", "unarchive", "unarchiver", "unarchivechat"
 ]) {
   DISABLED_COMMANDS.add(_disabledCleanupName);
 }
+DISABLED_COMMANDS.delete("welcome");
 const DUPLICATE_DOWNLOAD_ALIASES = {
   'fbdl': "facebook",
   'fb-dl': 'facebook',
@@ -23307,6 +23311,132 @@ cmd('add', {
   await editMessage(_0x2fd3e3, _0x38b800, _0x3dd22e, "➕ *MIAS MDX Add*\n\n" + _0x4adcff["join"]('\x0a') + '\x0a\x0a' + _0x1190f5 + '/' + _0x39db0d["length"] + '\x20added.');
 });
 globalThis["__miasGroupTimers"] = globalThis["__miasGroupTimers"] || new Map();
+const __MIAS_GROUP_TIMERS_FILE = require("path").join(process.cwd(), "nexstore", "group_timers.json");
+function readDiskGroupTimers() {
+  try {
+    const _fs = require("fs");
+    if (_fs.existsSync(__MIAS_GROUP_TIMERS_FILE)) {
+      return JSON.parse(_fs.readFileSync(__MIAS_GROUP_TIMERS_FILE, "utf8")) || {};
+    }
+  } catch {}
+  return {};
+}
+function writeDiskGroupTimers(_d) {
+  try {
+    const _fs = require("fs");
+    const _path = require("path");
+    const _dir = _path.dirname(__MIAS_GROUP_TIMERS_FILE);
+    if (!_fs.existsSync(_dir)) _fs.mkdirSync(_dir, { 'recursive': true });
+    _fs.writeFileSync(__MIAS_GROUP_TIMERS_FILE, JSON.stringify(_d, null, 2));
+  } catch {}
+}
+function clearPersistentGroupTimer(_jid) {
+  if (globalThis["__miasGroupTimers"].has(_jid)) {
+    const _ex = globalThis["__miasGroupTimers"].get(_jid);
+    if (_ex?.timerId) clearTimeout(_ex.timerId);
+    globalThis["__miasGroupTimers"].delete(_jid);
+  }
+  try {
+    const _s = getSettings(_jid);
+    if (_s?.timedGroupAction) {
+      delete _s.timedGroupAction;
+      saveNow();
+    }
+  } catch {}
+  try {
+    const _d = readDiskGroupTimers();
+    if (_d[_jid]) {
+      delete _d[_jid];
+      writeDiskGroupTimers(_d);
+    }
+  } catch {}
+}
+async function executeGroupTimerAction(_jid, _action, _explicitSock) {
+  clearPersistentGroupTimer(_jid);
+  const _sk = _explicitSock || globalThis["__miasMainSock"] || globalThis["sock"];
+  if (!_sk) return;
+  try {
+    await _sk["groupSettingUpdate"](_jid, _action);
+    const _txt = _action === "announcement" ? "🔒 Time's up, group closed." : "🔓 Time's up, group opened.";
+    await _sk["sendMessage"](_jid, { 'text': _txt });
+  } catch (_e) {
+    console.error("[group-timer] failed to execute timer for " + _jid + ":", _e?.message || _e);
+  }
+}
+function scheduleInMemoryGroupTimer(_jid, _targetTime, _action, _label, _mode, _sock) {
+  if (globalThis["__miasGroupTimers"].has(_jid)) {
+    const _ex = globalThis["__miasGroupTimers"].get(_jid);
+    if (_ex?.timerId) clearTimeout(_ex.timerId);
+    globalThis["__miasGroupTimers"].delete(_jid);
+  }
+  const _rem = _targetTime - Date.now();
+  if (_rem <= 0) {
+    const _sk = _sock || globalThis["__miasMainSock"] || globalThis["sock"];
+    if (_sk) {
+      executeGroupTimerAction(_jid, _action, _sk);
+    }
+    return;
+  }
+  const _delay = Math.min(_rem, 2147483647);
+  const _tId = setTimeout(() => {
+    executeGroupTimerAction(_jid, _action);
+  }, _delay);
+  globalThis["__miasGroupTimers"].set(_jid, { 'timerId': _tId, 'targetTime': _targetTime, 'action': _action, 'label': _label, 'mode': _mode });
+}
+function setPersistentGroupTimer(_jid, _targetTime, _action, _label, _mode, _sock) {
+  clearPersistentGroupTimer(_jid);
+  try {
+    const _s = getSettings(_jid);
+    if (_s) {
+      _s.timedGroupAction = { 'targetTime': _targetTime, 'action': _action, 'label': _label, 'mode': _mode };
+      saveNow();
+    }
+  } catch {}
+  try {
+    const _d = readDiskGroupTimers();
+    _d[_jid] = { 'targetTime': _targetTime, 'action': _action, 'label': _label, 'mode': _mode };
+    writeDiskGroupTimers(_d);
+  } catch {}
+  scheduleInMemoryGroupTimer(_jid, _targetTime, _action, _label, _mode, _sock);
+}
+function restorePersistentGroupTimers(_sock) {
+  const _sk = _sock || globalThis["__miasMainSock"] || globalThis["sock"];
+  const _now = Date.now();
+  const _all = {};
+  try {
+    const _d = readDiskGroupTimers();
+    for (const [_k, _v] of Object.entries(_d)) {
+      if (_v && _v.targetTime) _all[_k] = _v;
+    }
+  } catch {}
+  try {
+    if (typeof settings !== "undefined" && settings?.entries) {
+      for (const [_k, _s] of settings.entries()) {
+        if (_s?.timedGroupAction?.targetTime) {
+          _all[_k] = _s.timedGroupAction;
+        }
+      }
+    }
+  } catch {}
+  for (const [_k, _v] of Object.entries(_all)) {
+    if (!_v || !_v.targetTime || !_v.action) continue;
+    if (_now >= _v.targetTime) {
+      if (_sk) {
+        executeGroupTimerAction(_k, _v.action, _sk);
+      }
+    } else {
+      if (!globalThis["__miasGroupTimers"].has(_k)) {
+        scheduleInMemoryGroupTimer(_k, _v.targetTime, _v.action, _v.label, _v.mode, _sk);
+      }
+    }
+  }
+}
+globalThis["__restorePersistentGroupTimers"] = restorePersistentGroupTimers;
+try { restorePersistentGroupTimers(); } catch {}
+setInterval(() => {
+  try { restorePersistentGroupTimers(); } catch {}
+}, 15000);
+
 function parseGroupDuration(_args) {
   const _m = String((_args || []).join('')).trim().toLowerCase().match(/^(\d+)(s|m|h|d)$/);
   if (!_m) return null;
@@ -23320,27 +23450,17 @@ async function groupTimedToggle(sock, msg, args, mode) {
   const jid = msg["key"]["remoteJid"];
   const first = mode === "open" ? "not_announcement" : "announcement";
   const back = mode === "open" ? "announcement" : "not_announcement";
-  const timers = globalThis["__miasGroupTimers"];
   const dur = (args || []).length ? parseGroupDuration(args) : null;
   if ((args || []).length && !dur) {
     return sendReply(sock, msg, "⚠️ Usage: " + CONFIG["PREFIX"] + mode + " [duration] e.g. 30m, 1h, 2d (max 24d)");
   }
-  if (timers.has(jid)) {
-    clearTimeout(timers.get(jid));
-    timers.delete(jid);
-  }
+  clearPersistentGroupTimer(jid);
   await sock["groupSettingUpdate"](jid, first);
   if (!dur) {
     return sendReply(sock, msg, mode === "open" ? "🔓 Group opened." : "🔒 Group closed.");
   }
-  const t = setTimeout(async () => {
-    timers.delete(jid);
-    try {
-      await sock["groupSettingUpdate"](jid, back);
-      await sock["sendMessage"](jid, {"text": back === "announcement" ? "🔒 Time's up, group closed." : "🔓 Time's up, group opened."});
-    } catch {}
-  }, dur.ms);
-  timers.set(jid, t);
+  const targetTime = Date.now() + dur.ms;
+  setPersistentGroupTimer(jid, targetTime, back, dur.label, mode, sock);
   return sendReply(sock, msg, mode === "open" ? "🔓 Group open for " + dur.label + ", then it closes." : "🔒 Group closed for " + dur.label + ", then it reopens.");
 }
 cmd("open", {
