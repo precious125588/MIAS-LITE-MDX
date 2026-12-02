@@ -305,6 +305,23 @@ export function createExternalPluginSystem(host) {
           if (m) { chosen = reg; found = m; break outer; }
         }
       }
+      if (!chosen) {
+        // Invoked through an .addalias name: match again with the alias swapped for the real command name.
+        for (const pfx of prefixes) {
+          if (pfx && !text.startsWith(pfx)) continue;
+          const rest = text.slice(pfx ? pfx.length : 0);
+          const word = (rest.match(/^\S+/) || [""])[0];
+          const lower = word.toLowerCase();
+          if (!word || lower === cmdName || host.aliases.get(lower) !== cmdName) continue;
+          const swapped = (pfx || "") + cmdName + rest.slice(word.length);
+          for (const reg of list) {
+            if (reg.fromMe && !msg?.key?.fromMe) continue;
+            const m = swapped.match(buildPatternRegex(pfx, reg.pattern));
+            if (m) { chosen = reg; found = m; break; }
+          }
+          if (chosen) break;
+        }
+      }
       if (!chosen) return;
       // Hardened: a disabled command never runs, even from a plugin installed before it was disabled.
       if (host.isDisabled?.(chosen.name)) {
@@ -394,6 +411,12 @@ export function createExternalPluginSystem(host) {
       host.aliases.delete(cmd);
       host.removeMenu?.(cmd);
       removed.push(cmd);
+    }
+    // Aliases that pointed at a removed plugin command would run a stale handler.
+    for (const [alias, target] of [...host.aliases]) {
+      if (!removed.includes(target)) continue;
+      host.commands.delete(alias);
+      host.aliases.delete(alias);
     }
     for (let i = eventHandlers.length - 1; i >= 0; i--) {
       if (eventHandlers[i].plugin === name) eventHandlers.splice(i, 1);

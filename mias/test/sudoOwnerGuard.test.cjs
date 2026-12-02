@@ -30,3 +30,25 @@ test('sudo command allows owner but blocks a sudo user from granting access', as
   assert.deepEqual(calls, ['ran']);
   assert.match(replies.at(-1), /Owner only/);
 });
+
+test('sudo card replies and owner-only settings ignore non-owners silently', () => {
+  const fs = require('fs');
+  const path = require('path');
+  const src = fs.readFileSync(path.join(__dirname, '../index.js'), 'utf8');
+  const start = src.indexOf("globalThis['__miasSudoNumeric'] = async");
+  assert.ok(start > 0);
+  const body = src.slice(start, start + 12000);
+  const gate = body.indexOf('Only the bot owner can answer a sudo card');
+  const grant = body.indexOf('sudoUsers["add"]');
+  assert.ok(gate > 0 && grant > gate, 'owner check must run before any sudo grant');
+  assert.doesNotMatch(src, /You\\x20can\\x27t\\x20change\\x20bot\\x20settings/);
+  const sudoCmds = fs.readFileSync(path.join(__dirname, '../features/sudoCommands.js'), 'utf8');
+  assert.doesNotMatch(sudoCmds, /Only the bot owner can grant or revoke sudo/);
+});
+
+test('status updates never make the bot send the poster a contact card', () => {
+  const fs = require('fs');
+  const path = require('path');
+  const src = fs.readFileSync(path.join(__dirname, '../index.js'), 'utf8');
+  assert.doesNotMatch(src, /_statusMentionCache/);
+});

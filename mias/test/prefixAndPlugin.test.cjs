@@ -70,3 +70,29 @@ test('buildAliasReport respects prefix setting', () => {
   assert.ok(reportNone.includes('latency'));
   assert.ok(!reportNone.includes('*.ping*'));
 });
+
+test('checkNewPlugins seeds silently, then sends one line for new plugins', async () => {
+  const fs = require('fs');
+  const os = require('os');
+  const path = require('path');
+  const { checkNewPlugins } = require('../lib/miasPluginSearch.cjs');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mias-pw-'));
+  const stateFile = path.join(dir, 'seen.json');
+  const sent = [];
+  const notify = async (line) => sent.push(line);
+  const item = (id, name) => ({ id, name, url: `https://gist.github.com/u/${id}` });
+  let items = [item('a', 'alpha'), item('b', 'beta')];
+  const fetcher = async () => ({ items });
+
+  await checkNewPlugins({ stateFile, notify, fetcher });
+  assert.deepEqual(sent, [], 'first run only records existing plugins');
+
+  items = [item('c', 'asticker'), ...items];
+  await checkNewPlugins({ stateFile, notify, fetcher });
+  assert.deepEqual(sent, ['🔌 New plugin available: asticker']);
+  assert.equal(sent[0].includes('\n'), false);
+
+  await checkNewPlugins({ stateFile, notify, fetcher });
+  assert.equal(sent.length, 1, 'a plugin is announced once');
+  fs.rmSync(dir, { recursive: true, force: true });
+});

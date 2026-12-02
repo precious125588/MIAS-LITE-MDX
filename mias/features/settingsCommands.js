@@ -30,8 +30,9 @@ export function installSettingsCommand(ctx) {
       if (done) return;
     }
     if (!isFromOwner) {
-      if (inGroup && !isAdmin) { await sendReply(sock, msg, "🚫 Admins/Owner only."); return; }
-      if (!inGroup) { await sendReply(sock, msg, "🚫 Owner only."); return; }
+      // Not allowed to change settings: ignore silently.
+      if (inGroup && !isAdmin) return;
+      if (!inGroup) return;
     }
     settingsSession.set(jid, { sender, ts: Date.now() }); setTimeout(() => settingsSession.delete(jid), 120000);
     const s = getSettings(jid);

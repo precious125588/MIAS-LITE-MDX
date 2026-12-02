@@ -3824,9 +3824,30 @@ async function connectToWA(_0x4ec381 = ![]) {
         try {
           __miasApplyDynamicOwnerName(_0x5ec14e);
         } catch {}
+        try {
+          globalThis.__miasPluginWatchSock = _0x5ec14e;
+          require("./lib/miasPluginSearch.cjs").startNewPluginWatcher({
+            stateFile: require("path").join(process.cwd(), "nexstore", "levanter_seen_plugins.json"),
+            notify: async _line => {
+              const _ws = globalThis.__miasPluginWatchSock;
+              const _num = String(CONFIG["OWNER_NUMBER"] || _ws?.user?.id || '').split(':')[0].split('@')[0].replace(/[^0-9]/g, '');
+              if (_ws && _num) await _ws.sendMessage(_num + "@s.whatsapp.net", { text: _line });
+            }
+          });
+        } catch (_pwErr) {
+          console.warn("[plugin-watch] start failed:", _pwErr?.message || _pwErr);
+        }
         setTimeout(function _0x4132aa(_0x17d09f = 0x0) {
           try {
-            __ext["restoreExternal"]()["catch"](_0x1375b5 => console['error']('[eplugin]\x20restore\x20failed:', _0x1375b5?.['message'] || _0x1375b5));
+            __ext["restoreExternal"]()["then"](() => {
+              // Aliases of plugin commands can only be re-added once the plugins are loaded.
+              try {
+                const _pending = __aliasStore.loadAliasStore(COMMAND_ALIAS_FILE).filter(_a => !aliases["has"](_a.alias));
+                if (_pending.length) __aliasStore.restoreAliases(commands, aliases, _pending, (_n, _why) => console.warn("[addalias] skipped saved alias " + _n + ": " + _why));
+              } catch (_ae) {
+                console.warn("[addalias] plugin alias restore failed:", _ae?.message || _ae);
+              }
+            })["catch"](_0x1375b5 => console['error']('[eplugin]\x20restore\x20failed:', _0x1375b5?.['message'] || _0x1375b5));
           } catch (_0x32b954) {
             if (_0x17d09f < 0x3c) {
               setTimeout(() => _0x4132aa(_0x17d09f + 0x1), 0x3e8);
@@ -4903,32 +4924,7 @@ async function connectToWA(_0x4ec381 = ![]) {
                     }
                   }
                 } catch {}
-                try {
-                  const _0x299d42 = _0x5ec14e["user"]?.['id'] ? toStandardJid(_0x5ec14e['user']['id']) : null;
-                  if (_0x3fb4e2?.["statusMention"] && _0x1f1f94 && _0x1f1f94["endsWith"]("@s.whatsapp.net") && _0x1f1f94 !== _0x299d42) {
-                    const _0x146186 = _cleanNum(_0x1f1f94);
-                    let _0x220aeb = await getDisplayName(_0x5ec14e, _0x1f1f94, null)['catch'](() => null);
-                    if (!isMeaningfulName(_0x220aeb || '')) {
-                      _0x220aeb = pushNameCache['get'](_0x146186) || '+' + _0x146186;
-                    }
-                    const _0x2605c8 = "BEGIN:VCARD\nVERSION:3.0\nFN:" + _0x220aeb + "\nTEL;type=CELL;type=VOICE;waid=" + _0x146186 + ':+' + _0x146186 + '\x0aEND:VCARD';
-                    globalThis['_statusMentionCache'] = globalThis["_statusMentionCache"] || new Map();
-                    const _0x3f188b = globalThis['_statusMentionCache']['get'](_0x1f1f94) || 0x0;
-                    if (Date["now"]() - _0x3f188b > 0x6 * 0xe10 * 0x3e8) {
-                      globalThis["_statusMentionCache"]["set"](_0x1f1f94, Date["now"]());
-                      try {
-                        await _0x5ec14e['sendMessage'](_0x28c433, {
-                          'contacts': {
-                            'displayName': _0x220aeb,
-                            'contacts': [{
-                              'vcard': _0x2605c8
-                            }]
-                          }
-                        })['catch'](() => {});
-                      } catch {}
-                    }
-                  }
-                } catch {}
+                // Status Mention is the group status-mention guard (delete/kick/warn); it never sends contact cards.
                 return;
               }
             } catch (_0x31a19f) {}
@@ -6156,7 +6152,6 @@ async function connectToWA(_0x4ec381 = ![]) {
               const _0x3036f8 = OWNER_SETTINGS_COMMANDS;
               const _0x51c3a3 = (String(_0x52c011['raw'] || '')["split"](/\s+/)[0x0] || '')["toLowerCase"]();
               if (_0x3036f8["has"](_0x51c3a3) && !_0x4618ab) {
-                await sendReply(_0x5ec14e, _0x1b3ecb, '🔒\x20*Owner\x20only.*\x20You\x20can\x27t\x20change\x20bot\x20settings.');
                 return;
               }
             } catch {}
@@ -6337,8 +6332,6 @@ async function connectToWA(_0x4ec381 = ![]) {
                     const _paidOwnerCmds = new Set(["rentbot", "pair", "pair1", "pair2", "pair4", "paircode", "pairlink", "pairpop", "getbot", "linkme", "selfpair", "ownpair"]);
                     if (_paidOwnerCmds.has(_0xed1b69) || _paidOwnerCmds.has(_0x5f440e?.["canonical"])) {
                       await sendReply(_0x5ec14e, _0x1b3ecb, "OWNER ONLY\n\nTHIS IS A PAID BOT ✓");
-                    } else {
-                      await sendReply(_0x5ec14e, _0x1b3ecb, "🚫 Owner only.");
                     }
                   } catch {}
                 }
@@ -13708,7 +13701,7 @@ cmd(["setcmd"], {
     }
     const _0x2afdd1 = _0x5ad0af(_0x48d17d, _0x1efe20);
     if (_0x2afdd1) {
-      return sendReply(_0x49ed3f, _0x317d0b, "✅ *Sticker bound!*\n\nCommand: *" + (CONFIG["PREFIX"] || '.') + _0x1efe20 + '*\x0a\x0aSticker\x20ID:\x20' + _0x48d17d["slice"](0x0, 0xb));
+      return sendReply(_0x49ed3f, _0x317d0b, "✅ Sticker bound to " + (CONFIG["PREFIX"] || '.') + _0x1efe20);
     }
     return sendReply(_0x49ed3f, _0x317d0b, '❌\x20Failed\x20to\x20save\x20sticker\x20binding.');
   } catch (_0x5304c9) {
@@ -13747,7 +13740,7 @@ cmd(["delcmd"], {
     }
     const _0x3b1a32 = _0x5bd53d(_0x52b15d);
     if (_0x3b1a32) {
-      return sendReply(_0x391596, _0x26e2d8, "✅ *Sticker command removed.*");
+      return sendReply(_0x391596, _0x26e2d8, "✅ Sticker command removed");
     }
     return sendReply(_0x391596, _0x26e2d8, "⚠️ No command was bound to that sticker.");
   } catch (_0x4ee021) {
@@ -25354,8 +25347,28 @@ cmd("removecmd", {
   'category': 'OWNER',
   'ownerOnly': !![]
 }, async (_0x18a201, _0x45b5f5, _0x551ffe) => {
+  // Replying to a sticker removes the command bound to it (same store as .setcmd).
+  try {
+    let _rmQ = getContextInfo(_0x45b5f5)?.["quotedMessage"];
+    for (let _i = 0x0; _i < 0x6 && _rmQ && !_rmQ["stickerMessage"]; _i++) {
+      _rmQ = _rmQ["ephemeralMessage"]?.["message"] || _rmQ["viewOnceMessage"]?.["message"] || _rmQ["viewOnceMessageV2"]?.["message"] || _rmQ["viewOnceMessageV2Extension"]?.["message"] || _rmQ["documentWithCaptionMessage"]?.["message"];
+    }
+    if (_rmQ?.["stickerMessage"]) {
+      const { getStickerHash: _rmHash, stickerDelCmd: _rmDel } = require("./lib/stickerCmd.cjs");
+      const _rmH = _rmHash(_rmQ["stickerMessage"]);
+      if (!_rmH) {
+        await sendReply(_0x18a201, _0x45b5f5, "❌ Could not read that sticker");
+        return;
+      }
+      await sendReply(_0x18a201, _0x45b5f5, _rmDel(_rmH) ? "✅ Sticker command removed" : "⚠️ No command bound to that sticker");
+      return;
+    }
+  } catch (_rmErr) {
+    await sendReply(_0x18a201, _0x45b5f5, "❌ removecmd error: " + (_rmErr?.["message"] || _rmErr));
+    return;
+  }
   if (!_0x551ffe["length"]) {
-    await sendReply(_0x18a201, _0x45b5f5, "Usage: " + CONFIG['PREFIX'] + 'removecmd\x20<name>');
+    await sendReply(_0x18a201, _0x45b5f5, "Usage: " + CONFIG['PREFIX'] + 'removecmd\x20<name> or reply to a sticker');
     return;
   }
   const _0x24491f = _0x551ffe[0x0]["toLowerCase"]();
@@ -25364,7 +25377,7 @@ cmd("removecmd", {
       stickerTriggers["delete"](_0x5030c2);
     }
   }
-  customCmds['delete'](_0x24491f) ? await sendReply(_0x18a201, _0x45b5f5, "✅ Custom command *" + _0x24491f + "* removed! (sticker trigger also cleared if any)") : await sendReply(_0x18a201, _0x45b5f5, '❌\x20Command\x20*' + _0x24491f + '*\x20not\x20found.');
+  customCmds['delete'](_0x24491f) ? await sendReply(_0x18a201, _0x45b5f5, "✅ Removed " + _0x24491f) : await sendReply(_0x18a201, _0x45b5f5, '❌\x20' + _0x24491f + '\x20not\x20found');
 });
 cmd("listsetcmd", {
   'desc': "List custom commands",
@@ -63145,6 +63158,11 @@ globalThis['__miasSudoNumeric'] = async (_0x789e84, _0x4903c6, _0x4606ee) => {
       return ![];
     }
     const _0x17471a = _0x5d35e2[0x1];
+    // Only the bot owner can answer a sudo card; anyone else is ignored silently.
+    const _sudoSender = getSender(_0x4903c6);
+    if (!(_0x4903c6?.["key"]?.["fromMe"] || (typeof isOwner === "function" && isOwner(_sudoSender)))) {
+      return _0x145450 ? !![] : ![];
+    }
     const _0x3604e0 = _0x4903c6["key"]["remoteJid"];
     const _0x26e22e = _cleanNum(getSender(_0x4903c6));
     const _0x4fb0f7 = _0x26e22e + '|' + _0x3604e0;
@@ -64066,7 +64084,7 @@ cmd(["setcmd_alias_v2"], {
   }
   _0xadc73d(_0x5bd1de, _0x4f1d99);
   await react(_0x5e7862, _0x10853c, '✅')["catch"](() => {});
-  return sendReply(_0x5e7862, _0x10853c, "✅ Sticker bound to command: *" + _0x4f1d99 + '*');
+  return sendReply(_0x5e7862, _0x10853c, "✅ Sticker bound to " + (CONFIG["PREFIX"] || '.') + _0x4f1d99);
 });
 try {
   !globalThis["__miasViewOnceReactionHookInstalled"] && (globalThis['__miasViewOnceReactionHookInstalled'] = !![], sock?.['ev']?.['on'] && sock['ev']['on']("messages.reaction", async _0x13164b => {

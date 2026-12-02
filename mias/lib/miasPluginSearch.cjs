@@ -116,9 +116,75 @@ function formatPluginCard(plugin) {
   ].join('\n');
 }
 
+/**
+ * Lists the newest plugins on levanter.site (the API returns newest first).
+ */
+async function fetchLatestPlugins(opts = {}) {
+  const data = await (opts.fetcher || httpGetJson)(`${LEVANTER_API_BASE}/plugin`, opts.timeoutMs || 12000);
+  const items = Array.isArray(data?.items) ? data.items : [];
+  return items
+    .filter((item) => item && item.id && item.url && String(item.url).includes('gist.github.com'))
+    .map((item) => ({ id: String(item.id), name: item.name || 'Unnamed Plugin', url: item.url }));
+}
+
+/**
+ * Checks levanter.site for plugins it has not seen before and sends one line per check,
+ * e.g. "🔌 New plugin available: asticker". The first check only records what exists,
+ * so a fresh install does not announce the whole directory.
+ */
+async function checkNewPlugins({ stateFile, notify, fetcher, now = Date.now() }) {
+  const fs = require('fs');
+  const path = require('path');
+  let state = null;
+  try { state = JSON.parse(fs.readFileSync(stateFile, 'utf8')); } catch { state = null; }
+  const latest = await fetchLatestPlugins({ fetcher });
+  if (!latest.length) return { announced: [] };
+  const seen = new Set(Array.isArray(state?.seen) ? state.seen : []);
+  const fresh = state ? latest.filter((p) => !seen.has(p.id)) : [];
+  for (const p of latest) seen.add(p.id);
+  if (fresh.length) {
+    const names = fresh.map((p) => p.name).join(', ');
+    await notify(`🔌 New plugin available: ${names}`.replace(/\s+/g, ' ').slice(0, 300));
+  }
+  // Keep the newest ids only so the file stays small.
+  const keep = [...seen].slice(-500);
+  fs.mkdirSync(path.dirname(stateFile), { recursive: true });
+  const tmp = stateFile + '.tmp';
+  fs.writeFileSync(tmp, JSON.stringify({ seen: keep, checkedAt: new Date(now).toISOString() }));
+  fs.renameSync(tmp, stateFile);
+  return { announced: fresh };
+}
+
+let watcherTimer = null;
+let watcherRunning = false;
+
+/** Starts one background check (every 30 minutes by default). Safe to call on every reconnect. */
+function startNewPluginWatcher({ stateFile, notify, intervalMs = 30 * 60 * 1000, firstDelayMs = 60 * 1000 }) {
+  if (watcherTimer) return false;
+  const run = async () => {
+    if (watcherRunning) return;
+    watcherRunning = true;
+    try {
+      await checkNewPlugins({ stateFile, notify });
+    } catch (err) {
+      console.warn('[plugin-watch] check failed:', err?.message || err);
+    } finally {
+      watcherRunning = false;
+    }
+  };
+  watcherTimer = setTimeout(function tick() {
+    run().finally(() => { watcherTimer = setTimeout(tick, intervalMs); watcherTimer.unref?.(); });
+  }, firstDelayMs);
+  watcherTimer.unref?.();
+  return true;
+}
+
 module.exports = {
   searchLevanterPlugins,
   formatPluginCard,
   cleanQuery,
+  fetchLatestPlugins,
+  checkNewPlugins,
+  startNewPluginWatcher,
   _cache: cache
 };

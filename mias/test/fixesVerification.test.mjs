@@ -132,3 +132,48 @@ test("messageApi setStatus accepts direct Buffer for video/image", async () => {
   assert.deepEqual(statusRelays[0].content.image, testBuf);
   assert.equal(statusRelays[0].content.caption, "my caption");
 });
+
+test("an .addalias name runs an external gist plugin command", async () => {
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const aliasStore = (await import("node:module")).createRequire(import.meta.url)("../lib/aliasStore.cjs");
+  const commands = new Map();
+  const aliases = new Map();
+  const host = {
+    libDir: path.resolve(__dirname, "..", "lib"),
+    commands,
+    aliases,
+    cmd(names, opts, handler) {
+      for (const n of names) commands.set(n, { ...opts, name: n, handler });
+    },
+    addMenu() {},
+    removeMenu() {},
+    prefixes: () => ["."],
+    getBody: (msg) => msg?.message?.conversation || "",
+    isSudo: () => true,
+    getSender: () => "123@s.whatsapp.net",
+    isDisabled: () => false,
+    requireFn: () => ({}),
+  };
+  const sys = createExternalPluginSystem(host);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mias-alias-"));
+  const file = path.join(dir, "0kik.js");
+  const runs = [];
+  globalThis.__aliasTestRuns = runs;
+  fs.writeFileSync(file, `const { bot } = require('../lib');\nbot({ pattern: 'kik ?(.*)', fromMe: true, desc: 'test' }, async (message, match) => { globalThis.__aliasTestRuns.push(match); });\n`);
+  sys.installPlugin(file);
+  assert.equal(commands.has("kik"), true);
+
+  const report = aliasStore.addAliasPersisted({ commands, aliases, file: path.join(dir, "aliases.json"), command: "kik", alias: "boot" });
+  assert.match(report, /alias of/);
+
+  const sock = { user: { id: "123@s.whatsapp.net" }, sendMessage: async () => ({ key: { id: "S" } }) };
+  const msg = { key: { remoteJid: "123@s.whatsapp.net", id: "M1", fromMe: true }, message: { conversation: ".boot hello" } };
+  await commands.get("boot").handler(sock, msg, ["hello"]);
+  assert.deepEqual(runs, ["hello"], "the alias must run the plugin with its argument");
+
+  sys.removePlugin("kik");
+  assert.equal(commands.has("boot"), false, "removing the plugin drops its alias");
+  assert.equal(aliases.has("boot"), false);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
