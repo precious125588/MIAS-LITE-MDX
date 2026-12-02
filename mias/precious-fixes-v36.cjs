@@ -26,14 +26,28 @@ module.exports = function installV36(ctx) {
 
   // ── 1. HOISTED media grabber (fixes: "_cmfGrabMedia is not defined") ─────
   const grab = async (sock, msg) => {
-    const q = msg.message?.extendedTextMessage?.contextInfo?.quotedMessage;
-    let node = q || msg.message;
-    for (const k of ['ephemeralMessage','viewOnceMessage','viewOnceMessageV2','viewOnceMessageV2Extension','documentWithCaptionMessage'])
-      if (node?.[k]?.message) { node = node[k].message; break; }
-    const KINDS = { imageMessage:'image', videoMessage:'video', audioMessage:'audio', stickerMessage:'sticker', documentMessage:'document', ptvMessage:'video' };
-    let kind = null, raw = null;
-    for (const k of Object.keys(KINDS)) if (node?.[k]) { kind = KINDS[k]; raw = node[k]; break; }
-    if (!kind) return { kind: null, buf: null };
+    const context = msg?.message?.extendedTextMessage?.contextInfo
+      || Object.values(msg?.message || {}).map(value => value?.contextInfo).find(Boolean);
+    const quoted = msg?.quoted?.message || context?.quotedMessage;
+    const shared = typeof globalThis.__findMediaInMsg === 'function'
+      ? globalThis.__findMediaInMsg(quoted || msg?.message)
+      : null;
+    let kind = shared?.kind || null;
+    let raw = shared?.media || null;
+    if (!raw) {
+      let node = quoted || msg?.message;
+      for (let depth = 0; depth < 8 && node; depth++) {
+        const wrapped = node.ephemeralMessage?.message || node.viewOnceMessage?.message
+          || node.viewOnceMessageV2?.message || node.viewOnceMessageV2Extension?.message
+          || node.documentWithCaptionMessage?.message || node.editedMessage?.message
+          || node.deviceSentMessage?.message;
+        if (!wrapped) break;
+        node = wrapped;
+      }
+      const KINDS = { imageMessage:'image', videoMessage:'video', audioMessage:'audio', stickerMessage:'sticker', documentMessage:'document', ptvMessage:'video' };
+      for (const key of Object.keys(KINDS)) if (node?.[key]) { kind = KINDS[key]; raw = node[key]; break; }
+    }
+    if (!kind || !raw) return { kind: null, buf: null };
     try {
       const stream = await downloadContentFromMessage(raw, kind === 'sticker' ? 'sticker' : kind);
       const chunks = [];

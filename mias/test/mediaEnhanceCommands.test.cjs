@@ -262,3 +262,21 @@ test("mediaEnhance backward compatibility executeMediaEnhance with mode hd route
   assert.equal(reactions[1], "✅", "Expected success ✅ reaction");
   assert.equal(sentVideos.length, 1);
 });
+
+test("mediaEnhance finds nested interactive/template image headers and image documents", () => {
+  const cases = [
+    [{ interactiveMessage: { header: { imageMessage: { mimetype: "image/jpeg" } } } }, "image"],
+    [{ templateMessage: { hydratedTemplate: { imageMessage: { mimetype: "image/jpeg" } } } }, "image"],
+    [{ buttonsMessage: { imageMessage: { mimetype: "image/jpeg" } } }, "image"],
+    [{ documentMessage: { mimetype: "image/png", fileName: "photo.png" } }, "document"],
+  ];
+
+  for (const [quotedMessage, expectedType] of cases) {
+    const result = me.extractMediaFromMsg({
+      message: { extendedTextMessage: { text: ".boost", contextInfo: { quotedMessage } } }
+    });
+    assert.ok(result, `expected media from ${Object.keys(quotedMessage)[0]}`);
+    assert.equal(result.isQuoted, true);
+    assert.equal(result.dlType, expectedType);
+  }
+});

@@ -3050,6 +3050,41 @@ function _isAddressBookContact(_0x32583b, _0x1522cb) {
     return ![];
   }
 }
+function getQuotedPayloadWeight(root) {
+  const BINARY_FIELDS = new Set(["mediaKey", "fileSha256", "fileEncSha256", "jpegThumbnail", "thumbnail", "thumbnailDirectPath", "thumbnailSha256", "thumbnailEncSha256", "firstFrameSidecar", "streamingSidecar"]);
+  const MAX_WEIGHT = 0x249f0;
+  const MAX_NODES = 0x2710;
+  const stack = [{ value: root, depth: 0 }];
+  const seen = new WeakSet();
+  let weight = 0;
+  let nodes = 0;
+  while (stack.length) {
+    const { value, depth } = stack.pop();
+    if (value == null || typeof value === "boolean" || typeof value === "number") weight += 8;
+    else if (typeof value === "string") weight += value.length;
+    else if (typeof value !== "object") continue;
+    else if (Buffer.isBuffer(value) || ArrayBuffer.isView(value) || value instanceof ArrayBuffer) continue;
+    else {
+      if (seen.has(value)) continue;
+      seen.add(value);
+      if (++nodes > MAX_NODES || depth > 24) return MAX_WEIGHT + 1;
+      if (Array.isArray(value)) {
+        if (value.length > MAX_NODES) return MAX_WEIGHT + 1;
+        weight += value.length;
+        for (const item of value) stack.push({ value: item, depth: depth + 1 });
+      } else {
+        if (value.type === "Buffer" && Array.isArray(value.data)) continue;
+        for (const [key, child] of Object.entries(value)) {
+          if (BINARY_FIELDS.has(key)) continue;
+          weight += key.length;
+          stack.push({ value: child, depth: depth + 1 });
+        }
+      }
+    }
+    if (weight > MAX_WEIGHT) return weight;
+  }
+  return weight;
+}
 function isCrashPayload(_0x3c4b42) {
   try {
     if (!_0x3c4b42?.["message"]) {
@@ -3097,7 +3132,7 @@ function isCrashPayload(_0x3c4b42) {
     }
     if (_0x149c75?.['quotedMessage']) {
       try {
-        const _0x29a337 = JSON["stringify"](_0x149c75["quotedMessage"])['length'];
+        const _0x29a337 = getQuotedPayloadWeight(_0x149c75["quotedMessage"]);
         if (_0x29a337 > 0x249f0) {
           _antiBugStats['dropped']++;
           _antiBugStats["lastReason"] = "quoted=" + _0x29a337 + 'b';
@@ -3173,10 +3208,10 @@ function isCrashPayload(_0x3c4b42) {
       return !![];
     }
     try {
-      const _0x902bc6 = JSON["stringify"](_0x1a0a2e["extendedTextMessage"]?.["contextInfo"] || {});
-      if (_0x902bc6["length"] > 0xc350) {
+      const _0x902bc6 = getQuotedPayloadWeight(_0x1a0a2e["extendedTextMessage"]?.["contextInfo"] || {});
+      if (_0x902bc6 > 0xc350) {
         _antiBugStats["dropped"]++;
-        _antiBugStats['lastReason'] = "ctxinfo=" + _0x902bc6['length'] + 'b';
+        _antiBugStats['lastReason'] = "ctxinfo=" + _0x902bc6 + 'b';
         _antiBugStats["lastFrom"] = _0x3c4b42["key"]?.["remoteJid"] || '';
         return !![];
       }
@@ -61791,7 +61826,7 @@ try {
     }, _0x29e6ed - _0x5139fd - 0xc8, 0x6e);
     return await _0x28efc4["quality"](0x58)["getBufferAsync"](_0x39ed7a["MIME_JPEG"]);
   };
-  const __MEDIA_KEYS = ["imageMessage", "videoMessage", "audioMessage", "stickerMessage", "documentMessage"];
+  const __MEDIA_KEYS = ["imageMessage", "videoMessage", "audioMessage", "stickerMessage", "documentMessage", "ptvMessage"];
   function __findMediaInMsg(_0x15f1a3, _0x26b0de = 0x0) {
     if (!_0x15f1a3 || typeof _0x15f1a3 !== "object" || _0x26b0de > 0x8) {
       return null;
@@ -61799,7 +61834,7 @@ try {
     for (const _0x2f5831 of __MEDIA_KEYS) {
       if (_0x15f1a3[_0x2f5831]) {
         return {
-          'kind': _0x2f5831["replace"]('Message', ''),
+          'kind': _0x2f5831 === 'ptvMessage' ? 'video' : _0x2f5831["replace"]('Message', ''),
           'media': _0x15f1a3[_0x2f5831]
         };
       }

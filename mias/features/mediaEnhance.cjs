@@ -79,14 +79,14 @@ function unwrapMessage(m) {
   return cur;
 }
 
-function findMediaNode(node) {
-  if (!node || typeof node !== 'object') return null;
+function findMediaNode(node, depth = 0) {
+  if (!node || typeof node !== 'object' || depth > 8) return null;
   const u = unwrapMessage(node);
   if (!u) return null;
 
   if (u.imageMessage) return { kind: 'image', node: u.imageMessage, dlType: 'image' };
   if (u.videoMessage) return { kind: 'video', node: u.videoMessage, dlType: 'video' };
-  if (u.ptvMessage)   return { kind: 'video', node: u.ptvMessage, dlType: 'video' };
+  if (u.ptvMessage) return { kind: 'video', node: u.ptvMessage, dlType: 'video' };
   if (u.stickerMessage) return { kind: 'image', node: u.stickerMessage, dlType: 'sticker', isSticker: true };
   if (u.documentMessage) {
     const mime = String(u.documentMessage.mimetype || '').toLowerCase();
@@ -97,6 +97,14 @@ function findMediaNode(node) {
     if (mime.startsWith('video/') || /\.(mp4|mkv|mov|webm|avi|3gp)$/i.test(name)) {
       return { kind: 'video', node: u.documentMessage, dlType: 'document', fileName: name };
     }
+  }
+
+  // Interactive and hydrated-template messages put media under nested headers.
+  for (const key of ['buttonsMessage', 'interactiveMessage', 'templateMessage', 'header',
+    'hydratedTemplate', 'hydratedFourRowTemplate', 'fourRowTemplate', 'highlyStructuredMessage', 'listMessage']) {
+    if (!u[key] || typeof u[key] !== 'object') continue;
+    const found = findMediaNode(u[key], depth + 1);
+    if (found) return found;
   }
   return null;
 }

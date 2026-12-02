@@ -89,11 +89,37 @@ async function _getImgFromMsg(msg, dlFn, sock) {
     } catch {}
   }
 
-  // 2. Unwrap Baileys wrappers
-  const root = msg.message ? _unwrapBaileysMsg(msg.message) : {};
+  // Prefer the shared extractor for nested interactive/template image headers.
+  let imgMsg = null;
+  let imgDownloadType = 'image';
+  const sharedFinder = globalThis.__findMediaInMsg;
+  if (typeof sharedFinder === 'function') {
+    const raw = msg?.message;
+    const quotedCandidates = [
+      msg?.quoted?.message,
+      raw?.extendedTextMessage?.contextInfo?.quotedMessage,
+      ...Object.values(raw || {}).map(value => value?.contextInfo?.quotedMessage)
+    ];
+    for (const candidate of quotedCandidates) {
+      const found = candidate && sharedFinder(candidate);
+      if (found?.media && (found.kind === 'image' || (found.kind === 'document' && String(found.media.mimetype || '').toLowerCase().startsWith('image/')))) {
+        imgMsg = found.media;
+        imgDownloadType = found.kind === 'document' ? 'document' : 'image';
+        break;
+      }
+    }
+    if (!imgMsg) {
+      const found = sharedFinder(raw);
+      if (found?.media && (found.kind === 'image' || (found.kind === 'document' && String(found.media.mimetype || '').toLowerCase().startsWith('image/')))) {
+        imgMsg = found.media;
+        imgDownloadType = found.kind === 'document' ? 'document' : 'image';
+      }
+    }
+  }
 
-  // Check if current message is an image
-  let imgMsg = root.imageMessage || null;
+  // 2. Unwrap older Baileys shapes for compatibility.
+  const root = msg.message ? _unwrapBaileysMsg(msg.message) : {};
+  if (!imgMsg) imgMsg = root.imageMessage || null;
 
   // Check contextInfo quotedMessage
   if (!imgMsg) {
@@ -103,10 +129,12 @@ async function _getImgFromMsg(msg, dlFn, sock) {
         const unwrappedQuoted = _unwrapBaileysMsg(quoted);
         if (unwrappedQuoted.imageMessage) {
           imgMsg = unwrappedQuoted.imageMessage;
+          imgDownloadType = 'image';
           break;
         }
         if (unwrappedQuoted.documentMessage && unwrappedQuoted.documentMessage.mimetype?.startsWith('image/')) {
           imgMsg = unwrappedQuoted.documentMessage;
+          imgDownloadType = 'document';
           break;
         }
       }
@@ -116,8 +144,8 @@ async function _getImgFromMsg(msg, dlFn, sock) {
   // Also check msg.quoted?.message directly
   if (!imgMsg && msg.quoted?.message) {
     const q = _unwrapBaileysMsg(msg.quoted.message);
-    if (q.imageMessage) imgMsg = q.imageMessage;
-    else if (q.documentMessage && q.documentMessage.mimetype?.startsWith('image/')) imgMsg = q.documentMessage;
+    if (q.imageMessage) { imgMsg = q.imageMessage; imgDownloadType = 'image'; }
+    else if (q.documentMessage && q.documentMessage.mimetype?.startsWith('image/')) { imgMsg = q.documentMessage; imgDownloadType = 'document'; }
   }
 
   if (!imgMsg) return null;
@@ -125,7 +153,7 @@ async function _getImgFromMsg(msg, dlFn, sock) {
   // 3. Download via dlFn (downloadContentFromMessage)
   if (typeof dlFn === 'function') {
     try {
-      const stream = await dlFn(imgMsg, 'image');
+      const stream = await dlFn(imgMsg, imgDownloadType);
       let buf = Buffer.from([]);
       for await (const chunk of stream) buf = Buffer.concat([buf, chunk]);
       if (buf.length > 50) return buf;
@@ -135,7 +163,7 @@ async function _getImgFromMsg(msg, dlFn, sock) {
   // 4. Download via sock.downloadMediaMessage
   if (typeof sock?.downloadMediaMessage === 'function') {
     try {
-      const buf = await sock.downloadMediaMessage({ message: { imageMessage: imgMsg } });
+      const buf = await sock.downloadMediaMessage({ message: { [imgDownloadType + 'Message']: imgMsg } });
       if (Buffer.isBuffer(buf) && buf.length > 50) return buf;
     } catch {}
     if (msg.quoted) {
