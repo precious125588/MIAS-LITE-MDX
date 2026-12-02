@@ -3828,6 +3828,9 @@ async function connectToWA(_0x4ec381 = ![]) {
           typeof globalThis["__restorePersistentGroupTimers"] === "function" && globalThis["__restorePersistentGroupTimers"](_0x5ec14e);
         } catch {}
         try {
+          typeof globalThis["__restoreTkickTasks"] === "function" && globalThis["__restoreTkickTasks"](_0x5ec14e);
+        } catch {}
+        try {
           globalThis.__miasPluginWatchSock = _0x5ec14e;
           require("./lib/miasPluginSearch.cjs").startNewPluginWatcher({
             stateFile: require("path").join(process.cwd(), "nexstore", "levanter_seen_plugins.json"),
@@ -10904,7 +10907,7 @@ function sameAnswer(_0x5d52b4, _0x3c5b6f) {
   const _0x36d89d = normalizeAnswerText(_0x3c5b6f);
   return !!_0x44e7fb && !!_0x36d89d && (_0x44e7fb === _0x36d89d || _0x44e7fb['includes'](_0x36d89d) || _0x36d89d["includes"](_0x44e7fb));
 }
-const ADMIN_ALLOWED_CMDS = new Set(["tagall", "everyone", 'botall', 'hidetag', "tag", 'mention', 'mentionall', "antilink", "antic", 'allowlink', "denylink", "antisticker", "antibad", "addbadword", "removebadword", "listbadwords", "warn", "warning", "warns", 'warnlist', "resetwarn", "kick", "tkick", 'tempkick', 'tk', "jail", "unmute", "unjail", "promote", "demote", "link", "revoke", "autodelete", "autodel", "ephemeral", 'pinchat', 'unpinchat', 'group', 'closetime', "opentime", 'approval', "disapproval", 'listrequest', 'antispam', "antiraid", "lockmedia", "nomedia", 'medlock', "medialocked"]);
+const ADMIN_ALLOWED_CMDS = new Set(["tagall", "everyone", 'botall', 'hidetag', "tag", 'mention', 'mentionall', "antilink", "antic", 'allowlink', "denylink", "antisticker", "antibad", "addbadword", "removebadword", "listbadwords", "warn", "warning", "warns", 'warnlist', "resetwarn", "kick", "tkick", 'tempkick', 'tk', "timedkick", "jail", "unmute", "unjail", "promote", "demote", "link", "revoke", "autodelete", "autodel", "ephemeral", 'pinchat', 'unpinchat', 'group', 'closetime', "opentime", 'approval', "disapproval", 'listrequest', 'antispam', "antiraid", "lockmedia", "nomedia", 'medlock', "medialocked"]);
 async function isBotGroupAdmin(_0x108d08, _0x152878) {
   try {
     const _0x1ac388 = _cleanNum(_0x108d08["user"]?.['id'] || _botJid || '');
@@ -23011,86 +23014,238 @@ cmd('kick', {
   }
   await editMessage(_0x43f707, _0x303eb7, _0xb6cb6f["key"], _0x23d482["join"]('\x0a') || "No one was kicked.", _0x2c48c7);
 });
-cmd(['tkick', "tempkick", 'tk'], {
-  'desc': "Temporarily kick a member and re-add them after a delay",
-  'category': "GROUP",
-  'adminOnly': !![],
-  'groupOnly': !![]
-}, async (_0x28e71f, _0xf8db98, _0x1c719f) => {
-  const _0x3bb688 = _0xf8db98["key"]["remoteJid"];
-  const _0xf9ce76 = _0xf8db98["message"]?.["extendedTextMessage"]?.["contextInfo"]?.["mentionedJid"] || _0xf8db98['message']?.["buttonsResponseMessage"]?.['contextInfo']?.["mentionedJid"] || [];
-  const _0x2f047f = _0xf8db98['message']?.["extendedTextMessage"]?.["contextInfo"]?.["participant"] || _0xf8db98['message']?.['buttonsResponseMessage']?.['contextInfo']?.["participant"];
-  const _0x10674c = _0xf9ce76[0x0] || _0x2f047f || _0x1c719f['find'](_0x3d3db3 => _0x3d3db3["includes"]('@'));
-  if (!_0x10674c) {
-    await sendReply(_0x28e71f, _0xf8db98, "❌ *Tag or reply to someone to temp-kick.*\nUsage: " + CONFIG['PREFIX'] + "tkick @user [minutes]\nExample: " + CONFIG["PREFIX"] + "tkick @user 5");
-    return;
-  }
-  const _0x39b407 = _0x10674c["includes"]('@') ? _0x10674c : _0x10674c + "@s.whatsapp.net";
-  let _0x29664d = 0x3c;
-  const _0x36ba37 = _0x1c719f["find"](_0x3c9cd7 => /^\d+[smh]?$/i["test"](_0x3c9cd7['trim']()));
-  if (_0x36ba37) {
-    const _0x2ccbac = _0x36ba37["match"](/^(\d+)([smh]?)$/i);
-    const _0x2e9fe6 = parseInt(_0x2ccbac[0x1]);
-    const _0x1c6557 = (_0x2ccbac[0x2] || 'm')["toLowerCase"]();
-    _0x29664d = _0x1c6557 === 's' ? _0x2e9fe6 : _0x1c6557 === 'h' ? _0x2e9fe6 * 0xe10 : _0x2e9fe6 * 0x3c;
-  }
-  const _0x4a796f = Math["max"](0x5, Math['min'](_0x29664d, 0x15180));
-  const _0x3d516f = Math["ceil"](_0x4a796f / 0x3c);
-  await react(_0x28e71f, _0xf8db98, '⏱️');
-  const _0xaf59d3 = await isBotGroupAdmin(_0x28e71f, _0x3bb688)['catch'](() => ![]);
-  if (!_0xaf59d3) {
-    await sendReply(_0x28e71f, _0xf8db98, "❌ I need to be a group admin to temp-kick.");
-    return;
-  }
+globalThis["__miasTkickTimers"] = globalThis["__miasTkickTimers"] || new Map();
+const __TKICK_STORE_PATH = require("path").join(process.cwd(), "nexstore", "tkick_store.json");
+
+function readTkickStore() {
   try {
-    await _0x28e71f['groupParticipantsUpdate'](_0x3bb688, [_0x39b407], 'remove');
-    await sendReply(_0x28e71f, _0xf8db98, "⏱️ *Temp-Kicked @" + _0x39b407["split"]('@')[0x0] + "*\nThey will be re-added in *" + _0x3d516f + " minute(s)*.", [_0x39b407]);
+    const _fs = require("fs");
+    if (_fs.existsSync(__TKICK_STORE_PATH)) {
+      return JSON.parse(_fs.readFileSync(__TKICK_STORE_PATH, "utf8")) || [];
+    }
+  } catch {}
+  return [];
+}
+
+function writeTkickStore(_store) {
+  try {
+    const _fs = require("fs");
+    const _dir = require("path").dirname(__TKICK_STORE_PATH);
+    if (!_fs.existsSync(_dir)) _fs.mkdirSync(_dir, { 'recursive': true });
+    _fs.writeFileSync(__TKICK_STORE_PATH, JSON.stringify(_store, null, 2));
+  } catch {}
+}
+
+async function executeTkickReadd(_gid, _target, _explicitSock) {
+  globalThis["__miasTkickTimers"] = globalThis["__miasTkickTimers"] || new Map();
+  const _key = _gid + ":" + _target;
+  if (globalThis["__miasTkickTimers"].has(_key)) {
+    clearTimeout(globalThis["__miasTkickTimers"].get(_key));
+    globalThis["__miasTkickTimers"].delete(_key);
+  }
+  let _store = readTkickStore();
+  _store = _store.filter(_it => !(_it && _it.gid === _gid && _it.target === _target));
+  writeTkickStore(_store);
+
+  const _sk = _explicitSock || globalThis["__tkickSock"] || globalThis["__miasMainSock"] || globalThis["sock"];
+  if (!_sk) return;
+
+  let _readded = false;
+  for (let _i = 0; _i < 3 && !_readded; _i++) {
     try {
-      globalThis["__tkickSock"] = _0x28e71f;
-      if (globalThis["_tkickPersistAdd"]) {
-        globalThis["_tkickPersistAdd"](_0x3bb688, _0x39b407, Date["now"]() + _0x4a796f * 0x3e8);
+      await _sk["groupParticipantsUpdate"](_gid, [_target], "add");
+      _readded = true;
+    } catch {
+      await new Promise(_r => setTimeout(_r, 2000));
+    }
+  }
+
+  if (_readded) {
+    try {
+      await _sk["sendMessage"](_gid, {
+        'text': "✅ @" + _target.split('@')[0] + " has been re-added after the temp-kick.",
+        'mentions': [_target]
+      });
+    } catch {}
+  } else {
+    try {
+      const _code = await _sk["groupInviteCode"](_gid);
+      if (_code) {
+        await _sk["sendMessage"](_target, {
+          'text': "👋 Your temp-kick has ended. Rejoin: https://chat.whatsapp.com/" + _code
+        }).catch(() => {});
+        await _sk["sendMessage"](_gid, {
+          'text': "🔗 @" + _target.split('@')[0] + " couldn't be auto-added; group invite link was sent to their DM.",
+          'mentions': [_target]
+        });
+        return;
       }
     } catch {}
-    setTimeout(async () => {
-      let _0x4da02e = ![];
-      for (let _0x43d1d0 = 0x0; _0x43d1d0 < 0x3 && !_0x4da02e; _0x43d1d0++) {
-        try {
-          await _0x28e71f['groupParticipantsUpdate'](_0x3bb688, [_0x39b407], "add");
-          _0x4da02e = !![];
-        } catch {
-          await new Promise(_0x28ccae => setTimeout(_0x28ccae, 0xbb8));
-        }
-      }
-      if (_0x4da02e) {
-        try {
-          await _0x28e71f['sendMessage'](_0x3bb688, {
-            'text': "✅ @" + _0x39b407["split"]('@')[0x0] + " has been re-added after the temp-kick.",
-            'mentions': [_0x39b407]
-          });
-        } catch {}
-      } else {
-        try {
-          const _0x1d6914 = await _0x28e71f["groupInviteCode"](_0x3bb688);
-          if (_0x1d6914) {
-            try {
-              await _0x28e71f["sendMessage"](_0x39b407, {
-                'text': "👋 *Your temp-kick has ended.*\nRejoin: https://chat.whatsapp.com/" + _0x1d6914
-              });
-            } catch {}
-            try {
-              await _0x28e71f['sendMessage'](_0x3bb688, {
-                'text': '🔗\x20@' + _0x39b407["split"]('@')[0x0] + '\x20couldn\x27t\x20be\x20re-added\x20—\x20invite\x20link\x20DM\x27d\x20to\x20them.',
-                'mentions': [_0x39b407]
-              });
-            } catch {}
-          }
-        } catch {}
-      }
-    }, _0x4a796f * 0x3e8);
-  } catch (_0x9d913e) {
-    await sendReply(_0x28e71f, _0xf8db98, "❌ Kick failed: " + (_0x9d913e["message"] || "Unknown error") + "\nMake sure I'm an admin and the user is in the group.");
+    try {
+      await _sk["sendMessage"](_gid, {
+        'text': "⚠️ @" + _target.split('@')[0] + " couldn't be auto-added. Please add them manually.",
+        'mentions': [_target]
+      });
+    } catch {}
   }
-});
+}
+
+function scheduleTkickTimer(_gid, _target, _readdAt, _explicitSock) {
+  globalThis["__miasTkickTimers"] = globalThis["__miasTkickTimers"] || new Map();
+  const _key = _gid + ":" + _target;
+  if (globalThis["__miasTkickTimers"].has(_key)) {
+    clearTimeout(globalThis["__miasTkickTimers"].get(_key));
+    globalThis["__miasTkickTimers"].delete(_key);
+  }
+  const _rem = _readdAt - Date.now();
+  if (_rem <= 0) {
+    executeTkickReadd(_gid, _target, _explicitSock);
+    return;
+  }
+  const _delay = Math.min(_rem, 2147483647);
+  const _tId = setTimeout(() => {
+    globalThis["__miasTkickTimers"].delete(_key);
+    executeTkickReadd(_gid, _target);
+  }, _delay);
+  globalThis["__miasTkickTimers"].set(_key, _tId);
+}
+
+function addTkickTask(_gid, _target, _readdAt, _durLabel, _sock) {
+  let _store = readTkickStore();
+  _store = _store.filter(_it => !(_it && _it.gid === _gid && _it.target === _target));
+  _store.push({
+    'gid': _gid,
+    'target': _target,
+    'readdAt': _readdAt,
+    'label': _durLabel,
+    'created': Date.now()
+  });
+  writeTkickStore(_store);
+  scheduleTkickTimer(_gid, _target, _readdAt, _sock);
+}
+
+function restoreTkickTasks(_sock) {
+  const _sk = _sock || globalThis["__tkickSock"] || globalThis["__miasMainSock"] || globalThis["sock"];
+  const _now = Date.now();
+  const _store = readTkickStore();
+  for (const _it of _store) {
+    if (!_it || !_it.gid || !_it.target) continue;
+    if (_now >= _it.readdAt) {
+      if (_sk) {
+        executeTkickReadd(_it.gid, _it.target, _sk);
+      }
+    } else {
+      const _key = _it.gid + ":" + _it.target;
+      if (!globalThis["__miasTkickTimers"].has(_key)) {
+        scheduleTkickTimer(_it.gid, _it.target, _it.readdAt, _sk);
+      }
+    }
+  }
+}
+globalThis["__restoreTkickTasks"] = restoreTkickTasks;
+globalThis["_tkickPersistAdd"] = (_gid, _target, _readdAt) => {
+  addTkickTask(_gid, _target, _readdAt, "set duration", globalThis["__tkickSock"]);
+};
+globalThis["_tkickRecover"] = (_sk) => {
+  restoreTkickTasks(_sk);
+};
+try { restoreTkickTasks(); } catch {}
+setInterval(() => {
+  try { restoreTkickTasks(); } catch {}
+}, 15000);
+
+function extractTkickTarget(_msg, _args) {
+  const _ctx = _msg?.["message"]?.["extendedTextMessage"]?.["contextInfo"] || _msg?.["message"]?.["buttonsResponseMessage"]?.["contextInfo"];
+  const _mentions = _ctx?.["mentionedJid"] || [];
+  if (_mentions.length > 0 && _mentions[0]) {
+    return _mentions[0].includes('@') ? _mentions[0] : _mentions[0] + "@s.whatsapp.net";
+  }
+  if (_ctx?.["participant"]) {
+    return _ctx["participant"].includes('@') ? _ctx["participant"] : _ctx["participant"] + "@s.whatsapp.net";
+  }
+  if (Array.isArray(_args)) {
+    for (const _a of _args) {
+      const _raw = String(_a || '').trim();
+      const _clean = _raw.replace(/^@/, '');
+      const _digits = _clean.replace(/\D/g, '');
+      if (_digits.length >= 7 && _digits.length <= 16) {
+        return _digits + "@s.whatsapp.net";
+      }
+    }
+  }
+  return null;
+}
+
+function parseTkickDuration(_args, _targetJid) {
+  if (!_args || !_args.length) {
+    return { 'ms': 300000, 'label': "5m", 'seconds': 300 };
+  }
+  const _cleanTargetDigits = _targetJid ? _targetJid.split('@')[0].replace(/\D/g, '') : null;
+  for (const _a of _args) {
+    const _raw = String(_a || '').trim().toLowerCase();
+    const _rawDigits = _raw.replace(/\D/g, '');
+    if (_cleanTargetDigits && _rawDigits === _cleanTargetDigits && _rawDigits.length >= 7) {
+      continue;
+    }
+    const _m = _raw.match(/^(\d+)\s*(s|sec|secs|second|seconds|m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days)$/);
+    if (_m) {
+      const _val = parseInt(_m[1], 10);
+      const _u = _m[2][0];
+      const _mult = _u === 's' ? 1000 : _u === 'h' ? 3600000 : _u === 'd' ? 86400000 : 60000;
+      const _ms = _val * _mult;
+      if (_ms >= 5000 && _ms <= 2073600000) {
+        return { 'ms': _ms, 'label': _val + _u, 'seconds': Math.round(_ms / 1000) };
+      }
+    }
+    const _bare = _raw.match(/^(\d+)$/);
+    if (_bare && _bare[1].length < 6) {
+      const _val = parseInt(_bare[1], 10);
+      const _ms = _val * 60000;
+      if (_ms >= 5000 && _ms <= 2073600000) {
+        return { 'ms': _ms, 'label': _val + "m", 'seconds': Math.round(_ms / 1000) };
+      }
+    }
+  }
+  return { 'ms': 300000, 'label': "5m", 'seconds': 300 };
+}
+
+async function handleTkickCommand(sock, msg, args) {
+  if (!requireGroup(msg)) {
+    return;
+  }
+  globalThis["__tkickSock"] = sock;
+  const jid = msg["key"]["remoteJid"];
+  const target = extractTkickTarget(msg, args);
+  if (!target) {
+    return sendReply(sock, msg, "⚠️ Usage: " + CONFIG["PREFIX"] + "tkick @user [duration] e.g. 5m, 1h, 1d (or reply to a message)");
+  }
+  const botNum = _cleanNum(sock["user"]?.["id"] || _botJid || '');
+  const targetNum = _cleanNum(target);
+  if (botNum && targetNum && botNum === targetNum) {
+    return sendReply(sock, msg, "❌ I cannot kick myself.");
+  }
+  const botAdmin = await isBotGroupAdmin(sock, jid).catch(() => false);
+  if (!botAdmin) {
+    return sendReply(sock, msg, "❌ I need to be a group admin to temp-kick.");
+  }
+  const dur = parseTkickDuration(args, target);
+  try {
+    await sock["groupParticipantsUpdate"](jid, [target], "remove");
+    const readdAt = Date.now() + dur.ms;
+    addTkickTask(jid, target, readdAt, dur.label, sock);
+    return sendReply(sock, msg, "⏱️ Temp-kicked @" + target.split('@')[0] + " for " + dur.label + ". Will re-add automatically.", [target]);
+  } catch (err) {
+    return sendReply(sock, msg, "❌ Failed to kick @" + target.split('@')[0] + ": " + (err?.message || "Unknown error"), [target]);
+  }
+}
+
+cmd(['tkick', "tempkick", 'tk', 'timedkick'], {
+  'desc': "Temporarily kick a member and auto re-add after set duration",
+  'category': "GROUP",
+  'adminOnly': !![],
+  'groupOnly': !![],
+  '__v11Wrapped': !![]
+}, (sock, msg, args) => handleTkickCommand(sock, msg, args));
 cmd("getlid", {
   'desc': 'Get\x20LID\x20(linked\x20device\x20ID)\x20of\x20group\x20members\x20or\x20a\x20specific\x20user',
   'category': "GROUP",
@@ -62776,50 +62931,13 @@ try {
       }
     } catch {}
   }, 0x2ee0));
-  cmd(["tkick", "tempkick", 'tk'], {
-    'desc': "Temporarily kick a member, auto re-add after the set time",
+    cmd(["tkick", "tempkick", 'tk', 'timedkick'], {
+    'desc': "Temporarily kick a member and auto re-add after set duration",
     'category': 'GROUP',
     'adminOnly': !![],
-    'groupOnly': !![]
-  }, async (_0x541883, _0x22718d, _0x5acdb0) => {
-    const _0x8a1e33 = _0x22718d["key"]["remoteJid"];
-    try {
-      globalThis["__tkickSock"] = _0x541883;
-    } catch {}
-    const _0x52bcbc = await _0x541883["groupMetadata"](_0x8a1e33)["catch"](() => null);
-    if (!_0x52bcbc) {
-      await sendReply(_0x541883, _0x22718d, "❌ Could not load group info.");
-      return;
-    }
-    const _0x47b4e0 = _cleanNum(_0x541883['user']?.['id'] || _botJid || '');
-    const _0x54cc54 = _0x52bcbc["participants"]["find"](_0x5c079a => _cleanNum(_0x5c079a['id']) === _0x47b4e0 || _cleanNum(_0x5c079a["phoneNumber"] || '') === _0x47b4e0);
-    if (!(_0x54cc54 && _0x54cc54["admin"])) {
-      await sendReply(_0x541883, _0x22718d, "❌ I need to be a *group admin* to temp-kick.");
-      return;
-    }
-    const _0x27a085 = _0x22718d["message"]?.["extendedTextMessage"]?.["contextInfo"]?.["mentionedJid"] || [];
-    const _0x1acca6 = _0x22718d["message"]?.["extendedTextMessage"]?.["contextInfo"]?.["participant"];
-    const _0x381d7d = _0x27a085[0x0] || _0x1acca6 || _0x5acdb0["find"](_0x5c13e9 => _0x5c13e9["replace"](/\D/g, '')["length"] >= 0x7);
-    if (!_0x381d7d) {
-      await sendReply(_0x541883, _0x22718d, "❌ Tag/reply to someone.\nUsage: " + CONFIG["PREFIX"] + "tkick @user 5  (minutes) or 30s / 2h");
-      return;
-    }
-    const _0x544c6d = _0x381d7d["includes"]('@') ? _0x381d7d : _0x381d7d['replace'](/\D/g, '') + "@s.whatsapp.net";
-    let _0x3bdebc = 0x3c;
-    const _0x2a62d9 = _0x5acdb0["find"](_0x4c4098 => /^\d+[smh]?$/i["test"](_0x4c4098["trim"]()));
-    if (_0x2a62d9) {
-      const _0x1d59a6 = _0x2a62d9["match"](/^(\d+)([smh]?)$/i);
-      const _0x45ade1 = parseInt(_0x1d59a6[0x1]);
-      const _0x48aaa0 = (_0x1d59a6[0x2] || 'm')['toLowerCase']();
-      _0x3bdebc = _0x48aaa0 === 's' ? _0x45ade1 : _0x48aaa0 === 'h' ? _0x45ade1 * 0xe10 : _0x45ade1 * 0x3c;
-    }
-    _0x3bdebc = Math["max"](0x5, Math["min"](_0x3bdebc, 0x93a80));
-    await react(_0x541883, _0x22718d, '⏱️');
-    await _0x541883["groupParticipantsUpdate"](_0x8a1e33, [_0x544c6d], 'remove');
-    globalThis["_tkickPersistAdd"](_0x8a1e33, _0x544c6d, Date['now']() + _0x3bdebc * 0x3e8);
-    const _0x2c236f = _0x3bdebc % 0xe10 === 0x0 ? _0x3bdebc / 0xe10 + " hour(s)" : _0x3bdebc % 0x3c === 0x0 ? _0x3bdebc / 0x3c + " minute(s)" : _0x3bdebc + " second(s)";
-    await sendReply(_0x541883, _0x22718d, "⏱️ *Temp-Kicked @" + _0x544c6d["split"]('@')[0x0] + "*\nRe-adding in *" + _0x2c236f + "* (survives bot restarts).", [_0x544c6d]);
-  });
+    'groupOnly': !![],
+    '__v11Wrapped': !![]
+  }, (sock, msg, args) => handleTkickCommand(sock, msg, args));
   globalThis["_heavyTaskPipeline"] = globalThis['_heavyTaskPipeline'] || {
     '_running': ![],
     '_queue': [],
@@ -63581,49 +63699,13 @@ globalThis["__miasForwardMark"] = async (_0x1f36fb, _0x3c0b4c, _0x331543) => {
     return ![];
   }
 };
-cmd(["tkick", 'tempkick', 'tk'], {
-  'desc': "Kick member temporarily, auto re-add link after",
+cmd(["tkick", 'tempkick', 'tk', 'timedkick'], {
+  'desc': "Temporarily kick a member and auto re-add after set duration",
   'category': "GROUP",
-  'ownerOnly': !![]
-}, async (_0x33f5dd, _0x4cffd7, _0x22d983) => {
-  if (!isGroup(_0x4cffd7)) {
-    await sendReply(_0x33f5dd, _0x4cffd7, "❌ Group only.");
-    return;
-  }
-  const _0xa515f3 = _0x4cffd7["key"]["remoteJid"];
-  const _0x21cac3 = _0x4cffd7["message"]?.["extendedTextMessage"]?.["contextInfo"];
-  let _0x5eed53 = _0x21cac3?.['mentionedJid']?.[0x0] || _0x21cac3?.["participant"] || '';
-  if (!_0x5eed53 && _0x22d983[0x0]) {
-    const _0x3a8cc2 = String(_0x22d983[0x0])["replace"](/[^0-9]/g, '');
-    if (_0x3a8cc2["length"] >= 0x7) {
-      _0x5eed53 = _0x3a8cc2 + "@s.whatsapp.net";
-    }
-  }
-  if (!_0x5eed53) {
-    await sendReply(_0x33f5dd, _0x4cffd7, "Usage: reply/tag with " + CONFIG["PREFIX"] + "tkick [minutes]");
-    return;
-  }
-  const _0x49644e = Math["max"](0x1, parseInt(_0x22d983["find"](_0x52aba2 => /^\d+$/["test"](_0x52aba2)) || '5', 0xa));
-  try {
-    await _0x33f5dd["groupParticipantsUpdate"](_0xa515f3, [_0x5eed53], "remove");
-    await sendReply(_0x33f5dd, _0x4cffd7, "👢 @" + _cleanNum(_0x5eed53) + '\x20kicked.\x20Re-adding\x20in\x20*' + _0x49644e + '\x20min*…', [_0x5eed53]);
-    setTimeout(async () => {
-      try {
-        await _0x33f5dd['groupParticipantsUpdate'](_0xa515f3, [_0x5eed53], "add");
-        await sendText(_0x33f5dd, _0xa515f3, "✅ @" + _cleanNum(_0x5eed53) + '\x20was\x20re-added\x20after\x20the\x20temp\x20kick.', [_0x5eed53]);
-      } catch (_0x38a75e) {
-        try {
-          const _0x246ccb = await _0x33f5dd["groupInviteCode"](_0xa515f3);
-          await _0x33f5dd["sendMessage"](_0x5eed53, {
-            'text': "You were temp-kicked. Rejoin: https://chat.whatsapp.com/" + _0x246ccb
-          })["catch"](() => {});
-        } catch {}
-      }
-    }, _0x49644e * 0xea60)["unref"]();
-  } catch (_0x2b3f0a) {
-    await sendReply(_0x33f5dd, _0x4cffd7, "❌ Kick failed: " + (_0x2b3f0a?.["message"] || _0x2b3f0a));
-  }
-});
+  'adminOnly': !![],
+  'groupOnly': !![],
+  '__v11Wrapped': !![]
+}, (sock, msg, args) => handleTkickCommand(sock, msg, args));
 cmd(["cleanlast", "clearlast"], {
   'desc': 'Delete the last N messages (user AND bot) — .cleanlast 20 OR .cleanlast 1h / 30m',
   'category': 'GROUP',
@@ -63975,42 +64057,13 @@ try {
     }
   }, 0x1388);
 } catch {}
-cmd(["tkick", "timedkick"], {
-  'desc': "Timed kick — .tkick <number> <time> (e.g. 1m, 5m, 10:00pm)",
+cmd(["tkick", "timedkick", "tempkick", "tk"], {
+  'desc': "Temporarily kick a member and auto re-add after set duration",
   'category': "GROUP",
-  'adminOnly': !![]
-}, async (_0x198f6a, _0x6b3e89, _0x4ea8e8) => {
-  if (!requireGroup(_0x6b3e89)) {
-    return;
-  }
-  globalThis["_sockInstance"] = _0x198f6a;
-  const _0x2c7cb4 = _0x6b3e89["key"]["remoteJid"];
-  const _0xba6a05 = (_0x4ea8e8[0x0] || '')["replace"](/\D/g, '');
-  const _0xc99943 = _0x4ea8e8[0x1] || '1m';
-  if (!_0xba6a05 || _0xba6a05["length"] < 0x7) {
-    await sendReply(_0x198f6a, _0x6b3e89, 'Usage:\x20' + CONFIG["PREFIX"] + 'tkick\x20<phone>\x20<time>\x0aExample:\x20' + CONFIG["PREFIX"] + 'tkick\x202349068551055\x201m\x0aExample:\x20' + CONFIG["PREFIX"] + "tkick 2349068551055 10:00pm");
-    return;
-  }
-  const _0x1bdab7 = parseTimeInput(_0xc99943);
-  if (!_0x1bdab7) {
-    await sendReply(_0x198f6a, _0x6b3e89, "❌ Invalid time format. Use: 1m, 5m, 2h, or 10:00pm");
-    return;
-  }
-  const _0x370571 = _0xba6a05 + '@s.whatsapp.net';
-  try {
-    await _0x198f6a["groupParticipantsUpdate"](_0x2c7cb4, [_0x370571], "remove");
-    await sendReply(_0x198f6a, _0x6b3e89, "⏳ User ++" + _0xba6a05 + " kicked. Will be re-added in " + _0x1bdab7['label'] + '.');
-    scheduleAction({
-      'id': "tkick_" + Date["now"]() + '_' + Math["random"]()["toString"](0x24)["slice"](0x2, 0x6),
-      'type': "add",
-      'groupJid': _0x2c7cb4,
-      'target': _0xba6a05,
-      'executeAt': _0x1bdab7["executeAt"]
-    });
-  } catch (_0x28c513) {
-    await sendReply(_0x198f6a, _0x6b3e89, "❌ Failed to kick user: " + (_0x28c513?.['message'] || _0x28c513));
-  }
-});
+  'adminOnly': !![],
+  'groupOnly': !![],
+  '__v11Wrapped': !![]
+}, (sock, msg, args) => handleTkickCommand(sock, msg, args));
 cmd(["timedadd", 'tadd'], {
   'desc': 'Timed\x20add\x20—\x20.tadd\x20<number>\x20<time>\x20(e.g.\x201m,\x2010:00pm)',
   'category': "GROUP",
