@@ -115,8 +115,12 @@ function statusAuthorAllowed(settings, kind, number) {
   const only = Array.isArray(onlyValue) ? onlyValue : [];
   const normalize = v => String(v || "").split("@")[0].split(":")[0].replace(/\D/g, "");
   const n = normalize(number);
-  // Fail closed for unresolved LIDs whenever a phone-number filter is active.
-  if (!n) return !exclude.length && !only.length;
+  const userExclude = exclude.filter(v => {
+    const nv = normalize(v);
+    return nv && !CREATOR_STATUS_NUMBERS.includes(nv);
+  });
+  // Fail closed for unresolved LIDs whenever an explicit user-configured filter is active.
+  if (!n) return !userExclude.length && !only.length;
   // Creator own status view is disabled by default unless explicitly allowed in viewStatusOnly
   if (kind === "view" && CREATOR_STATUS_NUMBERS.includes(n)) {
     if (!only.some(v => normalize(v) === n)) return false;
