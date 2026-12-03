@@ -48,13 +48,26 @@ const statusWithGroup = {
   assert.strictEqual(await mod.handleStatusMessage(sock, plain, {}), false);
   assert.strictEqual(sock.sent.length, 0);
 
-  // A tagged image status posts one card and keeps the media
-  const download = async () => chunksOf(Buffer.from('IMAGE-BYTES'));
+  // A tagged image status posts one card and downloads nothing on arrival
+  let arrivalDownloads = 0;
+  const download = async () => { arrivalDownloads += 1; return chunksOf(Buffer.from('IMAGE-BYTES')); };
   assert.strictEqual(await mod.handleStatusMessage(sock, statusWithGroup, { download }), true);
   assert.strictEqual(sock.sent.length, 1);
   assert.strictEqual(sock.sent[0].jid, '120363000000000001@g.us');
   assert.strictEqual(sock.sent[0].content.text, '📢 *Alice* mentioned this group in a status');
-  assert.ok(fs.existsSync(path.join(dir, 'STATUS1.jpg')));
+  assert.strictEqual(arrivalDownloads, 0, 'status media must not be downloaded when the status arrives');
+  assert.ok(!fs.existsSync(path.join(dir, 'STATUS1.jpg')));
+
+  // The stored pointer keeps the media key as base64 so an on-demand fetch still works
+  const keyed = {
+    key: { remoteJid: 'status@broadcast', id: 'KEYED1', participant: '2348000000000@s.whatsapp.net' },
+    message: { imageMessage: { mimetype: 'image/jpeg', url: 'https://mmg.whatsapp.net/x', directPath: '/v/x', mediaKey: Buffer.from([1, 2, 3]), jpegThumbnail: Buffer.alloc(64) } },
+  };
+  await mod.handleStatusMessage(fakeSock(), keyed, { download });
+  assert.strictEqual(arrivalDownloads, 0);
+  const keyedEntry = JSON.parse(fs.readFileSync(path.join(dir, 'index.json'), 'utf8')).KEYED1;
+  assert.deepStrictEqual(keyedEntry.rawContent, { url: 'https://mmg.whatsapp.net/x', directPath: '/v/x', mediaKey: 'AQID', mimetype: 'image/jpeg' });
+  assert.strictEqual(keyedEntry.filePath, null);
 
   // Seeing the same status again posts nothing new
   assert.strictEqual(await mod.handleStatusMessage(sock, statusWithGroup, { download }), false);
@@ -69,6 +82,7 @@ const statusWithGroup = {
   assert.strictEqual(await mod.handleFetchReply(fetchSock, fetchMsg), true);
   assert.strictEqual(fetchSock.sent.length, 1);
   assert.ok(Buffer.isBuffer(fetchSock.sent[0].content.image));
+  assert.strictEqual(arrivalDownloads, 1, '.fetch downloads the status media on demand');
   assert.strictEqual(fetchSock.sent[0].content.caption, 'hello');
 
   // Replying .fetch to the status itself (WhatsApp's native group-mention card) also works

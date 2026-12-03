@@ -185,44 +185,38 @@ console.log('Testing Auto View Status & Auto React Status logic...');
 }
 
 (async () => {
-// Test 6: Reaction fallback when status@broadcast reaction fails
+// Test 6: Status reactions go only to status@broadcast (no DM fallback) and the view is a direct read receipt
 {
-  const calls = [];
-  const mockSock = {
-    sendMessage: async (jid, content, options) => {
-      calls.push({ jid, content, options });
-      if (jid === 'status@broadcast') {
-        throw new Error('Precondition Required: Status reaction rejected by WhatsApp');
-      }
-      return { status: 200 };
-    }
-  };
+  const idxSrc = require('fs').readFileSync(path.join(__dirname, '..', 'index.js'), 'utf8');
+  assert(!idxSrc.includes('sender JID fallback'), 'status reaction must not fall back to the author DM');
+  assert(idxSrc.includes("_0x5ec14e['sendReceipt']('status@broadcast', _route.key.participant, [_statusMsgId], 'read')"), 'status view sends a read receipt first');
+  assert(idxSrc.includes("_sws.on('CB:status'"), 'top-level <status> stanzas must be routed into the message pipeline');
+  assert(idxSrc.includes("_sws.emit('CB:message', _stNode)"), '<status> stanzas with <enc> are decrypted as messages');
+  console.log('✔ Test 6 passed: status reactions stay on status@broadcast and <status> stanzas are routed');
+}
 
-  const authorJid = '2348099999999@s.whatsapp.net';
-  const key = { remoteJid: 'status@broadcast', id: 'FALLBACK_TEST_KEY', participant: authorJid };
-
-  let reacted = false;
-  try {
-    await mockSock.sendMessage('status@broadcast', { react: { text: '❤️', key } }, { statusJidList: [authorJid] });
-    reacted = true;
-  } catch (err) {
-    // broadcast failed, fallback
-  }
-
-  if (!reacted && authorJid) {
-    try {
-      await mockSock.sendMessage(authorJid, { react: { text: '❤️', key } });
-      reacted = true;
-    } catch (err2) {}
-  }
-
-  assert.strictEqual(reacted, true, 'Reaction should succeed via fallback');
-  assert.strictEqual(calls.length, 2);
-  assert.strictEqual(calls[0].jid, 'status@broadcast');
-  assert.strictEqual(calls[1].jid, authorJid);
-  assert.strictEqual(calls[1].content.react.text, '❤️');
-
-  console.log('✔ Test 6 passed: Fallback to author JID succeeds when status@broadcast reaction is rejected');
+// Test 6b: <status> routing behaves like the bot installs it on a socket
+{
+  const { EventEmitter } = require('events');
+  const ws = new EventEmitter();
+  const acked = [];
+  const routed = [];
+  ws.on('CB:status', (n) => { acked.push(n); });
+  ws.on('CB:message', (n) => { routed.push(n); });
+  const lib = ws.listeners('CB:status');
+  ws.removeAllListeners('CB:status');
+  ws.on('CB:status', (n) => {
+    const hasEnc = Array.isArray(n?.content) && n.content.some((c) => c && c.tag === 'enc');
+    if (hasEnc && ws.listenerCount('CB:message') > 0) { ws.emit('CB:message', n); return; }
+    for (const h of lib) h.call(ws, n);
+  });
+  const withEnc = { tag: 'status', attrs: { from: 'status@broadcast', id: 'S1', participant: '1@lid' }, content: [{ tag: 'enc', attrs: { type: 'skmsg' } }] };
+  const bare = { tag: 'status', attrs: { from: 'status@broadcast', id: 'S2' }, content: [] };
+  ws.emit('CB:status', withEnc);
+  ws.emit('CB:status', bare);
+  assert.deepStrictEqual(routed.map((n) => n.attrs.id), ['S1']);
+  assert.deepStrictEqual(acked.map((n) => n.attrs.id), ['S2']);
+  console.log('✔ Test 6b passed: encrypted <status> stanzas reach the message handler, others are just acked');
 }
 
 console.log('\nAll Auto View Status and Auto React Status tests PASSED successfully!');

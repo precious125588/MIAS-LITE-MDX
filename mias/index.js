@@ -1273,6 +1273,36 @@ globalThis["__miasInstallProfilePicShim"] = __miasInstallProfilePicShim;
 const _origMakeWASocket = makeWASocket;
 makeWASocket = function __wrappedMakeWASocket(_0x277d1d) {
   const _0x3636e4 = _origMakeWASocket(_0x277d1d);
+  // WhatsApp now delivers contacts' statuses as a top-level <status> stanza instead of
+  // <message from="status@broadcast">. The Baileys fork only ACKs that stanza and drops
+  // its content, so auto view/react never saw those statuses. A <status> carrying an
+  // <enc> payload goes through the normal message pipeline (decrypt, ack class="status",
+  // receipt, messages.upsert); anything else keeps the library's plain ack.
+  try {
+    const _sws = _0x3636e4?.['ws'];
+    if (_sws && typeof _sws.on === 'function' && typeof _sws.listeners === 'function' && !_sws.__miasStatusStanzaRoute) {
+      _sws.__miasStatusStanzaRoute = true;
+      const _libStatusHandlers = _sws.listeners('CB:status');
+      _sws.removeAllListeners('CB:status');
+      _sws.on('CB:status', _stNode => {
+        const _hasEnc = Array.isArray(_stNode?.content) && _stNode.content.some(_c => _c && _c.tag === 'enc');
+        if (_hasEnc && _sws.listenerCount('CB:message') > 0) {
+          _sws.emit('CB:message', _stNode);
+          return;
+        }
+        for (const _h of _libStatusHandlers) {
+          try {
+            const _r = _h.call(_sws, _stNode);
+            if (_r && typeof _r.catch === 'function') _r.catch(() => {});
+          } catch {}
+        }
+      });
+    }
+  } catch (_stRouteErr) {
+    try {
+      console['log']("[status-route] install failed:", _stRouteErr?.['message'] || _stRouteErr);
+    } catch {}
+  }
   try {
     globalThis['__miasMainSock'] = _0x3636e4;
     globalThis["sock"] = _0x3636e4;
@@ -4752,7 +4782,7 @@ async function connectToWA(_0x4ec381 = ![]) {
                 const _0x1f1f94 = _stdJid || _rawPart;
                 const _0x1e21e3 = _stdJid ? _cleanNum(_stdJid) : (_573f01 && !_573f01.endsWith('@lid')) ? _cleanNum(_573f01) : (_rawPart && !_rawPart.endsWith('@lid')) ? _cleanNum(_rawPart) : '';
                 const _statusPushName = String(_0x1b3ecb?.pushName || _0x1b3ecb?.verifiedBizName || '').trim();
-                // Status card storage downloads media; it runs only after view/react so they never wait on a download.
+                // Status card indexing stores only the media pointer (no download); it runs after view/react.
                 const _startStatusCard = () => {
                   try {
                     require("../lib/statusGroupCard.cjs").handleStatusMessage(_0x5ec14e, _0x1b3ecb, {
@@ -4824,20 +4854,22 @@ async function connectToWA(_0x4ec381 = ![]) {
                   if (_0x5ec14e['__retired'] || !_cur?.['viewStatus'] || !_0x43dca8['statusAuthorAllowed'](_cur, 'view', _0x1e21e3)) {
                     return;
                   }
+                  // A direct 'read' receipt is what WhatsApp sends when a status is opened; it skips the
+                  // privacy lookup readMessages does (which downgrades to read-self when read receipts are off).
                   for (const _route of _statusRoutes) {
                     try {
-                      await _statusTimed(_0x5ec14e['readMessages']([_route.key]), 15000, 'status view');
-                      console.log('[autoview] Viewed status ' + _statusMsgId + ' from ' + _0x1f1f94);
-                      return;
-                    } catch (_vErr1) {
-                      console.warn('[autoview] readMessages failed (' + _route.key.participant + '):', _vErr1?.message || _vErr1);
-                    }
-                    try {
                       if (typeof _0x5ec14e['sendReceipt'] === 'function') {
-                        await _statusTimed(_0x5ec14e['sendReceipt']('status@broadcast', _route.key.participant, [_statusMsgId], 'read'), 15000, 'status receipt');
-                        console.log('[autoview] Viewed status ' + _statusMsgId + ' via read receipt');
+                        await _statusTimed(_0x5ec14e['sendReceipt']('status@broadcast', _route.key.participant, [_statusMsgId], 'read'), 10000, 'status receipt');
+                        console.log('[autoview] Viewed status ' + _statusMsgId + ' from ' + _0x1f1f94);
                         return;
                       }
+                    } catch (_vErr1) {
+                      console.warn('[autoview] read receipt failed (' + _route.key.participant + '):', _vErr1?.message || _vErr1);
+                    }
+                    try {
+                      await _statusTimed(_0x5ec14e['readMessages']([_route.key]), 10000, 'status view');
+                      console.log('[autoview] Viewed status ' + _statusMsgId + ' from ' + _0x1f1f94 + ' (readMessages)');
+                      return;
                     } catch (_vErr2) {
                       console.error('[autoview] Failed to read status ' + _statusMsgId + ':', _vErr2?.message || _vErr2);
                     }
@@ -4876,20 +4908,8 @@ async function connectToWA(_0x4ec381 = ![]) {
                       console.warn('[autoreact] status reaction failed (' + _route.key.participant + '):', _rErr?.message || _rErr);
                     }
                   }
-                  if (_0x1f1f94) {
-                    try {
-                      await _statusTimed(_0x5ec14e['sendMessage'](_0x1f1f94, {
-                        'react': {
-                          'text': _reactEmoji,
-                          'key': _0x1b3ecb['key'] || _statusKey
-                        }
-                      }), 15000, 'sender reaction fallback');
-                      console.log('[autoreact] Reacted ' + _reactEmoji + ' to status ' + _statusMsgId + ' via sender JID fallback (' + _0x1f1f94 + ')');
-                      return;
-                    } catch (_rErr2) {
-                      console.error('[autoreact] sender JID reaction failed:', _rErr2?.message || _rErr2);
-                    }
-                  }
+                  // No DM fallback: a status reaction only exists on status@broadcast. Sending it to the
+                  // author's chat shows nothing on the status and just adds junk sends.
                   console.error('[autoreact] Could not react to status ' + _statusMsgId + ' from ' + _0x1f1f94);
                 };
                 const _canView = _0x3fb4e2?.['viewStatus'] && !_0x72b4b2 && !_0x8c1cca;
