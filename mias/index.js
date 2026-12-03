@@ -9771,12 +9771,15 @@ const _sendVcardStatusReply = async (_0x10f913, _0x414ea6, _0x138df9, _0x2885d9 
     'key': {
       'fromMe': ![],
       'participant': '0@s.whatsapp.net',
-      'remoteJid': "status@broadcast"
+      'remoteJid': "status@broadcast",
+      // iOS WhatsApp drops quoted cards that have no stanzaId; Android tolerates it.
+      'id': '3EB0' + require('crypto').randomBytes(8).toString('hex').toUpperCase()
     },
     'message': {
       'contactMessage': {
         'displayName': String(_0x1383e9),
-        'vcard': 'BEGIN:VCARD\x0aVERSION:3.0\x0aN:XL;' + _0x53e964 + ",;;;\nFN:" + _0x53e964 + ",\nitem1.TEL;waid=" + _0x23fbd7 + "\nitem1.X-ABLabel:WhatsApp" + (_0x1558b0 ? '\x0aPHOTO;ENCODING=b;TYPE=JPEG:' + _0x1558b0['toString']('base64') : '') + '\x0aEND:VCARD',
+        // iOS needs a valid vCard: TEL must carry a value, no stray commas, no huge inline PHOTO (jpegThumbnail shows the DP).
+        'vcard': 'BEGIN:VCARD\x0aVERSION:3.0\x0aN:;' + escapeVcardName(_0x53e964) + ";;;\nFN:" + escapeVcardName(_0x53e964) + "\nitem1.TEL;type=CELL;type=VOICE;waid=" + _0x23fbd7 + ':+' + _0x23fbd7 + "\nitem1.X-ABLabel:WhatsApp" + '\x0aEND:VCARD',
         ...(_0x1558b0 ? {
           'jpegThumbnail': _0x1558b0
         } : {})
