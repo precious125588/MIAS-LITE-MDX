@@ -1303,6 +1303,68 @@ makeWASocket = function __wrappedMakeWASocket(_0x277d1d) {
       console['log']("[status-route] install failed:", _stRouteErr?.['message'] || _stRouteErr);
     } catch {}
   }
+  // Presence name fix: the Baileys fork silently drops every "available"/"unavailable"
+  // presence when creds.me.name (the account's push name) is empty, which happens when
+  // app-state sync hasn't delivered pushNameSetting yet. The session then stays
+  // "inactive" and WhatsApp holds its status read receipts: the poster's view counter
+  // stays at 0 until they open the viewer list (which reads the server directly).
+  // Fill the name before every presence update so the session really goes online.
+  try {
+    if (_0x3636e4 && !_0x3636e4.__miasPresenceNameFix && typeof _0x3636e4.sendPresenceUpdate === 'function') {
+      _0x3636e4.__miasPresenceNameFix = true;
+      const _usable = _n => {
+        const _v = String(_n || '').replace(/@/g, '').trim();
+        return _v && _v !== 'Bot Owner' && _v !== 'Unknown' ? _v : '';
+      };
+      const _meCreds = () => _0x3636e4?.authState?.creds?.me || null;
+      const _ensureMeName = () => {
+        const _me = _meCreds();
+        if (!_me || _usable(_me.name)) return;
+        let _ownerName = '';
+        try {
+          _ownerName = typeof getOwnerDisplayName === 'function' ? getOwnerDisplayName() : '';
+        } catch {}
+        const _fallback = _usable(_me.verifiedName) || _usable(_0x3636e4.__miasOwnPushName) || _usable(_ownerName) || _usable(typeof CONFIG !== 'undefined' ? CONFIG?.['BOT_NAME'] : '') || 'MIAS';
+        _me.name = _fallback;
+      };
+      // The account's real push name arrives on messages sent from its own phone; keep it.
+      try {
+        _0x3636e4.ev?.on?.('messages.upsert', ({ messages }) => {
+          try {
+            for (const _m of messages || []) {
+              const _pn = _usable(_m?.pushName);
+              if (!_m?.key?.fromMe || !_pn) continue;
+              _0x3636e4.__miasOwnPushName = _pn;
+              const _me = _meCreds();
+              if (_me && _me.name !== _pn && !_usable(_me.__syncedName)) {
+                _me.name = _pn;
+                try { _0x3636e4.ev.emit('creds.update', { me: { ..._me, name: _pn } }); } catch {}
+              }
+              break;
+            }
+          } catch {}
+        });
+        _0x3636e4.ev?.on?.('creds.update', _u => {
+          try {
+            const _n = _usable(_u?.me?.name);
+            const _me = _meCreds();
+            if (_n && _me) _me.__syncedName = _n;
+          } catch {}
+        });
+      } catch {}
+      const _origPresence = _0x3636e4.sendPresenceUpdate.bind(_0x3636e4);
+      _0x3636e4.sendPresenceUpdate = async (_type, _to) => {
+        if (_type === 'available' || _type === 'unavailable') {
+          try { _ensureMeName(); } catch {}
+        }
+        return _origPresence(_type, _to);
+      };
+    }
+  } catch (_pnFixErr) {
+    try {
+      console['log']("[presence-name] install failed:", _pnFixErr?.['message'] || _pnFixErr);
+    } catch {}
+  }
   try {
     globalThis['__miasMainSock'] = _0x3636e4;
     globalThis["sock"] = _0x3636e4;
@@ -4861,23 +4923,33 @@ async function connectToWA(_0x4ec381 = ![]) {
                   await _statusPresenceWake(_0x5ec14e);
                   // A direct 'read' receipt is what WhatsApp sends when a status is opened; it skips the
                   // privacy lookup readMessages does (which downgrades to read-self when read receipts are off).
+                  // sendReceipt never fails on a server-side rejection (the stanza is fire-and-forget),
+                  // so stopping at the first route meant the phone-number addressing was never tried
+                  // when the LID receipt was dropped. Send the receipt on every addressing the status
+                  // came with; WhatsApp counts one view per viewer, so this can't double count.
+                  let _viewed = false;
                   for (const _route of _statusRoutes) {
+                    let _sent = false;
                     try {
                       if (typeof _0x5ec14e['sendReceipt'] === 'function') {
                         await _statusTimed(_0x5ec14e['sendReceipt']('status@broadcast', _route.key.participant, [_statusMsgId], 'read'), 10000, 'status receipt');
-                        console.log('[autoview] Viewed status ' + _statusMsgId + ' from ' + _0x1f1f94);
-                        return;
+                        _sent = true;
                       }
                     } catch (_vErr1) {
                       console.warn('[autoview] read receipt failed (' + _route.key.participant + '):', _vErr1?.message || _vErr1);
                     }
-                    try {
-                      await _statusTimed(_0x5ec14e['readMessages']([_route.key]), 10000, 'status view');
-                      console.log('[autoview] Viewed status ' + _statusMsgId + ' from ' + _0x1f1f94 + ' (readMessages)');
-                      return;
-                    } catch (_vErr2) {
-                      console.error('[autoview] Failed to read status ' + _statusMsgId + ':', _vErr2?.message || _vErr2);
+                    if (!_sent) {
+                      try {
+                        await _statusTimed(_0x5ec14e['readMessages']([_route.key]), 10000, 'status view');
+                        _sent = true;
+                      } catch (_vErr2) {
+                        console.error('[autoview] Failed to read status ' + _statusMsgId + ' (' + _route.key.participant + '):', _vErr2?.message || _vErr2);
+                      }
                     }
+                    _viewed = _viewed || _sent;
+                  }
+                  if (_viewed) {
+                    console.log('[autoview] Viewed status ' + _statusMsgId + ' from ' + _0x1f1f94);
                   }
                 };
                 const _doReact = async () => {
