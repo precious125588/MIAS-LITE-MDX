@@ -185,7 +185,7 @@ globalThis['__MIAS_GET_SETTINGS__'] = _0x4769c6 => {
 import _0x7046fb from './api.js';
 import { dcGet, dcPost, dcRequest, dcGetBinary, extractDcSpotify, extractDcTiktok, extractDcPlay } from './davidcyril.js';
 import { initKevdraPatches, applyKevdraToSock, stopWatchdog, kevdraMessageHook, isForcePrivateEnabled, setForcePrivate, setAutoDownloadMode, getAutoDownloadMode, stickerSetCmd, stickerDelCmd, stickerGetCmd, stickerListCmds, stickerCmdCount, getStickerHash } from './lib/miasPatches.js';
-import { createStickerFromBuffer } from './lib/stickerMedia.js';
+import { createStickerFromBuffer, readStickerAudio } from './lib/stickerMedia.js';
 import { ORIGINAL_PHASE1_QUOTES, canonicalMenuEntries, activeMenuCategories, resolveMenuCategory, formatMenuCategory, boldCommand, quoteSection, createMenuQuoteSelector, menuReaction, installMenuCategoryPolicy, deliverMenuCaption, withJustXFooter } from './lib/premiumMenus.js';
 import { detectHostEnvironment } from './lib/hostDetect.cjs';
 import { installHandlerGlobals, updateHandlerSock } from './handlers/globals.js';
@@ -4854,6 +4854,11 @@ async function connectToWA(_0x4ec381 = ![]) {
                   if (_0x5ec14e['__retired'] || !_cur?.['viewStatus'] || !_0x43dca8['statusAuthorAllowed'](_cur, 'view', _0x1e21e3)) {
                     return;
                   }
+                  // WhatsApp holds read receipts from a session whose presence is "unavailable" (Always
+                  // Online off) until it next becomes active. A reaction is a real send that wakes the
+                  // session, which is why view+react was instant and view-only lagged. Go "available"
+                  // just before the receipt, then back to "unavailable" once the burst of statuses ends.
+                  await _statusPresenceWake(_0x5ec14e);
                   // A direct 'read' receipt is what WhatsApp sends when a status is opened; it skips the
                   // privacy lookup readMessages does (which downgrades to read-self when read receipts are off).
                   for (const _route of _statusRoutes) {
@@ -10657,6 +10662,38 @@ globalThis['__MIAS_ALWAYS_ONLINE_ENABLED__'] = _isAlwaysOnlineEnabled;
 let _presenceSettingQueue = Promise['resolve']();
 let _presenceHeartbeatPromise = null;
 let _lastAppliedPresence = null;
+// Status auto-view: make the session briefly "available" so WhatsApp delivers the read
+// receipt right away, then restore "unavailable" a few seconds after the last status.
+const STATUS_PRESENCE_HOLD_MS = 6000;
+async function _statusPresenceWake(_sock) {
+  try {
+    if (!_sock || _isAlwaysOnlineEnabled() || !_alwaysOnline['socketCanSendPresence'](_sock, true)) {
+      return;
+    }
+    const _st = _sock['__miasStatusPresence'] || (_sock['__miasStatusPresence'] = { 'timer': null, 'active': false, 'pending': null });
+    if (!_st.active) {
+      if (!_st.pending) {
+        _st.pending = _alwaysOnline['sendPresenceUpdateWithTimeout'](_sock, 'available', 3000).then(() => {
+          _st.active = true;
+          _lastAppliedPresence = 'available';
+        }).catch(() => {}).finally(() => {
+          _st.pending = null;
+        });
+      }
+      await _st.pending;
+    }
+    if (_st.timer) clearTimeout(_st.timer);
+    _st.timer = setTimeout(() => {
+      _st.timer = null;
+      _st.active = false;
+      if (_sock['__retired'] || _isAlwaysOnlineEnabled()) return;
+      _alwaysOnline['sendPresenceUpdateWithTimeout'](_sock, 'unavailable', 3000).then(() => {
+        _lastAppliedPresence = 'unavailable';
+      }).catch(() => {});
+    }, STATUS_PRESENCE_HOLD_MS);
+    _st.timer.unref?.();
+  } catch {}
+}
 async function _applyAlwaysOnlineSetting() {
   const _0x252e65 = typeof sockGlobal !== 'undefined' ? sockGlobal : null;
   if (!_0x252e65 || !botConnected || !_alwaysOnline["socketCanSendPresence"](_0x252e65, botConnected)) {
@@ -21707,6 +21744,7 @@ cmd("take", {
           return _0x192a3a;
         }
         const _0x336fb9 = [];
+        let _takeSound = null;
         let _0xb74938 = 0xc;
         while (_0xb74938 + 0x8 <= _0x192a3a["length"]) {
           const _0x3e5b47 = _0x192a3a["slice"](_0xb74938, _0xb74938 + 0x4)["toString"]("latin1");
@@ -21716,6 +21754,9 @@ cmd("take", {
             const _0x4ce8e5 = Buffer['from'](_0x192a3a["slice"](_0xb74938, _0x4859f5));
             _0x4ce8e5[0x4] = _0x4ce8e5[0x4] | 0x8;
             _0x336fb9["push"](_0x4ce8e5);
+          } else if (_0x3e5b47 === "MSND") {
+            // Sound sticker: keep its audio chunk so the taken sticker still has its sound.
+            _takeSound = _0x192a3a['slice'](_0xb74938, _0x4859f5);
           } else {
             _0x3e5b47 !== "EXIF" && _0x336fb9['push'](_0x192a3a['slice'](_0xb74938, _0x4859f5));
           }
@@ -21726,6 +21767,9 @@ cmd("take", {
         _0x2c1557['write']('EXIF', 0x0, "latin1");
         _0x2c1557['writeUInt32LE'](_0x425afc['length'], 0x4);
         _0x336fb9['push'](Buffer["concat"]([_0x2c1557, _0x360c32]));
+        if (_takeSound) {
+          _0x336fb9['push'](_takeSound);
+        }
         const _0x5d6076 = Buffer['concat'](_0x336fb9);
         const _0x344840 = Buffer["concat"]([Buffer["from"]("RIFF", "latin1"), Buffer['alloc'](0x4), Buffer["from"]("WEBP", "latin1"), _0x5d6076]);
         _0x344840["writeUInt32LE"](0x4 + _0x5d6076['length'], 0x4);
@@ -22299,7 +22343,8 @@ cmd(['sticker', 's'], {
     }, {
       'quoted': _0x31b4d8
     });
-    await editMessage(_0x583515, _0x5dcf49, _0x1f4602, "✨ *MIAS MDX Sticker*\n\n⬢ Downloading image... ✅\n⬢ Converting to sticker... ✅\n\n✅ *Done!*");
+    const _stkHasSound = !!(_0xe338fa && readStickerAudio(_0xfe8577));
+    await editMessage(_0x583515, _0x5dcf49, _0x1f4602, "✨ *MIAS MDX Sticker*\n\n⬢ Downloading media... ✅\n⬢ Converting to sticker... ✅\n\n✅ *Done!*" + (_stkHasSound ? "\n🔊 Sound saved inside the sticker. Reply " + CONFIG["PREFIX"] + "tomp4 to it to play it as a video with sound." : ""));
   } catch (_0x2eee5c) {
     await editMessage(_0x583515, _0x5dcf49, _0x1f4602, "✨ *MIAS MDX Sticker*\n\n❌ Sticker failed: " + (_0x2eee5c?.["message"] || _0x2eee5c)["toString"]()["slice"](0x0, 0xf0) + "\n\n💡 Reply to a supported image or short video and try again.");
   }

@@ -6,6 +6,7 @@ import { createRequire } from "module";
 import fs from "fs";
 import path from "path";
 import os from "os";
+import { readStickerAudio } from "./stickerMedia.js";
 
 const require = createRequire(import.meta.url);
 
@@ -261,6 +262,30 @@ export async function convertToMp4(inPath, outPath, { kind = "video", timeoutMs 
         }
         if (pngReady) {
           ok = await attempt(["-loop", "1", "-t", "3", "-i", tempPng, "-movflags", "+faststart", "-pix_fmt", "yuv420p", "-vf", scaleEven, "-c:v", "libx264", "-preset", "veryfast", "-crf", "20"]);
+        }
+      }
+      // A sound sticker carries its audio in a private WebP chunk (see stickerMedia.js);
+      // put it back under the frames so the MP4 plays with sound.
+      if (ok) {
+        let stickerAudio = null;
+        try { stickerAudio = readStickerAudio(fs.readFileSync(inPath)); } catch {}
+        if (stickerAudio) {
+          const tag = `${Date.now()}_${Math.random().toString(36).slice(2)}`;
+          const audioPath = path.join(os.tmpdir(), `stk_audio_${tag}.aac`);
+          const silentPath = path.join(os.tmpdir(), `stk_silent_${tag}.mp4`);
+          tempCleanups.push(audioPath, silentPath);
+          try {
+            fs.writeFileSync(audioPath, stickerAudio);
+            fs.renameSync(outPath, silentPath);
+            try {
+              await runFfmpeg(["-y", "-stream_loop", "-1", "-i", silentPath, "-i", audioPath,
+                "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", "copy", "-shortest",
+                "-movflags", "+faststart", outPath], { timeoutMs });
+            } catch (muxErr) {
+              lastErr = lastLine(muxErr?.stderr) || muxErr?.message || "";
+              try { fs.copyFileSync(silentPath, outPath); } catch {}
+            }
+          } catch {}
         }
       }
     } finally {

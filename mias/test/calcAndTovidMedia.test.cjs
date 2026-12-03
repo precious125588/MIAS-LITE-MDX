@@ -63,3 +63,54 @@ test("videoTools convertToMp4 handles animated and static stickers without ffmpe
     try { fs.unlinkSync(outStatic); } catch {}
   }
 });
+
+// Sound stickers: .sticker on a video with sound keeps the sound inside the WebP,
+// .take keeps it, and .tomp4 gives a video with that sound back.
+test("video with sound → sound sticker → take keeps the sound → tomp4 has audio", async () => {
+  const { execFileSync } = require("child_process");
+  const os = require("os");
+  const { createStickerFromBuffer, readStickerAudio, isAnimatedWebp } = await import("../lib/stickerMedia.js");
+  const { convertToMp4 } = await import("../lib/videoTools.js");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sound-sticker-test-"));
+  const hasAudio = (file) => execFileSync("ffprobe", ["-v", "error", "-select_streams", "a", "-show_entries", "stream=codec_type", "-of", "csv=p=0", file]).toString().includes("audio");
+  try {
+    const withSound = path.join(dir, "with.mp4");
+    const silent = path.join(dir, "silent.mp4");
+    execFileSync("ffmpeg", ["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=320x240:rate=15:duration=3", "-f", "lavfi", "-i", "sine=frequency=440:duration=3", "-shortest", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", withSound]);
+    execFileSync("ffmpeg", ["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=320x240:rate=15:duration=3", "-c:v", "libx264", "-pix_fmt", "yuv420p", silent]);
+
+    const sticker = await createStickerFromBuffer(fs.readFileSync(withSound), { mediaType: "video/mp4", pack: "P", author: "A" });
+    assert.ok(isAnimatedWebp(sticker), "sound sticker is still an animated WebP");
+    assert.ok(sticker.length <= 512 * 1024, "sound sticker fits the animated sticker limit");
+    assert.ok(readStickerAudio(sticker), "sticker made from a video with sound carries the sound");
+    assert.ok(sticker.includes(Buffer.from("EXIF")), "pack metadata is still present");
+
+    const silentSticker = await createStickerFromBuffer(fs.readFileSync(silent), { mediaType: "video/mp4" });
+    assert.equal(readStickerAudio(silentSticker), null, "silent video gives a plain sticker");
+
+    // .take re-tags the sticker with the exact routine from index.js.
+    const src = fs.readFileSync(path.join(__dirname, "../index.js"), "utf8");
+    const takeStart = src.indexOf("const _0x292075 = (_0x192a3a, _0x425afc) => {");
+    const takeEnd = src.indexOf("const _0x47a61e = _0x292075(", takeStart);
+    const retag = new Function(src.slice(takeStart, takeEnd) + "\nreturn _0x292075;")();
+    const taken = retag(sticker, Buffer.from("taken-exif-payload"));
+    assert.ok(taken.includes(Buffer.from("taken-exif-payload")), "take writes the new pack info");
+    assert.deepEqual(readStickerAudio(taken), readStickerAudio(sticker), "take keeps the sticker's sound");
+    assert.ok(isAnimatedWebp(taken), "taken sticker is still animated");
+
+    const takenPath = path.join(dir, "taken.webp");
+    const outPath = path.join(dir, "out.mp4");
+    fs.writeFileSync(takenPath, taken);
+    const res = await convertToMp4(takenPath, outPath, { kind: "sticker", timeoutMs: 60000 });
+    assert.ok(res.ok, "tomp4 converts the sound sticker: " + res.error);
+    assert.ok(hasAudio(outPath), "tomp4 output keeps the sticker's sound");
+
+    const silentPath = path.join(dir, "silent.webp");
+    const silentOut = path.join(dir, "silent-out.mp4");
+    fs.writeFileSync(silentPath, silentSticker);
+    const res2 = await convertToMp4(silentPath, silentOut, { kind: "sticker", timeoutMs: 60000 });
+    assert.ok(res2.ok && fs.statSync(silentOut).size > 0, "plain sticker still converts");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

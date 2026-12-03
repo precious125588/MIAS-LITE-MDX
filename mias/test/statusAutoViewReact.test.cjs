@@ -219,6 +219,41 @@ console.log('Testing Auto View Status & Auto React Status logic...');
   console.log('✔ Test 6b passed: encrypted <status> stanzas reach the message handler, others are just acked');
 }
 
+// Test 6c: view-only wakes the session before the read receipt (WhatsApp holds receipts from an
+// "unavailable" session, which is why view-only lagged while view+react was instant)
+{
+  const idxSrc = require('fs').readFileSync(path.join(__dirname, '..', 'index.js'), 'utf8');
+  const wakeAt = idxSrc.indexOf('await _statusPresenceWake(_0x5ec14e);');
+  const receiptAt = idxSrc.indexOf("_0x5ec14e['sendReceipt']('status@broadcast', _route.key.participant, [_statusMsgId], 'read')");
+  assert(wakeAt > 0 && receiptAt > wakeAt, 'presence wake must run before the status read receipt');
+  const start = idxSrc.indexOf('const STATUS_PRESENCE_HOLD_MS');
+  const end = idxSrc.indexOf('\n}\n', idxSrc.indexOf('async function _statusPresenceWake', start)) + 3;
+  const src = idxSrc.slice(start, end).replace('STATUS_PRESENCE_HOLD_MS = 6000', 'STATUS_PRESENCE_HOLD_MS = 40');
+  const run = async (alwaysOnline) => {
+    const sent = [];
+    const factory = new Function('_isAlwaysOnlineEnabled', '_alwaysOnline', 'state', src.replace(/_lastAppliedPresence = /g, 'state.last = ') + '\nreturn _statusPresenceWake;');
+    const state = { last: null };
+    const wake = factory(() => alwaysOnline, {
+      socketCanSendPresence: () => true,
+      sendPresenceUpdateWithTimeout: async (_s, p) => { sent.push(p); }
+    }, state);
+    const sock = {};
+    await Promise.all([wake(sock), wake(sock), wake(sock)]);
+    await wake(sock);
+    const beforeHold = sent.slice();
+    await new Promise((r) => setTimeout(r, 120));
+    return { beforeHold, sent, state };
+  };
+  const [off, on] = await Promise.all([run(false), run(true)]);
+  {
+    assert.deepStrictEqual(off.beforeHold, ['available'], 'a burst of statuses sends one "available"');
+    assert.deepStrictEqual(off.sent, ['available', 'unavailable'], 'presence goes back to "unavailable" after the burst');
+    assert.strictEqual(off.state.last, 'unavailable');
+    assert.deepStrictEqual(on.sent, [], 'with Always Online on, presence is left alone');
+    console.log('✔ Test 6c passed: view-only goes "available" for the receipt, then restores "unavailable"');
+  }
+}
+
 console.log('\nAll Auto View Status and Auto React Status tests PASSED successfully!');
 
 })();

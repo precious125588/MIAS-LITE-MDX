@@ -39,6 +39,86 @@ function isAnimatedWebp(buffer) {
   return false;
 }
 
+// Sound stickers. A WhatsApp sticker is a WebP file and WebP has no audio track,
+// so WhatsApp itself never plays sound on a sticker. The video's sound is kept in
+// a private RIFF chunk (AAC in ADTS frames) at the end of the WebP: WebP readers
+// skip unknown chunks, so the sticker renders exactly as before, .take keeps the
+// chunk, and .tomp4 puts the sound back under the frames.
+const STICKER_AUDIO_CHUNK = "MSND";
+const STICKER_AUDIO_BITRATES = ["48k", "32k", "24k"];
+
+function readStickerAudio(buffer) {
+  if (!isWebp(buffer)) return null;
+  for (let offset = 12; offset + 8 <= buffer.length;) {
+    const type = buffer.subarray(offset, offset + 4).toString("ascii");
+    const size = buffer.readUInt32LE(offset + 4);
+    if (offset + 8 + size > buffer.length) return null;
+    if (type === STICKER_AUDIO_CHUNK) {
+      const data = buffer.subarray(offset + 8, offset + 8 + size);
+      return data.length > 7 ? Buffer.from(data) : null;
+    }
+    offset += 8 + size + (size % 2);
+  }
+  return null;
+}
+
+function attachStickerAudio(buffer, audio) {
+  if (!isWebp(buffer)) return buffer;
+  const chunks = [];
+  for (let offset = 12; offset + 8 <= buffer.length;) {
+    const type = buffer.subarray(offset, offset + 4).toString("ascii");
+    const size = buffer.readUInt32LE(offset + 4);
+    const end = Math.min(buffer.length, offset + 8 + size + (size % 2));
+    if (type !== STICKER_AUDIO_CHUNK) chunks.push(buffer.subarray(offset, end));
+    offset = end;
+  }
+  if (Buffer.isBuffer(audio) && audio.length > 0) {
+    const header = Buffer.alloc(8);
+    header.write(STICKER_AUDIO_CHUNK, 0, "ascii");
+    header.writeUInt32LE(audio.length, 4);
+    chunks.push(header, audio, audio.length % 2 ? Buffer.alloc(1) : Buffer.alloc(0));
+  }
+  const body = Buffer.concat(chunks);
+  const out = Buffer.concat([Buffer.from("RIFF"), Buffer.alloc(4), Buffer.from("WEBP"), body]);
+  out.writeUInt32LE(4 + body.length, 4);
+  return out;
+}
+
+async function runFfmpegArgs(args) {
+  const binary = await ffmpegPath();
+  await new Promise((resolve, reject) => {
+    const child = spawn(binary, ["-hide_banner", "-loglevel", "error", "-y", ...args], { stdio: ["ignore", "ignore", "pipe"] });
+    let stderr = "";
+    child.stderr.on("data", chunk => { stderr += chunk.toString(); });
+    child.once("error", reject);
+    child.once("close", code => {
+      if (code === 0) return resolve();
+      reject(new Error(stderr.trim() || `ffmpeg exited with code ${code}`));
+    });
+  });
+}
+
+// The first `seconds` of the video's sound as mono AAC/ADTS, or null when the
+// video has no audio stream.
+async function extractStickerAudio(buffer, mediaType, seconds, bitrate) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mias-sticker-audio-"));
+  try {
+    const input = path.join(dir, `input.${safeExt(mediaType)}`);
+    const output = path.join(dir, "audio.aac");
+    fs.writeFileSync(input, buffer);
+    try {
+      await runFfmpegArgs(["-i", input, "-map", "0:a:0", "-vn", "-sn", "-dn", "-t", String(seconds), "-ac", "1", "-ar", "44100", "-c:a", "aac", "-b:a", bitrate, "-f", "adts", output]);
+    } catch {
+      return null;
+    }
+    if (!fs.existsSync(output)) return null;
+    const audio = fs.readFileSync(output);
+    return audio.length > 7 ? audio : null;
+  } finally {
+    cleanup(dir);
+  }
+}
+
 function safeExt(mediaType) {
   if (String(mediaType || "").startsWith("image/")) return "image";
   if (String(mediaType || "").startsWith("video/")) return "video";
@@ -218,6 +298,7 @@ export async function createStickerFromBuffer(buffer, options = {}) {
   const animated = mediaType.startsWith("video/");
 
   let sticker;
+  let stickerSeconds = MAX_VIDEO_SECONDS;
   if (!animated) {
     sticker = await staticSticker(buffer, pack, author);
   } else {
@@ -235,6 +316,7 @@ export async function createStickerFromBuffer(buffer, options = {}) {
       { fps: 5,  seconds: 3, quality: 15 },
     ];
     let smallest = null;
+    let smallestSeconds = MAX_VIDEO_SECONDS;
     let lastError = null;
     for (const attempt of attempts) {
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mias-sticker-"));
@@ -248,7 +330,10 @@ export async function createStickerFromBuffer(buffer, options = {}) {
           lastError = new Error("ffmpeg produced a non-animated WebP");
           continue;
         }
-        if (!smallest || encoded.length < smallest.length) smallest = encoded;
+        if (!smallest || encoded.length < smallest.length) {
+          smallest = encoded;
+          smallestSeconds = attempt.seconds;
+        }
         // Leave headroom for the EXIF metadata chunk added below.
         if (encoded.length <= MAX_ANIMATED_STICKER_BYTES - 8192) break;
       } catch (error) {
@@ -259,6 +344,7 @@ export async function createStickerFromBuffer(buffer, options = {}) {
     }
     if (!smallest) throw lastError || new Error("could not encode an animated sticker");
     sticker = smallest;
+    stickerSeconds = smallestSeconds;
   }
 
   if (!isWebp(sticker)) throw new Error("sticker encoder did not produce WebP");
@@ -272,8 +358,17 @@ export async function createStickerFromBuffer(buffer, options = {}) {
     throw new Error(`sticker is larger than the ${Math.round(maxBytes / 1024)} KiB WhatsApp limit`);
   }
   // Last gate before the buffer reaches WhatsApp.
-  if (!isWebp(tagged) || tagged.length < 64) return sticker;
-  return tagged;
+  const finalSticker = (!isWebp(tagged) || tagged.length < 64) ? sticker : tagged;
+  if (!animated || options.sound === false) return finalSticker;
+  // Keep the video's sound with the sticker, at the lowest bitrate that still
+  // fits WhatsApp's animated-sticker limit. A silent video stays a plain sticker.
+  for (const bitrate of STICKER_AUDIO_BITRATES) {
+    const audio = await extractStickerAudio(buffer, mediaType, stickerSeconds, bitrate);
+    if (!audio) break;
+    const withSound = attachStickerAudio(finalSticker, audio);
+    if (withSound.length <= maxBytes && isAnimatedWebp(withSound)) return withSound;
+  }
+  return finalSticker;
 }
 
-export { isWebp, isAnimatedWebp };
+export { isWebp, isAnimatedWebp, readStickerAudio, attachStickerAudio, STICKER_AUDIO_CHUNK };
