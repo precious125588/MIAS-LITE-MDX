@@ -257,7 +257,7 @@ console.log('\nAll Auto View Status and Auto React Status tests PASSED successfu
 }
 
 
-// Test 9: Creator own status is excluded from auto-view by default
+// Test 9: A number in STATUS_VIEW_EXCEPT is skipped
 {
   const defaultSettings = {
     viewStatus: true,
@@ -274,31 +274,26 @@ console.log('\nAll Auto View Status and Auto React Status tests PASSED successfu
   const creatorViewAllowed = cuz.statusAuthorAllowed(defaultSettings, "view", creatorNumber);
   const normalUserViewAllowed = cuz.statusAuthorAllowed(defaultSettings, "view", normalUserNumber);
 
-  assert.strictEqual(creatorViewAllowed, false, "Creator status must be disabled from auto-view by default");
+  assert.strictEqual(creatorViewAllowed, false, "Number in the except list must not be auto-viewed");
   assert.strictEqual(normalUserViewAllowed, true, "Normal user status must be allowed for auto-view by default");
-  console.log("✔ Test 9 passed: Creator status is excluded from auto-view by default, other users allowed");
+  console.log("✔ Test 9 passed: STATUS_VIEW_EXCEPT numbers are skipped, others viewed");
 }
 
-// Test 10: Creator status is viewed only if explicitly added to viewStatusOnly
+// Test 10: No hardcoded number is excluded unless the owner sets it (setvar STATUS_VIEW_EXCEPT)
 {
-  const overrideSettings = {
-    viewStatus: true,
-    viewStatusExclude: [],
-    viewStatusOnly: ["2349068551055"]
-  };
-
-  const creatorNumber = "2349068551055";
-  const creatorViewAllowed = cuz.statusAuthorAllowed(overrideSettings, "view", creatorNumber);
-  assert.strictEqual(creatorViewAllowed, true, "Creator status should be viewed when explicitly in viewStatusOnly");
-  console.log("✔ Test 10 passed: Creator status can be viewed if explicitly added to viewStatusOnly");
+  const fresh = { viewStatus: true, viewStatusExclude: [], viewStatusOnly: [], reactStatusExclude: [], reactStatusOnly: [] };
+  assert.strictEqual(cuz.statusAuthorAllowed(fresh, "view", "2349068551055"), true, "Example numbers must not be active by default");
+  assert.strictEqual(cuz.statusAuthorAllowed(fresh, "react", "2349068551055"), true);
+  console.log("✔ Test 10 passed: no hardcoded status view exclusions");
 }
 
-// Test 11: cuzCustomization default viewStatusExclude includes creator number
+// Test 11: Status options are no longer in the .cuz menu (managed by .setvar)
 {
-  const viewOpt = cuz.customizationOptions.find(o => o.id === "viewStatusExclude");
-  assert(viewOpt, "viewStatusExclude option should exist");
-  assert(Array.isArray(viewOpt.default) && viewOpt.default.includes("2349068551055"), "Default viewStatusExclude must include creator number");
-  console.log("✔ Test 11 passed: cuzCustomization default viewStatusExclude includes creator number");
+  const ids = cuz.customizationOptions.map(o => o.id);
+  for (const k of ["statusEmoji", "viewStatusExclude", "viewStatusOnly", "reactStatusExclude", "reactStatusOnly"]) assert(!ids.includes(k), k + " must not be a .cuz option");
+  assert.strictEqual(ids.indexOf("reset") + 1, 16);
+  assert.strictEqual(ids.indexOf("callExclude") + 1, 17);
+  console.log("✔ Test 11 passed: status options removed from .cuz");
 }
 
 console.log("All tests finished successfully.");

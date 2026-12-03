@@ -56,8 +56,8 @@ test('canonicalMenuEntries collapses aliases and excludes disabled/duplicate ent
   assert.ok(!names.includes('tthd'), 'tthd must be collapsed');
 });
 
-test('cuzCustomization exposes callExclude as option 22 in status list', () => {
+test('cuzCustomization exposes callExclude as option 17', () => {
   const cuzFile = fs.readFileSync(new URL('../features/cuzCustomization.cjs', import.meta.url), 'utf8');
   assert.ok(cuzFile.includes('callExclude'), 'cuzCustomization must include callExclude');
-  assert.ok(cuzFile.includes('22. Call Exceptions'), 'cuz menu prompt must include 22. Call Exceptions');
+  assert.ok(cuzFile.includes('17. Call Exceptions'), 'cuz menu prompt must include 17. Call Exceptions');
 });

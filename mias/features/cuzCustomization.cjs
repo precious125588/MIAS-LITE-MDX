@@ -10,7 +10,6 @@ const customizationOptions = [
   { id: "botOwner", label: "Bot Owner", type: "text", default: "𝑷𝑹𝑬𝑪𝑰𝑶𝑼𝑺 x" },
   { id: "footer", label: "Footer", type: "text", default: "Powered by 𝑷𝑹𝑬𝑪𝑰𝑶𝑼𝑺 x" },
   { id: "emoji", label: "Emoji", type: "emoji", default: "🌀" },
-  { id: "statusEmoji", label: "Status Reaction Emoji / Random Pool", type: "statusEmoji", default: "💔" },
   { id: "welcomeText", label: "Welcome Text", type: "text", default: "Welcome @user to @group!" },
   { id: "goodbyeText", label: "Goodbye Text", type: "text", default: "Goodbye @user from @group!" },
   { id: "menuHeader", label: "Menu Header", type: "text", default: "╭━━〔 MIA'S MDX 〕━━╮" },
@@ -22,15 +21,12 @@ const customizationOptions = [
   { id: "timeFormat", label: "Time Format", type: "timeFormat", default: "12h" },
   { id: "dateFormat", label: "Date Format", type: "dateFormat", default: "DD/MM/YYYY" },
   { id: "reset", label: "Reset", type: "reset", default: null },
-  { id: "viewStatusExclude", label: "Status View Exclude", type: "numberList", default: ["2349068551055"] },
-  { id: "viewStatusOnly", label: "Status View Only", type: "numberList", default: [] },
-  { id: "reactStatusExclude", label: "Status React Exclude", type: "numberList", default: [] },
-  { id: "reactStatusOnly", label: "Status React Only", type: "numberList", default: [] },
   { id: "callExclude", label: "Call Exceptions (Anti-Call Exclude)", type: "numberList", default: [] }
 ];
 
 // Canonical status values live in the bot-wide guard record, not a disconnected
-// branding-only __cuz object. Keep the legacy option numbers stable (Reset = 17).
+// branding-only __cuz object. Status view/react options are managed with .setvar
+// (STATUS_VIEW, STATUS_VIEW_EXCEPT, STATUS_VIEW_ONLY, STATUS_VIEW_EMOJI, STATUS_REACT_ONLY).
 const STATUS_KEYS = ["statusEmoji", "statusEmojiPool", "callExclude", "viewStatusExclude", "viewStatusOnly", "reactStatusExclude", "reactStatusOnly"];
 const emojiAliases = {
   fire: "🔥", heart: "❤️", red_heart: "❤️", love: "❤️", blue_heart: "💙",
@@ -107,7 +103,6 @@ function updateStatusNumbers(previous, input) {
     ? existing.filter(v => !numbers.includes(v))
     : [...new Set([...(mode === "set" ? [] : existing), ...numbers])] };
 }
-const CREATOR_STATUS_NUMBERS = ["2349068551055"];
 function statusAuthorAllowed(settings, kind, number) {
   const excludeValue = settings?.[kind === "view" ? "viewStatusExclude" : "reactStatusExclude"];
   const onlyValue = settings?.[kind === "view" ? "viewStatusOnly" : "reactStatusOnly"];
@@ -115,16 +110,8 @@ function statusAuthorAllowed(settings, kind, number) {
   const only = Array.isArray(onlyValue) ? onlyValue : [];
   const normalize = v => String(v || "").split("@")[0].split(":")[0].replace(/\D/g, "");
   const n = normalize(number);
-  const userExclude = exclude.filter(v => {
-    const nv = normalize(v);
-    return nv && !CREATOR_STATUS_NUMBERS.includes(nv);
-  });
-  // Fail closed for unresolved LIDs whenever an explicit user-configured filter is active.
-  if (!n) return !userExclude.length && !only.length;
-  // Creator own status view is disabled by default unless explicitly allowed in viewStatusOnly
-  if (kind === "view" && CREATOR_STATUS_NUMBERS.includes(n)) {
-    if (!only.some(v => normalize(v) === n)) return false;
-  }
+  // Unresolved LID: an "only" list can't be matched, so skip; an except list alone still allows.
+  if (!n) return !only.length;
   return !exclude.some(v => normalize(v) === n) && (!only.length || only.some(v => normalize(v) === n));
 }
 function canEditStatus(sock, msg, P) {
@@ -300,24 +287,18 @@ function buildCustomizeMenuText(pendingValue) {
     "┃ 𝟑. 𝐁𝐨𝐭 𝐎𝐰𝐧𝐞𝐫",
     "┃ 𝟒. 𝐅𝐨𝐨𝐭𝐞𝐫",
     "┃ 𝟓. 𝐄𝐦𝐨𝐣𝐢",
-    "┃ 𝟔. 𝐒𝐭𝐚𝐭𝐮𝐬 𝐄𝐦𝐨𝐣𝐢",
-    "┃ 𝟕. 𝐖𝐞𝐥𝐜𝐨𝐦𝐞 𝐓𝐞𝐱𝐭",
-    "┃ 𝟖. 𝐆𝐨𝐨𝐝𝐛𝐲𝐞 𝐓𝐞𝐱𝐭",
-    "┃ 𝟗. 𝐌𝐞𝐧𝐮 𝐇𝐞𝐚𝐝𝐞𝐫",
-    "┃ 𝟏𝟎. 𝐌𝐞𝐧𝐮 𝐅𝐨𝐨𝐭𝐞𝐫",
-    "┃ 𝟏𝟏. 𝐌𝐞𝐧𝐮 𝐄𝐦𝐨𝐣𝐢",
-    "┃ 𝟏𝟐. 𝐁𝐨𝐭 𝐏𝐫𝐨𝐟𝐢𝐥𝐞",
-    "┃ 𝟏𝟑. 𝐏𝐚𝐜𝐤 𝐍𝐚𝐦𝐞",
-    "┃ 𝟏𝟒. 𝐀𝐮𝐭𝐡𝐨𝐫 𝐍𝐚𝐦𝐞",
-    "┃ 𝟏𝟓. 𝐓𝐢𝐦𝐞 𝐅𝐨𝐫𝐦𝐚𝐭",
-    "┃ 𝟏𝟔. 𝐃𝐚𝐭𝐞 𝐅𝐨𝐫𝐦𝐚𝐭",
-    "┃ 𝟏𝟕. 𝐑𝐞𝐬𝐞𝐭",
-    "┃ 18. Status View Exclude",
-    "┃ 19. Status View Only",
-    "┃ 20. Status React Exclude",
-    "┃ 21. Status React Only",
-    "┃ 22. Call Exceptions (Anti-Call)",
-    "┃ Emoji: fire, heart, 😂 (random pool)",
+    "┃ 𝟔. 𝐖𝐞𝐥𝐜𝐨𝐦𝐞 𝐓𝐞𝐱𝐭",
+    "┃ 𝟕. 𝐆𝐨𝐨𝐝𝐛𝐲𝐞 𝐓𝐞𝐱𝐭",
+    "┃ 𝟖. 𝐌𝐞𝐧𝐮 𝐇𝐞𝐚𝐝𝐞𝐫",
+    "┃ 𝟗. 𝐌𝐞𝐧𝐮 𝐅𝐨𝐨𝐭𝐞𝐫",
+    "┃ 𝟏𝟎. 𝐌𝐞𝐧𝐮 𝐄𝐦𝐨𝐣𝐢",
+    "┃ 𝟏𝟏. 𝐁𝐨𝐭 𝐏𝐫𝐨𝐟𝐢𝐥𝐞",
+    "┃ 𝟏𝟐. 𝐏𝐚𝐜𝐤 𝐍𝐚𝐦𝐞",
+    "┃ 𝟏𝟑. 𝐀𝐮𝐭𝐡𝐨𝐫 𝐍𝐚𝐦𝐞",
+    "┃ 𝟏𝟒. 𝐓𝐢𝐦𝐞 𝐅𝐨𝐫𝐦𝐚𝐭",
+    "┃ 𝟏𝟓. 𝐃𝐚𝐭𝐞 𝐅𝐨𝐫𝐦𝐚𝐭",
+    "┃ 𝟏𝟔. 𝐑𝐞𝐬𝐞𝐭",
+    "┃ 17. Call Exceptions (Anti-Call)",
     "┃ Lists: add/remove <number> | list | clear",
     "┃",
     "╰━━━━━━━━━━━━━━━━━━╯"
@@ -327,7 +308,7 @@ function buildCustomizeMenuText(pendingValue) {
       "",
       "📝 *Value to apply:* *" + pendingValue + "*",
       "",
-      "👉 " + toDopeFont("Reply with option number 1-22 to apply this value")
+      "👉 " + toDopeFont("Reply with option number 1-17 to apply this value")
     );
   } else {
     lines.push(
@@ -445,7 +426,7 @@ function installCuzSystem(P) {
 
     // Call exceptions: numbers that still ring when the call guard is on.
     // Usage: .cuz callexclude <numbers> | .cuz callexclude remove <n> | list | clear
-    // Note: bare numbers now open the customize menu so users can quote option 22 or any option.
+    // Note: bare numbers now open the customize menu so users can quote option 17 or any option.
     const callExcludeMatch = rawVal.match(/^call[\s_-]?exclude\b\s*(.*)$/i);
     if (callExcludeMatch) {
       if (!canEditStatus(sock, msg, P)) return sock.sendMessage(jid, { text: "🚫 Owner/Sudo only." }, { quoted: msg });
@@ -467,24 +448,6 @@ function installCuzSystem(P) {
       const excludeList = Array.isArray(excludeResult.value) && excludeResult.value.length
         ? excludeResult.value.map(n => "+" + n).join(", ") : "None";
       return sock.sendMessage(jid, { text: `📞 *Call Exceptions:* ${excludeList}\n_These numbers can still call when Anti-Call is on._` }, { quoted: msg });
-    }
-    const named = rawVal.match(/^(statusEmoji|statusReactEmoji|statusViewExclude|viewStatusExclude|statusViewOnly|viewStatusOnly|statusExclude|statusReactExclude|reactStatusExclude|statusReactOnly|reactStatusOnly)\s+(.+)$/i);
-    if (named) {
-      const aliases = { statusemoji: "statusEmoji", statusreactemoji: "statusEmoji", statusviewexclude: "viewStatusExclude", viewstatusexclude: "viewStatusExclude", statusviewonly: "viewStatusOnly", viewstatusonly: "viewStatusOnly", statusexclude: "reactStatusExclude", statusreactexclude: "reactStatusExclude", reactstatusexclude: "reactStatusExclude", statusreactonly: "reactStatusOnly", reactstatusonly: "reactStatusOnly" };
-      if (!canEditStatus(sock, msg, P)) return sock.sendMessage(jid, { text: "🚫 Owner/Sudo only." }, { quoted: msg });
-      const status = getSettings(jid);
-      const previous = Object.fromEntries(STATUS_KEYS.map(key => [key, status[key]]));
-      const result = applyStatusCustomization(status, aliases[named[1].toLowerCase()], named[2]);
-      if (result.valid && !result.readOnly) {
-        try {
-          if (typeof P.persistStatus === "function" && P.persistStatus() === false) throw Error("Settings storage is unavailable");
-          if (typeof saveNow === "function") saveNow();
-        } catch (error) {
-          Object.assign(status, previous);
-          return sock.sendMessage(jid, { text: `❌ Could not save: ${error.message}` }, { quoted: msg });
-        }
-      }
-      return sock.sendMessage(jid, { text: result.valid ? `✅ *${named[1]}*: ${result.value}` : `❌ ${result.error}` }, { quoted: msg });
     }
     const menuText = buildCustomizeMenuText(rawVal);
     let sentMsg = null;
@@ -626,7 +589,7 @@ async function handleCuzReply(sock, msg, body, P) {
       return false;
     }
 
-    // Numeric option reply (1 to 17)
+    // Numeric option reply (1 to 17; 16 = Reset, 17 = Call Exceptions)
     if (numMatch) {
       const num = parseInt(numMatch[1], 10);
       if (num < 1 || num > customizationOptions.length) {
@@ -639,7 +602,7 @@ async function handleCuzReply(sock, msg, body, P) {
 
       const opt = customizationOptions[num - 1];
 
-      // Option 17: Reset all
+      // Option 16: Reset all
       if ((STATUS_KEYS.includes(opt.id) || opt.id === "reset") && !canEditStatus(sock, msg, P)) {
         await sock.sendMessage(jid, { text: "🚫 Owner/Sudo only." }, { quoted: msg });
         return true;
@@ -647,9 +610,7 @@ async function handleCuzReply(sock, msg, body, P) {
       if (opt.id === "reset") {
         const status = getSettings(jid);
         const previous = Object.fromEntries(STATUS_KEYS.map(key => [key, status[key]]));
-        status.statusEmoji = "💔";
-        status.statusEmojiPool = [];
-        for (const key of STATUS_KEYS.filter(key => key.endsWith("Exclude") || key.endsWith("Only"))) status[key] = [];
+        status.callExclude = [];
         if (typeof P.persistStatus === "function" && P.persistStatus() === false) {
           Object.assign(status, previous);
           await sock.sendMessage(jid, { text: "❌ Could not save status settings; no changes applied." }, { quoted: msg });

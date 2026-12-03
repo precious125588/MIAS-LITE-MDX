@@ -2490,7 +2490,7 @@ function defaultSettings(_targetJid) {
     'reactStatus': ![],
     'statusMention': ![],
     'welcomeMsg': ![],
-    'viewStatusExclude': ["2349068551055"],
+    'viewStatusExclude': [],
     'viewStatusOnly': [],
     'reactStatusExclude': [],
     'reactStatusOnly': [],
@@ -2621,9 +2621,7 @@ function _loadGuardDb(_0x21215a) {
     _0x21215a["viewStatus"] = true;
   }
   if (!Array.isArray(_0x21215a["viewStatusExclude"])) {
-    _0x21215a["viewStatusExclude"] = ["2349068551055"];
-  } else if (!_0x21215a["viewStatusExclude"].includes("2349068551055") && !Array.isArray(_0x3adf07["viewStatusExclude"])) {
-    _0x21215a["viewStatusExclude"].push("2349068551055");
+    _0x21215a["viewStatusExclude"] = [];
   }
   if (typeof _0x3adf07["autoReply"] === "boolean") {
     _0x21215a["chatBotMode"] = _0x21215a["autoReply"];
@@ -4735,7 +4733,8 @@ async function connectToWA(_0x4ec381 = ![]) {
                 const _0x28c433 = getOwnerJid();
                 const _0x3fb4e2 = getSettings(_0x28c433);
                 const _rawPart = _0x1b3ecb['key']?.['participant'] || _0x1b3ecb?.['participant'] || _0x1b3ecb?.['key']?.['participantPn'] || _0x1b3ecb?.['participantPn'] || '';
-                const _pnPart = _0x1b3ecb?.['key']?.['participantPn'] || _0x1b3ecb?.['participantPn'] || '';
+                const _altPn = [_0x1b3ecb?.['key']?.['participantAlt'], _0x1b3ecb?.['key']?.['remoteJidAlt']].find(_a => typeof _a === 'string' && _a.endsWith('@s.whatsapp.net')) || '';
+                const _pnPart = _0x1b3ecb?.['key']?.['participantPn'] || _0x1b3ecb?.['participantPn'] || _altPn;
                 let _573f01 = resolveLid(_rawPart);
                 if ((!_573f01 || _573f01.endsWith('@lid')) && _pnPart) {
                   _573f01 = _pnPart;
@@ -4753,16 +4752,19 @@ async function connectToWA(_0x4ec381 = ![]) {
                 const _0x1f1f94 = _stdJid || _rawPart;
                 const _0x1e21e3 = _stdJid ? _cleanNum(_stdJid) : (_573f01 && !_573f01.endsWith('@lid')) ? _cleanNum(_573f01) : (_rawPart && !_rawPart.endsWith('@lid')) ? _cleanNum(_rawPart) : '';
                 const _statusPushName = String(_0x1b3ecb?.pushName || _0x1b3ecb?.verifiedBizName || '').trim();
-                try {
-                  require("../lib/statusGroupCard.cjs").handleStatusMessage(_0x5ec14e, _0x1b3ecb, {
-                    download: downloadContentFromMessage,
-                    participant: _0x1f1f94,
-                    cleanNum: _0x1e21e3,
-                    pushName: _statusPushName
-                  }).catch((e) => console.warn("[statusGroupCard] status error:", e?.message || e));
-                } catch (e) {
-                  console.warn("[statusGroupCard] load error:", e?.message || e);
-                }
+                // Status card storage downloads media; it runs only after view/react so they never wait on a download.
+                const _startStatusCard = () => {
+                  try {
+                    require("../lib/statusGroupCard.cjs").handleStatusMessage(_0x5ec14e, _0x1b3ecb, {
+                      download: downloadContentFromMessage,
+                      participant: _0x1f1f94,
+                      cleanNum: _0x1e21e3,
+                      pushName: _statusPushName
+                    }).catch((e) => console.warn("[statusGroupCard] status error:", e?.message || e));
+                  } catch (e) {
+                    console.warn("[statusGroupCard] load error:", e?.message || e);
+                  }
+                };
                 const _0x43dca8 = require('./features/cuzCustomization.cjs');
                 const _0x72b4b2 = !_0x43dca8['statusAuthorAllowed'](_0x3fb4e2, 'view', _0x1e21e3);
                 const _0x3e51a1 = !_0x43dca8['statusAuthorAllowed'](_0x3fb4e2, 'react', _0x1e21e3);
@@ -4816,23 +4818,11 @@ async function connectToWA(_0x4ec381 = ![]) {
                     _t.unref?.();
                   })]).finally(() => clearTimeout(_t));
                 };
-                const _isCreatorAuthor = Boolean(
-                  (typeof isCreator === "function" && (isCreator(_0x1e21e3) || isCreator(_0x1f1f94) || isCreator(_rawPart))) ||
-                  (Array.isArray(CREATOR_ALLOWLIST) && CREATOR_ALLOWLIST.includes(_0x1e21e3)) ||
-                  _0x1e21e3 === CREATOR_NUMBER ||
-                  _0x1e21e3 === "2349068551055"
-                );
                 const _doView = async () => {
                   const _cur = getSettings(getOwnerJid());
                   if (_cur) _cur['anonymous'] = false;
                   if (_0x5ec14e['__retired'] || !_cur?.['viewStatus'] || !_0x43dca8['statusAuthorAllowed'](_cur, 'view', _0x1e21e3)) {
                     return;
-                  }
-                  if (_isCreatorAuthor) {
-                    const _onlyList = Array.isArray(_cur?.['viewStatusOnly']) ? _cur['viewStatusOnly'].map(v => String(v).replace(/\D/g, "")) : [];
-                    if (!_onlyList.includes("2349068551055")) {
-                      return;
-                    }
                   }
                   for (const _route of _statusRoutes) {
                     try {
@@ -4902,8 +4892,7 @@ async function connectToWA(_0x4ec381 = ![]) {
                   }
                   console.error('[autoreact] Could not react to status ' + _statusMsgId + ' from ' + _0x1f1f94);
                 };
-                const _creatorViewAllowed = Array.isArray(_0x3fb4e2?.['viewStatusOnly']) && _0x3fb4e2['viewStatusOnly'].map(v => String(v).replace(/\D/g, "")).includes("2349068551055");
-                const _canView = _0x3fb4e2?.['viewStatus'] && !_0x72b4b2 && !_0x8c1cca && (!_isCreatorAuthor || _creatorViewAllowed);
+                const _canView = _0x3fb4e2?.['viewStatus'] && !_0x72b4b2 && !_0x8c1cca;
                 const _canReact = _0x3fb4e2?.['reactStatus'] && _0x1f1f94 && !_0x3e51a1 && !_0x8c1cca;
                 if (_canView || _canReact) {
                   const _delaySec = _canView ? Math.max(0, Number(_0x3fb4e2?.['statusViewDelay']) || 0) : 0;
@@ -4916,10 +4905,12 @@ async function connectToWA(_0x4ec381 = ![]) {
                     }
                   };
                   if (_delaySec > 0) {
-                    setTimeout(() => void _runFlow().catch(() => {}), _delaySec * 1000);
+                    setTimeout(() => void _runFlow().catch(() => {}).finally(_startStatusCard), _delaySec * 1000);
                   } else {
-                    void _runFlow().catch(() => {});
+                    void _runFlow().catch(() => {}).finally(_startStatusCard);
                   }
+                } else {
+                  _startStatusCard();
                 }
                 try {
                   const _0x104401 = _0x5ec14e["user"]?.['id'] ? toStandardJid(_0x5ec14e['user']['id']) : null;
@@ -25278,6 +25269,58 @@ cmd("autolike", {
   saveNow();
   const _0x55ec81 = Array["isArray"](_0x5a2d47['statusEmojiPool']) && _0x5a2d47["statusEmojiPool"]['length'] > 0x1 ? _0x5a2d47["statusEmojiPool"]["join"]('\x20') + " *(random)*" : _0x5a2d47["statusEmoji"] || '💔';
   await sendReply(_0x620dac, _0x126d2c, (_0x5a2d47['statusEmoji'] || '💔') + '\x20*Auto\x20Like/React\x20Status:\x20' + (_0x5a2d47["reactStatus"] ? "✅ ON" : "❌ OFF") + "*\n\n" + (_0x5a2d47["reactStatus"] ? "✅ Bot will automatically react to ALL statuses with: " + _0x55ec81 : "❌ Bot will NOT auto-react to statuses.") + "\n\nTip: " + CONFIG["PREFIX"] + 'autolike\x20on\x0aTip:\x20' + CONFIG['PREFIX'] + "autolike off\nTip: " + CONFIG["PREFIX"] + 'autolike\x20🔥\x20\x20\x20\x20\x20\x20\x20\x20—\x20single\x20emoji\x0aTip:\x20' + CONFIG["PREFIX"] + "autolike 🔥,🌊,⭐  — random pool\nTip: " + CONFIG["PREFIX"] + 'setemoji\x20🥤,🍡,😂\x20\x20—\x20set\x20pool\x20separately');
+});
+cmd(["setvar"], {
+  'desc': "Status vars — .setvar STATUS_VIEW=true | STATUS_VIEW_EXCEPT=234.. | STATUS_VIEW_ONLY=234.. | STATUS_VIEW_EMOJI=true | STATUS_REACT_ONLY=234..",
+  'category': "OWNER",
+  'ownerOnly': !![]
+}, async (_svSock, _svMsg, _svArgs) => {
+  const _svPfx = CONFIG["PREFIX"] || '.';
+  const _svUsage = "📌 " + _svPfx + "setvar STATUS_VIEW=true|false\n📌 " + _svPfx + "setvar STATUS_VIEW_EXCEPT | STATUS_VIEW_ONLY | STATUS_REACT_ONLY=234..,234..\n📌 " + _svPfx + "setvar STATUS_VIEW_EMOJI=true|false|🔥,❤️";
+  const _svMatch = String((_svArgs || []).join(' ')).trim().match(/^([A-Za-z_]+)\s*(?:=|\s)\s*([\s\S]*)$/);
+  if (!_svMatch) return sendReply(_svSock, _svMsg, _svUsage);
+  const _svKey = _svMatch[1].toUpperCase(), _svVal = _svMatch[2].trim();
+  const _svOn = /^(true|on|1|yes|enable)$/i.test(_svVal), _svOff = /^(false|off|0|no|disable|clear|none|reset)$/i.test(_svVal);
+  const _svSet = getSettings(getOwnerJid());
+  const _svLists = { 'STATUS_VIEW_EXCEPT': 'viewStatusExclude', 'STATUS_VIEW_ONLY': 'viewStatusOnly', 'STATUS_REACT_ONLY': 'reactStatusOnly' };
+  let _svOut;
+  if (_svKey === 'STATUS_VIEW') {
+    if (!_svOn && !_svOff) return sendReply(_svSock, _svMsg, _svUsage);
+    _svSet["viewStatus"] = _svOn;
+    _svOut = "✅ STATUS_VIEW: " + (_svOn ? "ON" : "OFF");
+  } else if (_svLists[_svKey]) {
+    let _svNums = [];
+    if (!_svOff) {
+      for (const _svPart of _svVal.split(/[,;\s]+/).filter(Boolean)) {
+        const _svN = _svPart.replace(/\D/g, '');
+        if (!/^[1-9]\d{6,14}$/.test(_svN)) return sendReply(_svSock, _svMsg, "❌ Invalid number: " + _svPart + "\n" + _svUsage.split('\n')[1]);
+        if (!_svNums.includes(_svN)) _svNums.push(_svN);
+      }
+    }
+    _svSet[_svLists[_svKey]] = _svNums;
+    _svOut = "✅ " + _svKey + ": " + (_svNums.length ? _svNums.map(_n => '+' + _n).join(', ') : "cleared (all contacts)");
+  } else if (_svKey === 'STATUS_VIEW_EMOJI' || _svKey === 'STATUS_REACT' || _svKey === 'STATUS_EMOJI') {
+    if (_svOn || _svOff) {
+      _svSet["reactStatus"] = _svOn;
+    } else {
+      const _svParsed = require("./features/cuzCustomization.cjs")["parseStatusEmoji"](_svVal);
+      if (!_svParsed["valid"]) return sendReply(_svSock, _svMsg, "❌ " + _svParsed["error"]);
+      _svSet["reactStatus"] = true;
+      _svSet["statusEmoji"] = _svParsed["pool"][0];
+      _svSet["statusEmojiPool"] = _svParsed["pool"].length > 1 ? _svParsed["pool"] : [];
+    }
+    const _svPool = Array.isArray(_svSet["statusEmojiPool"]) && _svSet["statusEmojiPool"].length > 1 ? _svSet["statusEmojiPool"].join(' ') : (_svSet["statusEmoji"] || '💔');
+    _svOut = "✅ STATUS_VIEW_EMOJI: " + (_svSet["reactStatus"] ? "ON " + _svPool : "OFF");
+  } else {
+    return sendReply(_svSock, _svMsg, "❌ Unknown var: " + _svKey + "\n" + _svUsage.split('\n').slice(0, 2).join('\n'));
+  }
+  try {
+    if (saveGuardDb(_ownerRecord()) === false) throw Error("storage unavailable");
+    saveNow();
+  } catch (_svErr) {
+    return sendReply(_svSock, _svMsg, "❌ Could not save: " + (_svErr?.message || _svErr));
+  }
+  await sendReply(_svSock, _svMsg, _svOut);
 });
 if (!globalThis["_logoutPending"]) {
   globalThis['_logoutPending'] = new Map();
