@@ -3509,7 +3509,17 @@ async function connectToWA(_0x4ec381 = ![]) {
       'browser': typeof Browsers !== 'undefined' && Browsers?.["macOS"] ? Browsers["macOS"]("Safari") : ["Mac OS", 'Safari', "17.4.1"],
       'markOnlineOnConnect': process.env.MARK_ONLINE === '0' ? ![] : _isAlwaysOnlineEnabled(),
       'syncFullHistory': ![],
-      'shouldSyncHistoryMessage': () => ![],
+      // FIX (phone stuck on "Syncing"): rejecting every history type stops Baileys from
+      // finishing the linked-device initial sync (no app-state sync, no LID mappings), so
+      // the phone keeps showing "Syncing" forever. Accept the small essential types and
+      // skip only the heavy FULL archive and ON_DEMAND requests. HISTORY_SYNC=off restores
+      // the old behaviour.
+      'shouldSyncHistoryMessage': _0xhs => {
+        if (String(process.env.HISTORY_SYNC || '').toLowerCase() === 'off') return ![];
+        const _hsT = proto?.HistorySync?.HistorySyncType || {};
+        const _hsType = _0xhs?.syncType;
+        return _hsType !== (_hsT.FULL ?? 0x2) && _hsType !== (_hsT.ON_DEMAND ?? 0x6);
+      },
       'generateHighQualityLinkPreview': ![],
       'connectTimeoutMs': 0x15f90,
       'defaultQueryTimeoutMs': 0xea60,
