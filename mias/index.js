@@ -1365,6 +1365,38 @@ makeWASocket = function __wrappedMakeWASocket(_0x277d1d) {
       console['log']("[presence-name] install failed:", _pnFixErr?.['message'] || _pnFixErr);
     } catch {}
   }
+  // Active receipts fix: the Baileys fork sends every delivery receipt as type="inactive"
+  // while the session is "unavailable" (Always Online off, or before the first presence).
+  // WhatsApp treats that device as backgrounded and batches its receipts for statuses: the
+  // view lands on the server (the poster sees it in "Viewed by"), but the poster's phone is
+  // not told, so the counter on the status list stays at 0 until they open the viewer list.
+  // A reaction updated the counter only because it is a real message. The library reads the
+  // flag from connection.update { isOnline }, so keep it on: drop isOnline:false (only the
+  // library's own receipt flag listens to it) and turn it on once the connection opens.
+  // Presence (online/last seen) is not touched; that still follows Always Online.
+  try {
+    const _rcEv = _0x3636e4?.['ev'];
+    if (_rcEv && typeof _rcEv.emit === 'function' && !_rcEv.__miasActiveReceipts && process.env.ACTIVE_RECEIPTS !== '0') {
+      _rcEv.__miasActiveReceipts = true;
+      const _rcEmit = _rcEv.emit.bind(_rcEv);
+      _rcEv.emit = (_evName, _evData) => {
+        if (_evName === 'connection.update' && _evData && typeof _evData === 'object' && _evData.isOnline === false) {
+          const { isOnline: _dropOnline, ..._rest } = _evData;
+          if (!Object.keys(_rest).length) return false;
+          _evData = _rest;
+        }
+        const _res = _rcEmit(_evName, _evData);
+        if (_evName === 'connection.update' && _evData?.connection === 'open') {
+          try { _rcEmit('connection.update', { isOnline: true }); } catch {}
+        }
+        return _res;
+      };
+    }
+  } catch (_rcErr) {
+    try {
+      console['log']("[active-receipts] install failed:", _rcErr?.['message'] || _rcErr);
+    } catch {}
+  }
   try {
     globalThis['__miasMainSock'] = _0x3636e4;
     globalThis["sock"] = _0x3636e4;

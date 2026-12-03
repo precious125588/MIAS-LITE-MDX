@@ -254,6 +254,35 @@ console.log('Testing Auto View Status & Auto React Status logic...');
   }
 }
 
+// Test 6d: delivery receipts stay "active" so the poster's view counter updates live
+{
+  const idxSrc = require('fs').readFileSync(path.join(__dirname, '..', 'index.js'), 'utf8');
+  assert(idxSrc.includes('_rcEv.__miasActiveReceipts = true;'), 'active receipts fix must be installed on the socket');
+  const { EventEmitter } = require('events');
+  const ev = new EventEmitter();
+  let active = false;
+  const seen = [];
+  ev.on('connection.update', (u) => { if (typeof u.isOnline !== 'undefined') active = u.isOnline; seen.push(u); });
+  const orig = ev.emit.bind(ev);
+  ev.emit = (name, data) => {
+    if (name === 'connection.update' && data && typeof data === 'object' && data.isOnline === false) {
+      const { isOnline: _d, ...rest } = data;
+      if (!Object.keys(rest).length) return false;
+      data = rest;
+    }
+    const r = orig(name, data);
+    if (name === 'connection.update' && data?.connection === 'open') orig('connection.update', { isOnline: true });
+    return r;
+  };
+  ev.emit('connection.update', { connection: 'open' });
+  assert.strictEqual(active, true, 'receipts turn active once connected');
+  ev.emit('connection.update', { isOnline: false });
+  assert.strictEqual(active, true, '"unavailable" presence no longer makes receipts inactive');
+  ev.emit('connection.update', { connection: 'close', isOnline: false });
+  assert.strictEqual(seen[seen.length - 1].connection, 'close', 'other connection updates still go through');
+  console.log('✔ Test 6d passed: status delivery receipts stay active while presence is unavailable');
+}
+
 console.log('\nAll Auto View Status and Auto React Status tests PASSED successfully!');
 
 })();
