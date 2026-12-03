@@ -2574,6 +2574,7 @@ let _guardLoaded = ![];
 let _guardLastJson = '';
 let _guardNeedsSave = ![];
 let _guardMemoryStore = null;
+const _guardAppliedRecords = new WeakSet();
 
 function _loadGuardDb(_0x21215a) {
   if (!_0x21215a) {
@@ -2591,6 +2592,12 @@ function _loadGuardDb(_0x21215a) {
     _guardMemoryStore = _0x3adf07;
   }
   _guardLoaded = !![];
+  // Apply the saved snapshot only once per settings record. Re-applying it on
+  // every getSettings() call reverted unsaved toggles (e.g. vcardStatus OFF).
+  if (_guardAppliedRecords.has(_0x21215a)) {
+    return;
+  }
+  _guardAppliedRecords.add(_0x21215a);
   const _0x3adf07 = _guardMemoryStore;
   for (const _0x48de59 of GUARD_GLOBAL_KEYS) {
     if (_0x48de59 in _0x3adf07) {
@@ -13172,6 +13179,7 @@ async function handleSettingsNumericReply(_0x5ad40d, _0x55bde0, _0x5cb7d5) {
       'steeze': "steezeMode",
       'antiedit': "antiEdit",
       'statusforwarder': "statusForwarder",
+      'vcardstatus': "vcardStatus",
       'lastseen': "lastSeenEnabled",
       'freezelastseen': "lastSeenFrozen",
       'statusreply': 'statusReply',
