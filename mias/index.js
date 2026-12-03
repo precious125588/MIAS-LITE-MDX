@@ -15602,33 +15602,75 @@ cmd(["gpt", 'ai', 'chatai'], {
     await editMessage(_0x1dbd77, _0x4ca7c3, _0x3f79f1, '🤖\x20*MIAS\x20MDX\x20AI*\x0a\x0a❌\x20AI\x20error:\x20' + _0x35354f["message"]);
   }
 });
+const MIAS_PDF_BRAND = "MIAS LITE MDX";
+const MIAS_PDF_TAGLINE = "Made with MIAS LITE MDX, your fast all-in-one WhatsApp bot.";
+let _miasPdfFontCache;
+function _miasPdfFonts() {
+  if (_miasPdfFontCache !== undefined) return _miasPdfFontCache;
+  const _pick = list => list.find(f => { try { return _0x2a74f2.existsSync(f); } catch { return false; } }) || null;
+  const regular = _pick(["/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/TTF/DejaVuSans.ttf", "/usr/share/fonts/dejavu/DejaVuSans.ttf", "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf"]);
+  const bold = _pick(["/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf", "/usr/share/fonts/dejavu/DejaVuSans-Bold.ttf", "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf"]);
+  _miasPdfFontCache = regular ? { regular, bold: bold || regular } : null;
+  return _miasPdfFontCache;
+}
+function _miasPdfClean(_txt, _unicode) {
+  let t = String(_txt || "").replace(/\r\n?/g, "\n").replace(/\t/g, "    ");
+  t = t.replace(/[\u200d\ufe0e\ufe0f\u20e3]/g, "").replace(/\p{Extended_Pictographic}/gu, "").replace(/[\u{1F1E6}-\u{1F1FF}\u{1F3FB}-\u{1F3FF}]/gu, "");
+  t = t.replace(/[*_~`]{1,3}([^*_~`\n]+)[*_~`]{1,3}/g, "$1");
+  if (!_unicode) t = t.replace(/[^\x09\x0a\x20-\x7e\xa0-\xff]/g, "");
+  return t.replace(/[ \u00a0]+\n/g, "\n");
+}
 async function buildPdfBuffer(_0x2e2329, _0x48c63d) {
   const {
     default: _0x441239
   } = await import("pdfkit");
+  const _fonts = _miasPdfFonts();
+  const _title = _miasPdfClean(_0x2e2329 || "Document", !!_fonts).replace(/\s+/g, " ").trim() || "Document";
+  const _body = _miasPdfClean(_0x48c63d, !!_fonts).trim();
   return await new Promise((_0xb3a61a, _0x28f14d) => {
     try {
       const _0x3a6796 = new _0x441239({
         'size': 'A4',
-        'margin': 0x32
+        'margins': { 'top': 80, 'bottom': 60, 'left': 56, 'right': 56 },
+        'bufferPages': true,
+        'info': { 'Title': _title, 'Author': MIAS_PDF_BRAND, 'Creator': MIAS_PDF_BRAND, 'Producer': MIAS_PDF_BRAND }
       });
       const _0x15f04b = [];
       _0x3a6796['on']("data", _0x3213dc => _0x15f04b["push"](_0x3213dc));
       _0x3a6796['on']("end", () => _0xb3a61a(Buffer["concat"](_0x15f04b)));
       _0x3a6796['on']("error", _0x28f14d);
-      _0x3a6796["fontSize"](0x12)["text"](String(_0x2e2329 || "Document"), {
-        'align': "center"
-      });
-      _0x3a6796['moveDown'](0.5);
-      _0x3a6796['fontSize'](0x9)["fillColor"]("#666")["text"](new Date()["toUTCString"](), {
-        'align': 'center'
-      });
-      _0x3a6796['moveDown'](0x1)["fillColor"]("#000")["fontSize"](0xb);
-      for (const _0x54a0d4 of String(_0x48c63d || '')["split"](/\n{2,}/)) {
-        _0x3a6796["text"](_0x54a0d4["replace"](/\r/g, ''), {
-          'align': "left"
-        });
-        _0x3a6796['moveDown'](0.6);
+      let _reg = "Helvetica", _bold = "Helvetica-Bold";
+      if (_fonts) {
+        try {
+          _0x3a6796.registerFont("MiasRegular", _fonts.regular);
+          _0x3a6796.registerFont("MiasBold", _fonts.bold);
+          _reg = "MiasRegular";
+          _bold = "MiasBold";
+        } catch {}
+      }
+      const _left = _0x3a6796.page.margins.left;
+      const _width = _0x3a6796.page.width - _0x3a6796.page.margins.left - _0x3a6796.page.margins.right;
+      _0x3a6796.font(_bold).fontSize(18).fillColor("#111").text(_title, _left, _0x3a6796.y, { 'width': _width, 'align': "center" });
+      _0x3a6796.moveDown(0.3);
+      _0x3a6796.font(_reg).fontSize(9).fillColor("#666").text(new Date().toUTCString(), _left, _0x3a6796.y, { 'width': _width, 'align': "center" });
+      _0x3a6796.moveDown(1.2);
+      _0x3a6796.font(_reg).fontSize(11.5).fillColor("#000");
+      const _paras = _body ? _body.split(/\n{2,}/) : [""];
+      for (const _p of _paras) {
+        _0x3a6796.text(_p, _left, _0x3a6796.y, { 'width': _width, 'align': "left", 'lineGap': 3 });
+        _0x3a6796.moveDown(0.7);
+      }
+      const _range = _0x3a6796.bufferedPageRange();
+      for (let _i = _range.start; _i < _range.start + _range.count; _i++) {
+        _0x3a6796.switchToPage(_i);
+        const _pg = _0x3a6796.page;
+        const _savedBottom = _pg.margins.bottom;
+        _pg.margins.bottom = 0;
+        _0x3a6796.font(_bold).fontSize(10).fillColor("#1a7f5a").text(MIAS_PDF_BRAND, _left, 28, { 'width': _width, 'align': "left", 'lineBreak': false });
+        _0x3a6796.font(_reg).fontSize(8).fillColor("#777").text(MIAS_PDF_TAGLINE, _left, 42, { 'width': _width, 'align': "left", 'lineBreak': false });
+        _0x3a6796.moveTo(_left, 58).lineTo(_left + _width, 58).lineWidth(0.6).strokeColor("#d0d0d0").stroke();
+        _0x3a6796.font(_reg).fontSize(8).fillColor("#999").text("Page " + (_i - _range.start + 1) + " of " + _range.count, _left, _pg.height - 36, { 'width': _width, 'align': "center", 'lineBreak': false });
+        _pg.margins.bottom = _savedBottom;
       }
       _0x3a6796["end"]();
     } catch (_0x1b3f80) {
@@ -15636,7 +15678,8 @@ async function buildPdfBuffer(_0x2e2329, _0x48c63d) {
     }
   });
 }
-cmd(["pdf", 'topdf', "aipdf", 'gptpdf'], {
+globalThis.__miasBuildPdfBuffer = buildPdfBuffer;
+cmd(["pdf", 'topdf', "aipdf", 'gptpdf', "text2pdf", "txt2pdf"], {
   'desc': "Make a PDF — .pdf <text> | .aipdf <question> | reply to a message",
   'category': 'AI'
 }, async (_0x141e9c, _0x4abf97, _0x38fb79) => {
@@ -15647,15 +15690,17 @@ cmd(["pdf", 'topdf', "aipdf", 'gptpdf'], {
   const _pdfSender = (typeof getSender === "function" ? getSender(_0x4abf97) : "") || _0x4abf97?.["key"]?.["participant"] || _0x4abf97?.["key"]?.["remoteJid"];
   try {
     const { hasPages, toPdf } = require("./lib/eplugins/miasPdf.js");
-    if (hasPages(_pdfSender)) {
+    const _pdfKeys = [...new Set([_pdfSender, _0x4abf97?.["key"]?.["participant"], _0x4abf97?.["key"]?.["participantAlt"], _0x4abf97?.["key"]?.["remoteJid"]].filter(Boolean))];
+    const _pdfKey = _pdfKeys.find(k => hasPages(k));
+    if (_pdfKey) {
       await react(_0x141e9c, _0x4abf97, '📄');
       const docTitle = _0x2fa3db || "Document";
-      const pdfBuf = await toPdf(_pdfSender, docTitle);
+      const pdfBuf = await toPdf(_pdfKey, docTitle);
       await _0x141e9c["sendMessage"](_0x3bd64b, {
         document: pdfBuf,
         mimetype: 'application/pdf',
         fileName: `${docTitle.replace(/[^\w\s-]/g, '').trim().replace(/\s+/g, '_') || 'document'}.pdf`,
-        caption: '📄 *' + docTitle + '* (Compiled from saved pages)'
+        caption: '📄 *' + docTitle + '* · ' + MIAS_PDF_BRAND
       }, { quoted: _0x4abf97 });
       await react(_0x141e9c, _0x4abf97, '✅');
       return;
@@ -15674,7 +15719,7 @@ cmd(["pdf", 'topdf', "aipdf", 'gptpdf'], {
     } catch {}
   }
   if (!_0x2fa3db) {
-    await sendReply(_0x141e9c, _0x4abf97, "📄 *PDF Maker*\n\n" + CONFIG["PREFIX"] + "pdf <text>  — text ➜ PDF\n" + CONFIG["PREFIX"] + "aipdf <question> — AI answer ➜ PDF\n\nOr reply to any text message with " + CONFIG["PREFIX"] + "pdf");
+    await sendReply(_0x141e9c, _0x4abf97, "Usage: " + CONFIG["PREFIX"] + "topdf <text> or reply to a text");
     return;
   }
   await react(_0x141e9c, _0x4abf97, '📄');
@@ -15697,7 +15742,7 @@ cmd(["pdf", 'topdf', "aipdf", 'gptpdf'], {
       'document': _0x580365,
       'mimetype': 'application/pdf',
       'fileName': _0x53d910,
-      'caption': '📄\x20*' + _0x3adc0f + '*'
+      'caption': '📄 *' + _0x3adc0f + '* · ' + MIAS_PDF_BRAND
     }, {
       'quoted': _0x4abf97
     });
@@ -63508,36 +63553,6 @@ try {
   }, async (_0x1807e2, _0x3c11ce) => {
     const _0x3e9119 = "🔄 ━━━ *CONVERT MENU* ━━━ 🔄\n\n" + ('\x20\x20╰➤\x20*' + CONFIG["PREFIX"] + "sticker* (or *" + CONFIG["PREFIX"] + "s*) — Reply to image/video to make sticker\n") + ("  ╰➤ *" + CONFIG['PREFIX'] + "toimg* — Reply to sticker to convert to image\n") + ("  ╰➤ *" + CONFIG["PREFIX"] + "tomp3* — Reply to video/audio to convert to MP3\n") + ("  ╰➤ *" + CONFIG['PREFIX'] + "tovideo* — Reply to animated sticker/GIF to make MP4\n") + ('\x20\x20╰➤\x20*' + CONFIG["PREFIX"] + "tovn* — Reply to audio/video to convert to voice note\n") + ("  ╰➤ *" + CONFIG["PREFIX"] + 'tourl*\x20—\x20Reply\x20to\x20any\x20media\x20to\x20upload\x20to\x20direct\x20URL\x0a') + ('\x20\x20╰➤\x20*' + CONFIG["PREFIX"] + "text2pdf <text>* — Convert text to downloadable PDF\n") + ("  ╰➤ *" + CONFIG["PREFIX"] + "pdftotext* — Reply to PDF document to extract text\n\n") + "━━━━━━━━━━━━━━━━━━━";
     await sendReply(_0x1807e2, _0x3c11ce, _0x3e9119);
-  });
-  cmd(["text2pdf", "topdf", "txt2pdf"], {
-    'desc': 'Convert\x20text\x20to\x20PDF\x20file',
-    'category': 'CONVERT'
-  }, async (_0x591416, _0x1223c0, _0x502448) => {
-    const _0x2cc511 = _0x502448["join"]('\x20')["trim"]() || _0x1223c0["message"]?.["extendedTextMessage"]?.["contextInfo"]?.["quotedMessage"]?.["conversation"] || '';
-    if (!_0x2cc511) {
-      await sendReply(_0x591416, _0x1223c0, "Usage: *" + CONFIG['PREFIX'] + "text2pdf Your text here* or reply to a text message.");
-      return;
-    }
-    try {
-      const _0x45955d = _0x2cc511["split"]('\x0a');
-      let _0xfa0a39 = "BT /F1 12 Tf 50 750 Td 15 TL ";
-      for (const _0x3ca767 of _0x45955d['slice'](0x0, 0x2d)) {
-        const _0x210c3c = _0x3ca767['replace'](/\\/g, '\x5c\x5c')["replace"](/\(/g, '\x5c(')["replace"](/\)/g, '\x5c)');
-        _0xfa0a39 += '(' + _0x210c3c + ") ' ";
-      }
-      _0xfa0a39 += 'ET';
-      const _0x429bc1 = "%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>\nendobj\n4 0 obj\n<< /Length " + _0xfa0a39["length"] + '\x20>>\x0astream\x0a' + _0xfa0a39 + "\nendstream\nendobj\n5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\nxref\n0 6\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \n0000000244 00000 n \n0000000305 00000 n \ntrailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n385\n%%EOF";
-      const _0x5bc108 = Buffer["from"](_0x429bc1);
-      await _0x591416["sendMessage"](_0x1223c0["key"]['remoteJid'], {
-        'document': _0x5bc108,
-        'mimetype': 'application/pdf',
-        'fileName': "converted.pdf"
-      }, {
-        'quoted': _0x1223c0
-      });
-    } catch (_0x25218b) {
-      await sendReply(_0x591416, _0x1223c0, "❌ PDF conversion failed: " + (_0x25218b?.["message"] || _0x25218b));
-    }
   });
   cmd(["pdftotext", "pdf2txt", "extractpdf"], {
     'desc': 'Extract\x20text\x20from\x20PDF',

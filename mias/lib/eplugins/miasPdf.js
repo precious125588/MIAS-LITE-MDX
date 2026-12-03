@@ -7,6 +7,8 @@ import path from "path";
 import os from "os";
 
 const PDF_TEMP_ROOT = path.join(os.tmpdir(), "mias_levanter_pdf");
+const PDF_BRAND = "MIAS LITE MDX";
+const PDF_TAGLINE = "Made with MIAS LITE MDX, your fast all-in-one WhatsApp bot.";
 
 function getUserPdfDir(userKey) {
   const safeKey = String(userKey || "default").replace(/[^a-zA-Z0-9_-]/g, "_");
@@ -47,17 +49,25 @@ export async function toPdf(userKey, title = "Document") {
   }
 
   const PDFDocument = (await import("pdfkit")).default;
-  const doc = new PDFDocument({ autoFirstPage: false, margin: 0 });
+  const doc = new PDFDocument({ autoFirstPage: false, margin: 0, info: { Title: String(title || "Document"), Author: PDF_BRAND, Creator: PDF_BRAND } });
   const chunks = [];
 
   doc.on("data", chunk => chunks.push(chunk));
 
+  const total = files.length;
+  let pageNo = 0;
   for (const file of files) {
     const filePath = path.join(dir, file);
     const imgBuf = await fs.readFile(filePath);
-    doc.addPage({ size: "A4" });
-    // Fit image on A4 page (595.28 x 841.89 points)
-    doc.image(imgBuf, 0, 0, { width: 595.28, height: 841.89, fit: [595.28, 841.89], align: "center", valign: "center" });
+    pageNo++;
+    doc.addPage({ size: "A4", margin: 0 });
+    // Small MIAS LITE MDX header on every page (A4 = 595.28 x 841.89 points)
+    doc.font("Helvetica-Bold").fontSize(10).fillColor("#1a7f5a").text(PDF_BRAND, 24, 14, { width: 547, lineBreak: false });
+    doc.font("Helvetica").fontSize(8).fillColor("#777").text(PDF_TAGLINE, 24, 27, { width: 547, lineBreak: false });
+    doc.font("Helvetica").fontSize(8).fillColor("#999").text(`Page ${pageNo} of ${total}`, 24, 20, { width: 547, align: "right", lineBreak: false });
+    doc.moveTo(24, 42).lineTo(571.28, 42).lineWidth(0.6).strokeColor("#d0d0d0").stroke();
+    // Fit the image under the header, centered
+    doc.image(imgBuf, 16, 50, { fit: [563.28, 775.89], align: "center", valign: "center" });
   }
 
   doc.end();
