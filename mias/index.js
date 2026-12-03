@@ -25700,31 +25700,35 @@ cmd("areact", {
   await sendReply(_0x5c3835, _0x265e4b, '🎲\x20*Random\x20Auto-React:\x20' + (_0x398cec["autoReactMsgs"] ? "✅ ON" : "❌ OFF") + '*\x0a\x0a' + (_0x398cec["autoReactMsgs"] ? 'Every\x20incoming\x20non-command\x20message\x20will\x20get\x20a\x20random\x20emoji\x20from\x20a\x20pool\x20of\x20' + RANDOM_REACT_EMOJIS['length'] + '.\x0a' : "Bot will no longer react to incoming messages randomly.\n") + '');
 });
 cmd("reactme", {
-  'desc': "Toggle 👑 auto-react on every owner message",
+  'desc': "👑 react on your messages — .reactme on/off",
   'category': 'OWNER',
   'ownerOnly': !![]
 }, async (_0x512fb3, _0x16cc66, _0x345ae2) => {
-  const _0x172565 = getSettings(getOwnerJid());
-  const _0x30f6f0 = (_0x345ae2[0x0] || '')["toLowerCase"]();
-  if (_0x30f6f0 === 'on' || _0x30f6f0 === 'enable') {
-    if (_0x172565["reactMeOwner"] === !![]) {
-      await sendReply(_0x512fb3, _0x16cc66, "👑 React-Me is *already ON* ✅");
-      return;
-    }
-    _0x172565["reactMeOwner"] = !![];
-  } else {
-    if (_0x30f6f0 === "off" || _0x30f6f0 === "disable") {
-      if (!_0x172565["reactMeOwner"]) {
-        await sendReply(_0x512fb3, _0x16cc66, "👑 React-Me is *already OFF* ❌");
-        return;
-      }
-      _0x172565['reactMeOwner'] = ![];
-    } else {
-      _0x172565["reactMeOwner"] = !_0x172565['reactMeOwner'];
-    }
+  // One run per message: a repeated delivery used to flip the toggle back to OFF.
+  const _rmId = _0x16cc66?.['key']?.['id'];
+  const _rmSeen = globalThis['__miasReactMeIds'] ||= new Map();
+  if (_rmId) {
+    if (_rmSeen.has(_rmId)) return;
+    _rmSeen.set(_rmId, Date.now());
+    if (_rmSeen.size > 200) for (const [_k, _t] of _rmSeen) if (Date.now() - _t > 600000) _rmSeen.delete(_k);
   }
+  const _0x172565 = getSettings(getOwnerJid());
+  const _rmOn = _0x172565["reactMeOwner"] === !![];
+  const _0x30f6f0 = String(_0x345ae2?.[0x0] || '')["toLowerCase"]().trim();
+  const _rmWant = ['on', 'enable', '1', 'true'].includes(_0x30f6f0) ? !![] : ['off', 'disable', '0', 'false'].includes(_0x30f6f0) ? ![] : null;
+  // No argument shows the state instead of toggling, so it never silently turns itself off.
+  if (_rmWant === null) {
+    await sendReply(_0x512fb3, _0x16cc66, "👑 React-Me: " + (_rmOn ? "ON ✅" : "OFF ❌") + " — use " + CONFIG["PREFIX"] + "reactme on/off");
+    return;
+  }
+  if (_rmWant === _rmOn) {
+    await sendReply(_0x512fb3, _0x16cc66, "👑 React-Me already " + (_rmOn ? "ON ✅" : "OFF ❌"));
+    return;
+  }
+  _0x172565["reactMeOwner"] = _rmWant;
+  try { saveGuardDb(_ownerRecord()); } catch {}
   saveNow();
-  await sendReply(_0x512fb3, _0x16cc66, "👑 *React-Me (owner): " + (_0x172565["reactMeOwner"] ? "✅ ON" : '❌\x20OFF') + "*\n\n" + (_0x172565['reactMeOwner'] ? 'Every\x20message\x20you\x20(the\x20owner)\x20send\x20will\x20be\x20reacted\x20with\x20👑.\x0a' : 'Bot\x20will\x20no\x20longer\x20react\x20to\x20your\x20messages\x20with\x20👑.\x0a') + '');
+  await sendReply(_0x512fb3, _0x16cc66, "👑 React-Me " + (_rmWant ? "ON ✅" : "OFF ❌"));
 });
 cmd(['antibug', "antibomb", 'antifreeze', 'antihang'], {
   'desc': "Toggle anti-bug shield — drops crash/freeze payloads (button bombs, mention storms, oversized quotes)",
