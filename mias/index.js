@@ -27009,7 +27009,7 @@ cmd(["tiktok", 'tt', "ttdl"], {
       _0xc6a0a5 = await createTikTokSliderVideo({
         'images': _0x3f06f5["images"],
         'audioUrl': _0x3f06f5['audio'],
-        'durationPerSlide': 0x3
+        'durationPerSlide': 0x2
       });
       try {
         _0xc6a0a5 = await prepareTikTokVideo(_0xc6a0a5);
@@ -33119,11 +33119,11 @@ cmd(["pick", 'p'], {
       let _0x3eb92a = null;
       let _0x527a61 = null;
       if (_0x16720b["kind"] === "slider") {
-        await _0x584cca('🎞️\x20*Generating\x20TikTok\x20Slider\x20Video*...\x0aMerging\x20' + _0x6739c1["info"]['images']["length"] + " images (3s each) with audio.");
+        await _0x584cca('🎞️\x20*Generating\x20TikTok\x20Slider\x20Video*...\x0aMerging\x20' + _0x6739c1["info"]['images']["length"] + " images (2s each) with audio.");
         _0x3eb92a = await createTikTokSliderVideo({
           'images': _0x6739c1['info']["images"],
           'audioUrl': _0x6739c1["info"]['audio'],
-          'durationPerSlide': 0x3
+          'durationPerSlide': 0x2
         });
         if (!Buffer["isBuffer"](_0x3eb92a) || _0x3eb92a["length"] < 0x800) {
           throw new Error("Slider video generation returned an empty file");
@@ -35865,7 +35865,7 @@ cmd(["aio", 'alldl', 'universaldl'], {
       _0x4ec1fe = await createTikTokSliderVideo({
         'images': _0x33afa3,
         'audioUrl': _0x16f02e,
-        'durationPerSlide': 0x3
+        'durationPerSlide': 0x2
       });
       _0x4b76a2 = !![];
     } else {
@@ -61756,7 +61756,7 @@ try {
         _0x9171f4 = await createTikTokSliderVideo({
           'images': _0x537ff6["images"],
           'audioUrl': _0x537ff6["audio"],
-          'durationPerSlide': 0x3
+          'durationPerSlide': 0x2
         });
         if (!Buffer["isBuffer"](_0x9171f4) || _0x9171f4['length'] < 0x800 || !_0x552335(_0x9171f4)) {
           throw new Error("Slider generation returned no playable MP4. Nothing was sent.");

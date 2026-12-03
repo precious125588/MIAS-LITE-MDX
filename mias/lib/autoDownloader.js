@@ -1758,14 +1758,14 @@ async function processAutoDownload(sock, msg, body, mode, isOwner) {
       bytes = await pv.createSliderVideo({
         images: result.images,
         audioUrl: result.music,
-        durationPerSlide: 3,
+        durationPerSlide: 2,
       });
       if (!Buffer.isBuffer(bytes) || !bytes.length) throw new Error("TikTok slider video generation returned no file");
       const sliderPath = path.join(getPipelineWorkDir(), `mais_dl_${Date.now()}_${Math.random().toString(36).slice(2)}.mp4`);
       fs.writeFileSync(sliderPath, bytes);
       tmpPath = sliderPath;
       downloaded = { tmpPath, type: "video", ext: "mp4", mimetype: "video/mp4", size: bytes.length, fileName: `tiktok_slider_${Date.now()}.mp4` };
-      caption = `*${result.title || "TikTok Slider"}*\n🖼️ ${result.images.length} slides (3s each with music)`;
+      caption = `*${result.title || "TikTok Slider"}*\n🖼️ ${result.images.length} slides (2s each with music)`;
       fileName = downloaded.fileName;
       dlType = "video";
       dlMime = "video/mp4";

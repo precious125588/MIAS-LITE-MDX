@@ -252,7 +252,7 @@ export function formatTikTokMenu(info, prefix = ".") {
 export function buildTikTokPickerSections(info = null) {
   const isSlider = Array.isArray(info?.images) && info.images.length > 0;
   const slideDesc = isSlider
-    ? `Convert ${info.images.length} photo slides to video (3s each)`
+    ? `Convert ${info.images.length} photo slides to video (2s each)`
     : "Convert photo slides into video with music";
   return [
     {

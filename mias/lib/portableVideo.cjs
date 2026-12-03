@@ -99,7 +99,7 @@ async function normalizeVideoBuffer(input, opts = {}) {
 
 /**
  * Build a high quality slideshow video from an array of image URLs and an optional audio URL.
- * Slides each image for durationPerSlide seconds (default: 3 seconds).
+ * Slides each image for durationPerSlide seconds (default: 2 seconds).
  */
 /**
  * Build a slideshow video from image URLs + optional audio URL.
@@ -109,7 +109,7 @@ async function normalizeVideoBuffer(input, opts = {}) {
  *  - shorter network timeouts (12s/img, 20s audio)
  *  - output is +faststart remux-ready so WhatsApp accepts it instantly
  */
-async function createSliderVideo({ images = [], audioUrl = null, durationPerSlide = 3 }) {
+async function createSliderVideo({ images = [], audioUrl = null, durationPerSlide = 2 }) {
   if (!Array.isArray(images) || images.length === 0) {
     throw new Error('No images provided for slider video');
   }
@@ -131,12 +131,25 @@ async function createSliderVideo({ images = [], audioUrl = null, durationPerSlid
         return null;
       }
     }));
-    const downloadedImages = [];
-    for (const item of fetched.filter(Boolean).sort((a, b) => a.i - b.i)) {
+    // TikTok slides come in mixed sizes/formats (jpeg/webp/png/heic). The concat demuxer
+    // cannot switch frame size mid-stream, so mixed slides collapsed to one image (usually
+    // the last). Normalize every slide to the same 576x1024 JPEG first, in order.
+    const bin0 = resolveFfmpeg();
+    const SLIDE_VF = 'scale=576:1024:force_original_aspect_ratio=decrease,pad=576:1024:(ow-iw)/2:(oh-ih)/2:black,setsar=1,format=yuvj420p';
+    const normalized = await Promise.all(fetched.filter(Boolean).sort((a, b) => a.i - b.i).map(async (item) => {
+      const rawPath = path.join(dir, 'raw_' + String(item.i).padStart(3, '0') + '.bin');
       const imgPath = path.join(dir, 'slide_' + String(item.i).padStart(3, '0') + '.jpg');
-      await fsp.writeFile(imgPath, item.buf);
-      downloadedImages.push(imgPath);
-    }
+      try {
+        await fsp.writeFile(rawPath, item.buf);
+        await execFileAsync(bin0, ['-hide_banner', '-loglevel', 'error', '-y', '-i', rawPath, '-frames:v', '1', '-vf', SLIDE_VF, '-q:v', '3', imgPath], { timeout: 20000, maxBuffer: 4 * 1024 * 1024 });
+        const st = await fsp.stat(imgPath);
+        return st.size > 512 ? imgPath : null;
+      } catch (e) {
+        try { console.warn('[slider] could not prepare image index', item.i, e?.message || e); } catch (_) {}
+        return null;
+      }
+    }));
+    const downloadedImages = normalized.filter(Boolean);
 
     if (downloadedImages.length === 0) {
       throw new Error('Failed to download any images for the slider video');
