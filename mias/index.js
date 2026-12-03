@@ -15730,7 +15730,7 @@ async function buildPdfBuffer(_0x2e2329, _0x48c63d) {
 globalThis.__miasBuildPdfBuffer = buildPdfBuffer;
 cmd(["pdf", 'topdf', "aipdf", 'gptpdf', "text2pdf", "txt2pdf"], {
   'desc': "Make a PDF — .pdf <text> | .aipdf <question> | reply to a message",
-  'category': 'AI'
+  'category': 'CONVERT'
 }, async (_0x141e9c, _0x4abf97, _0x38fb79) => {
   const _0x3bd64b = _0x4abf97["key"]['remoteJid'];
   const _0x10ce30 = extractCommandName(_0x4abf97);
