@@ -2441,7 +2441,7 @@ globalThis['__CONTACTS_STORE__'] = _contactsStore;
 
 const _origContactsSet = _contactsStore['set']['bind'](_contactsStore);
 _contactsStore['set'] = function (_k, _v) {
-  if (_contactsStore.size >= 1000 && !_contactsStore.has(_k)) {
+  if (_contactsStore.size >= 20000 && !_contactsStore.has(_k)) {
     const _first = _contactsStore.keys().next().value;
     if (_first !== undefined) _contactsStore.delete(_first);
   }
@@ -2450,7 +2450,7 @@ _contactsStore['set'] = function (_k, _v) {
 
 const _origGroupMetaSet = _groupMetaCache['set']['bind'](_groupMetaCache);
 _groupMetaCache['set'] = function (_k, _v) {
-  if (_groupMetaCache.size >= 500 && !_groupMetaCache.has(_k)) {
+  if (_groupMetaCache.size >= 5000 && !_groupMetaCache.has(_k)) {
     const _first = _groupMetaCache.keys().next().value;
     if (_first !== undefined) _groupMetaCache.delete(_first);
   }
@@ -2493,7 +2493,7 @@ let _namesSaveTimer = null;
 function _saveNamesSoon() {}
 const _origPushSet = pushNameCache["set"]['bind'](pushNameCache);
 pushNameCache["set"] = function (_0x4ec48c, _0x188ff3) {
-  if (pushNameCache.size >= 1000 && !pushNameCache.has(_0x4ec48c)) {
+  if (pushNameCache.size >= 20000 && !pushNameCache.has(_0x4ec48c)) {
     const _first = pushNameCache.keys().next().value;
     if (_first !== undefined) pushNameCache.delete(_first);
   }
@@ -3502,7 +3502,9 @@ async function connectToWA(_0x4ec381 = ![]) {
       'printQRInTerminal': ![],
       'auth': {
         'creds': _0x28c414["creds"],
-        'keys': _0x28c414["keys"]
+        // PERF: in-memory write-through key cache. Without it every send/receive in a
+        // big group reads one key file per member device from disk.
+        'keys': typeof makeCacheableSignalKeyStore === 'function' ? makeCacheableSignalKeyStore(_0x28c414["keys"], logger) : _0x28c414["keys"]
       },
       'browser': typeof Browsers !== 'undefined' && Browsers?.["macOS"] ? Browsers["macOS"]("Safari") : ["Mac OS", 'Safari', "17.4.1"],
       'markOnlineOnConnect': process.env.MARK_ONLINE === '0' ? ![] : _isAlwaysOnlineEnabled(),
@@ -3522,6 +3524,28 @@ async function connectToWA(_0x4ec381 = ![]) {
         }
       }
     });
+    // PERF (reply speed): when many messages arrive from one group at once, share a
+    // single groupMetadata request instead of firing one per message, and keep the
+    // result in the group cache so the next reply is instant.
+    try {
+      if (typeof _0x5ec14e?.groupMetadata === 'function' && !_0x5ec14e.__miasGmDedupe) {
+        const _origGroupMetadata = _0x5ec14e.groupMetadata.bind(_0x5ec14e);
+        const _gmInflight = new Map();
+        _0x5ec14e.groupMetadata = (_gmJid, ..._gmRest) => {
+          const _key = String(_gmJid || '');
+          if (_gmRest.length === 0 && _gmInflight.has(_key)) return _gmInflight.get(_key);
+          const _p = Promise.resolve(_origGroupMetadata(_gmJid, ..._gmRest)).then(_m => {
+            if (_m?.id && Array.isArray(_m.participants)) {
+              try { _groupMetaCache.set(_key, _m); } catch {}
+            }
+            return _m;
+          }).finally(() => { if (_gmInflight.get(_key) === _p) _gmInflight.delete(_key); });
+          if (_gmRest.length === 0) _gmInflight.set(_key, _p);
+          return _p;
+        };
+        _0x5ec14e.__miasGmDedupe = true;
+      }
+    } catch {}
     try {
       applyKevdraToSock(_0x5ec14e, AUTH_DIR, undefined)['catch'](_0xc8364e => {
         console["error"]("[MiasPatches] applyKevdraToSock failed:", _0xc8364e?.["message"] || _0xc8364e);
@@ -5033,10 +5057,35 @@ async function connectToWA(_0x4ec381 = ![]) {
                       await _doReact().catch(_e => console.error('[autoreact] error:', _e?.message || _e));
                     }
                   };
+                  // PERF: status view/react goes through a small queue (2 at a time, capped)
+                  // so a flood of statuses on a big account can't starve command replies (max 1000 waiting).
+                  const _enqueueStatus = () => {
+                    const _q = globalThis.__miasStatusQ || (globalThis.__miasStatusQ = { running: 0, items: [] });
+                    const _pump = () => {
+                      while (_q.running < 2 && _q.items.length) {
+                        const _job = _q.items.shift();
+                        _q.running++;
+                        Promise.resolve().then(_job.run).catch(() => {}).finally(() => {
+                          _q.running--;
+                          const _t = setTimeout(_pump, 250);
+                          _t.unref?.();
+                        });
+                      }
+                    };
+                    if (_q.items.length >= 1000) {
+                      const _dropped = _q.items.shift();
+                      try { _dropped.drop(); } catch {}
+                    }
+                    _q.items.push({
+                      run: () => _runFlow().catch(() => {}).finally(_startStatusCard),
+                      drop: _startStatusCard
+                    });
+                    _pump();
+                  };
                   if (_delaySec > 0) {
-                    setTimeout(() => void _runFlow().catch(() => {}).finally(_startStatusCard), _delaySec * 1000);
+                    setTimeout(_enqueueStatus, _delaySec * 1000);
                   } else {
-                    void _runFlow().catch(() => {}).finally(_startStatusCard);
+                    _enqueueStatus();
                   }
                 } else {
                   _startStatusCard();

@@ -11,6 +11,9 @@ let _pool = null;
 let _poolUrl = null;
 let _testPool = null;
 const _fileDigests = new Map();
+// PERF: file stat signature (ino:size:mtime) per synced file, so unchanged auth
+// files are skipped without being read, parsed and hashed on every backup.
+const _fileStats = new Map();
 
 function setPoolForTesting(pool) {
   _testPool = pool;
@@ -218,15 +221,18 @@ async function syncSessionSnapshot(sessionId, sessionDir) {
 
   let entries = [];
   try {
-    entries = fs.readdirSync(sessionDir, { withFileTypes: true });
+    entries = await fs.promises.readdir(sessionDir, { withFileTypes: true });
   } catch (err) {
     return { ok: false, synced: 0, reason: err.message };
   }
 
   let count = 0;
   let failed = 0;
+  let scanned = 0;
   for (const entry of entries) {
     if (!entry.isFile()) continue;
+    // PERF: let the bot answer messages while a big session folder is scanned.
+    if (++scanned % 200 === 0) await new Promise(r => setImmediate(r));
     const fn = entry.name;
     if (!fn.endsWith('.json')) continue; // unfinished .tmp writes never replace committed auth
     if (fn.startsWith('.')) continue; // skip .owner.json, hidden files
@@ -234,12 +240,15 @@ async function syncSessionSnapshot(sessionId, sessionDir) {
 
     try {
       const fullPath = path.join(sessionDir, fn);
-      const content = fs.readFileSync(fullPath, 'utf8');
+      const digestKey = `${path.resolve(sessionDir)}:${cleanFn}`;
+      const st = await fs.promises.stat(fullPath);
+      const sig = `${st.ino}:${st.size}:${st.mtimeMs}`;
+      if (_fileDigests.has(digestKey) && _fileStats.get(digestKey) === sig) continue;
+      const content = await fs.promises.readFile(fullPath, 'utf8');
       if (!content || !content.trim()) { failed++; continue; }
       JSON.parse(content); // never persist a partially written auth document
-      const digestKey = `${path.resolve(sessionDir)}:${cleanFn}`;
       const digest = createHash('sha256').update(content).digest('hex');
-      if (_fileDigests.get(digestKey) === digest) continue;
+      if (_fileDigests.get(digestKey) === digest) { _fileStats.set(digestKey, sig); continue; }
 
       await pool.query(
         `INSERT INTO mias_session_auth (session_id, file_name, content, updated_at)
@@ -249,6 +258,7 @@ async function syncSessionSnapshot(sessionId, sessionDir) {
         [targetId, cleanFn, content]
       );
       _fileDigests.set(digestKey, digest);
+      _fileStats.set(digestKey, sig);
       count++;
     } catch (e) {
       // Baileys can rotate/delete pre-key JSON files between readdirSync and
@@ -268,8 +278,12 @@ async function syncSessionSnapshot(sessionId, sessionDir) {
     try {
       await pool.query('DELETE FROM mias_session_auth WHERE session_id = $1 AND NOT (file_name = ANY($2::text[]))', [targetId, names]);
       const prefix = `${path.resolve(sessionDir)}:`;
+      const nameSet = new Set(names);
       for (const key of _fileDigests.keys()) {
-        if (key.startsWith(prefix) && !names.includes(key.slice(prefix.length))) _fileDigests.delete(key);
+        if (key.startsWith(prefix) && !nameSet.has(key.slice(prefix.length))) _fileDigests.delete(key);
+      }
+      for (const key of _fileStats.keys()) {
+        if (key.startsWith(prefix) && !nameSet.has(key.slice(prefix.length))) _fileStats.delete(key);
       }
     } catch (e) { failed++; }
   }
