@@ -179,6 +179,27 @@ async function _getImgFromMsg(msg, dlFn, sock) {
 
 async function _uploadImageBuf(buf, ax) {
   if (!Buffer.isBuffer(buf) || buf.length < 50) return null;
+  const _ax = ax || require('axios');
+  // Several free hosts now return HTML viewer pages instead of the raw file; only accept URLs that serve an image.
+  const _servesImage = async (u) => {
+    try {
+      const r = await _ax.get(u, { responseType: 'arraybuffer', timeout: 15000, maxRedirects: 3, headers: { Range: 'bytes=0-1023' }, validateStatus: s => s >= 200 && s < 300 });
+      return /^image\//i.test(String(r?.headers?.['content-type'] || ''));
+    } catch { return false; }
+  };
+
+  // Provider 0: Levanter image host (same host the Levanter editor engine uses)
+  try {
+    const FormDataPkg = require('form-data');
+    const form = new FormDataPkg();
+    form.append('file', buf, { filename: 'image.jpg', contentType: 'image/jpeg' });
+    const r = await _ax.post('https://levanter.onrender.com/image/', form, { headers: form.getHeaders(), timeout: 60000 });
+    const name = r?.data?.url;
+    if (name && typeof name === 'string') {
+      const u = /^https?:\/\//i.test(name) ? name : `https://levanter.onrender.com/get/${encodeURIComponent(name)}`;
+      if (await _servesImage(u)) return u;
+    }
+  } catch {}
 
   // Provider 1: uguu.se via native fetch
   try {
@@ -189,7 +210,7 @@ async function _uploadImageBuf(buf, ax) {
       if (r.ok) {
         const j = await r.json();
         const u = j?.files?.[0]?.url;
-        if (u && typeof u === 'string' && u.startsWith('http')) return u;
+        if (u && typeof u === 'string' && u.startsWith('http') && await _servesImage(u)) return u;
       }
     }
   } catch {}
@@ -203,7 +224,7 @@ async function _uploadImageBuf(buf, ax) {
       if (r.ok) {
         const j = await r.json();
         const u = j?.files?.[0]?.url;
-        if (u && typeof u === 'string' && u.startsWith('http')) return u;
+        if (u && typeof u === 'string' && u.startsWith('http') && await _servesImage(u)) return u;
       }
     }
   } catch {}
@@ -218,7 +239,7 @@ async function _uploadImageBuf(buf, ax) {
       timeout: 15000
     });
     const u = r?.data?.files?.[0]?.url;
-    if (u && typeof u === 'string' && u.startsWith('http')) return u;
+    if (u && typeof u === 'string' && u.startsWith('http') && await _servesImage(u)) return u;
   } catch {}
 
   // Provider 4: catbox via form-data / axios
@@ -231,7 +252,7 @@ async function _uploadImageBuf(buf, ax) {
       headers: { ...form.getHeaders(), 'User-Agent': 'Mozilla/5.0' },
       timeout: 15000
     });
-    if (typeof r?.data === 'string' && r.data.startsWith('http')) return r.data.trim();
+    if (typeof r?.data === 'string' && r.data.startsWith('http') && await _servesImage(r.data.trim())) return r.data.trim();
   } catch {}
 
   return null;
@@ -3181,7 +3202,7 @@ ${ffSig !== 'N/A' ? '💬 *Bio:* ' + ffSig : ''}`.trim();
       }
 
       const editorUrl = `https://levanter.onrender.com/editor?method=${encodeURIComponent(method)}&url=${encodeURIComponent(targetUrl)}`;
-      const res = await axios.get(editorUrl, { timeout: 35000 });
+      const res = await axios.get(editorUrl, { timeout: 90000 });
       const data = res?.data;
 
       if (data?.status && data?.result) {
