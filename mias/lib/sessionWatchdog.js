@@ -477,7 +477,9 @@ export function startWatchdog(sock, sessionPath, onReconnect) {
     if (connection === "open") {
       notifyOnline();
       _state.loggedOut = false;
-      _state.reconnects++;
+      // A successful open ends the drop streak; keep counting from zero so
+      // healthy long-running sessions never hit MAX_RECONNECTS.
+      _state.reconnects = 0;
       _state.lastMsgReceived = Date.now();
       // On fresh connect: clear stuck queue and reset to healthy
       _inFlight.clear();
@@ -496,15 +498,11 @@ export function startWatchdog(sock, sessionPath, onReconnect) {
         }
         console.error(`[Watchdog] ❌ ${decision.message || 'Connection closed permanently'}`);
       } else if (decision.action === 'retry') {
-        const delay = decision.delayMs || 800;
-        console.error(`[Watchdog] Connection interrupted; retrying in ${delay}ms`);
-        setTimeout(() => {
-          try {
-            if (typeof _onReconnect === 'function') {
-              _onReconnect(decision.isRestartRequired ? 'restart-required-515' : 'transient-disconnect');
-            }
-          } catch {}
-        }, delay);
+        // The primary connection.update handler in index.js owns reconnects on close.
+        // Scheduling a second, forced reconnect here raced it and tore down the fresh
+        // socket a few seconds after it opened ("Connection Closed" on sends, lost session).
+        _state.reconnects = decision.reconnects ?? _state.reconnects;
+        console.error(`[Watchdog] Connection interrupted (code=${statusCode ?? 'unknown'}); primary handler is reconnecting`);
       } else if (decision.action === 'pause') {
         console.error(`[Watchdog] Connection paused: ${decision.message || 'unknown reason'}`);
       }

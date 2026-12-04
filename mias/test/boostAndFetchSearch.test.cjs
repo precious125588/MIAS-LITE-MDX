@@ -163,7 +163,7 @@ test("executeBoost with no media/link reacts ❌ and replies with usage instruct
 
   assert.ok(reactions.includes("🌀"));
   assert.ok(reactions.includes("❌"));
-  assert.ok(replies.some(r => r.includes("Boost Command (1.3 HD Pipeline)")));
+  assert.ok(replies.some(r => r.includes("Usage:") && r.includes(".boost") && !r.includes("\n")));
 });
 
 test("tiktokSearchFetch isPhotoSlider correctly identifies photo posts and non-videos", () => {

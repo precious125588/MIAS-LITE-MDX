@@ -17,6 +17,10 @@ import { createRequire } from "module";
 const CACHE_TTL_MS = 15 * 60 * 1000;
 const MAX_CACHE_SIZE = 2000;
 const TRIGGER_EMOJI = "✅";
+// WhatsApp's default status reaction (the green heart). Reacting to a status with it
+// from the owner's phone saves that status to the bot's own private chat.
+const STATUS_SAVE_EMOJI = "💚";
+const STATUS_CACHE_TTL_MS = 24 * 60 * 60 * 1000; // statuses live 24h
 
 let _downloadContentFromMessage = null;
 function getDownloader() {
@@ -115,7 +119,8 @@ export function installReactionForwarder(sock, options = {}) {
   if (!sock?.ev || sock.__miasReactionForwarder) return;
   sock.__miasReactionForwarder = true;
 
-  const cache = new Map();
+  // Shared across reconnects so statuses seen before a socket restart can still be saved.
+  const cache = globalThis.__miasReactionCache || (globalThis.__miasReactionCache = new Map());
   const ownerJid = String(options.ownerJid || sock.user?.id || "")
     .replace(/:\d+(?=@)/, "");
   const ownerDigits = ownerJid.replace(/[^0-9]/g, "");
@@ -123,10 +128,66 @@ export function installReactionForwarder(sock, options = {}) {
 
   const remember = (message) => {
     if (!message?.key?.id || !isForwardable(message)) return;
-    cache.set(keyOf(message.key), { message, expiresAt: Date.now() + CACHE_TTL_MS });
+    const ttl = message.key.remoteJid === "status@broadcast" ? STATUS_CACHE_TTL_MS : CACHE_TTL_MS;
+    cache.set(keyOf(message.key), { message, expiresAt: Date.now() + ttl });
     if (cache.size > MAX_CACHE_SIZE) {
       const oldest = cache.keys().next().value;
       if (oldest) cache.delete(oldest);
+    }
+  };
+
+  const findCached = (targetKey) => {
+    let hit = cache.get(keyOf(targetKey));
+    if (!hit && targetKey?.id) {
+      for (const [k, v] of cache.entries()) {
+        if (k.includes(targetKey.id) && v?.message) { hit = v; break; }
+      }
+    }
+    if (hit && hit.expiresAt < Date.now()) { cache.delete(keyOf(targetKey)); hit = null; }
+    if (!hit && targetKey?.id) {
+      try {
+        const stores = [globalThis._viewOnceStore, globalThis._msgStore, globalThis.__miasMsgCache, globalThis._msgRetryStore];
+        for (const store of stores) {
+          const st = store?.get?.(targetKey.id);
+          if (st) { hit = { message: { key: targetKey, message: st.message || st } }; break; }
+        }
+      } catch {}
+    }
+    return hit;
+  };
+
+  const savedStatusIds = globalThis.__miasSavedStatusIds || (globalThis.__miasSavedStatusIds = new Set());
+  const saveStatusOnGreenHeart = async (message) => {
+    const reactionMsg = message?.message?.reactionMessage;
+    if (!reactionMsg || !message.key?.fromMe) return;
+    if (message.key.remoteJid !== "status@broadcast" && reactionMsg.key?.remoteJid !== "status@broadcast") return;
+    // The bot's own auto-reactions come back as PENDING self-echoes; only the owner's phone counts.
+    if (message.status === 1 || message.status === "PENDING") return;
+    const emoji = String(reactionMsg.text || "").replace(/\uFE0F/g, "").trim();
+    if (emoji !== STATUS_SAVE_EMOJI) return;
+    const targetKey = reactionMsg.key;
+    if (!targetKey?.id || savedStatusIds.has(targetKey.id)) return;
+    const botJid = String(sock.user?.id || "").replace(/:\d+(?=@)/, "").replace(/@.*/, "") + "@s.whatsapp.net";
+    if (botJid === "@s.whatsapp.net") return;
+    const cached = findCached(targetKey);
+    if (!cached?.message) {
+      console.warn("[💚→bot DM] status not in cache, cannot save:", targetKey.id);
+      return;
+    }
+    savedStatusIds.add(targetKey.id);
+    if (savedStatusIds.size > 500) savedStatusIds.delete(savedStatusIds.values().next().value);
+    try {
+      const content = unwrap(cached.message?.message || {});
+      const payload = await buildCleanPayload(content);
+      if (payload) {
+        await sock.sendMessage(botJid, payload);
+      } else {
+        await sock.sendMessage(botJid, { forward: cached.message });
+      }
+      console.log("[💚→bot DM] status saved", payload?.image ? "image" : payload?.video ? "video" : payload?.audio ? "audio" : "text");
+    } catch (error) {
+      savedStatusIds.delete(targetKey.id);
+      console.error("[💚→bot DM]", error?.message || error);
     }
   };
 
@@ -134,6 +195,9 @@ export function installReactionForwarder(sock, options = {}) {
     for (const message of event.messages || []) {
       remember(message);
       rememberArrival(message);
+      if (message?.message?.reactionMessage) {
+        saveStatusOnGreenHeart(message).catch(() => {});
+      }
     }
   });
 
@@ -142,6 +206,8 @@ export function installReactionForwarder(sock, options = {}) {
       try {
         const reaction = event?.reaction || event;
         if (!reaction?.key) continue;
+        // Baileys: event.key is the reacted message; reaction.key is the reaction's own key.
+        const targetKey = event?.key?.id ? event.key : reaction.key;
 
         // ── GATE 1: ALL emojis trigger (owner-only forwarder) ──
         const emojiText = String(reaction.text || "").trim();
@@ -160,45 +226,12 @@ export function installReactionForwarder(sock, options = {}) {
         );
         if (!isMine) continue;
 
-        const sourceJid = reaction.key.remoteJid || "";
+        const sourceJid = targetKey.remoteJid || "";
         if (!ownerJid || sourceJid === ownerJid) continue;   // already in the DM → skip
         if (sourceJid === "status@broadcast") continue;
 
-        let cached = cache.get(keyOf(reaction.key));
-        if (!cached && reaction.key?.id) {
-          for (const [k, v] of cache.entries()) {
-            if (k.includes(reaction.key.id) && v?.message) {
-              cached = v;
-              break;
-            }
-          }
-        }
-        if (!cached || cached.expiresAt < Date.now()) {
-          cache.delete(keyOf(reaction.key));
-          let fallbackMsg = null;
-          try {
-            if (reaction.key?.id) {
-              if (globalThis._viewOnceStore && globalThis._viewOnceStore.get) {
-                const vo = globalThis._viewOnceStore.get(reaction.key.id);
-                if (vo) fallbackMsg = { key: reaction.key, message: vo.message || vo };
-              }
-              if (!fallbackMsg && globalThis._msgStore && globalThis._msgStore.get) {
-                const st = globalThis._msgStore.get(reaction.key.id);
-                if (st) fallbackMsg = { key: reaction.key, message: st.message || st };
-              }
-              if (!fallbackMsg && globalThis.__miasMsgCache && globalThis.__miasMsgCache.get) {
-                const st = globalThis.__miasMsgCache.get(reaction.key.id);
-                if (st) fallbackMsg = { key: reaction.key, message: st.message || st };
-              }
-              if (!fallbackMsg && globalThis._msgRetryStore && globalThis._msgRetryStore.get) {
-                const st = globalThis._msgRetryStore.get(reaction.key.id);
-                if (st) fallbackMsg = { key: reaction.key, message: st };
-              }
-            }
-          } catch {}
-          if (fallbackMsg) cached = { message: fallbackMsg };
-          else continue;
-        }
+        const cached = findCached(targetKey);
+        if (!cached) continue;
 
         // ── SILENT DELIVERY: unwrap (incl. view-once) → normal payload → DM ──
         const content = unwrap(cached.message?.message || {});

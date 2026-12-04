@@ -440,15 +440,7 @@ async function executeBoost(sock, msg, args = []) {
     // 6. No media or link found
     await safeReact(sock, msg, '❌');
     const prefix = globalThis.CONFIG?.PREFIX || '.';
-    await safeReply(sock, msg,
-      `*⚡ Boost Command (1.3 HD Pipeline)*\n\n` +
-      `Reply to a *video*, *image*, or *sticker* (or send with caption *${prefix}boost*).\n` +
-      `You can also provide a *TikTok link* or *video/image link*:\n` +
-      `• *${prefix}boost https://vm.tiktok.com/...*\n\n` +
-      `• *Videos*: Re-encoded with TikTok 1.3 HD pipeline (1080p + 1.2x boost + faststart)\n` +
-      `• *Images*: Enhanced to crisp HD\n` +
-      `• *TikTok*: Downloaded & re-encoded with 1.3 HD pipeline`
-    );
+    await safeReply(sock, msg, `⚡ Usage: reply to a video/image/sticker or send a TikTok/media link with *${prefix}boost*`);
     return true;
   } catch (err) {
     console.error('[boost error]', err?.message || err);

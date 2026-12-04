@@ -102,6 +102,22 @@ async function streamRemoteUrlToDisk(url, targetPath, timeoutMs = 60000) {
   return targetPath;
 }
 
+const CLOSED_RE = /connection closed|connection lost|connection was lost|socket closed|not open/i;
+
+// After a reconnect, a command that started on the old socket (e.g. .save replying
+// to a status) still holds that dead socket. Wait briefly for the live one and use it.
+async function liveSocketFor(deadSock, waitMs = 20000) {
+  const deadline = Date.now() + waitMs;
+  while (Date.now() < deadline) {
+    const live = globalThis.__miasMainSock;
+    if (live && live !== deadSock && typeof live.sendMessage === "function" && live.user?.id && live.ws?.isOpen !== false) {
+      return live;
+    }
+    await new Promise((r) => setTimeout(r, 500));
+  }
+  return null;
+}
+
 function installVideoDiskSend(sock, { dir = null } = {}) {
   if (!sock || typeof sock.sendMessage !== "function" || sock.__miasVideoDiskSend) return sock;
   const workDir = dir || defaultDir();
@@ -209,10 +225,11 @@ function installVideoDiskSend(sock, { dir = null } = {}) {
       try {
         result = await rawSend(jid, payload, options);
       } catch (sendErr) {
+        if (!mediaKey) throw sendErr; // text/reaction/forward: not a CDN media send
         console.error(`[CDN-CACHE] FAILED method=fresh media=${mediaKey || "unknown"} target=${jid === "status@broadcast" ? "status" : "chat"} error=${sendErr?.message || sendErr}`);
         throw sendErr;
       }
-      if (result?.key?.id) {
+      if (result?.key?.id && mediaKey) {
         console.log(`[CDN-CACHE] SUCCESS method=fresh media=${mediaKey || "unknown"} target=${jid === "status@broadcast" ? "status" : "chat"} cache=miss`);
         try {
           const mediaCache = require("./mediaDeliveryCache.cjs");
@@ -234,6 +251,13 @@ function installVideoDiskSend(sock, { dir = null } = {}) {
       }
       return result;
     } catch (error) {
+      if (CLOSED_RE.test(String(error?.message || error)) && !options?.__miasLiveRetry) {
+        const live = await liveSocketFor(sock);
+        if (live) {
+          console.warn(`[disk-send] socket was closed; resending on the live connection`);
+          return live.sendMessage(jid, content, { ...(options || {}), __miasLiveRetry: true });
+        }
+      }
       console.error(`[disk-send] send error: ${error?.message || error}`);
       throw error;
     } finally {

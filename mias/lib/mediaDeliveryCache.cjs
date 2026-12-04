@@ -21,7 +21,7 @@
  *      then indexes the new CDN keys for future reuse.
  *
  *  Storage & Lightness:
- *   - Strict 4-day TTL (345,600,000 ms) as configured by owner.
+ *   - Strict 24-hour TTL (86,400,000 ms) as configured by owner.
  *   - Stored in persistent DB directory with auto-pruning.
  *   - Hard limit of 2,000 entries to keep disk and memory light.
  */
@@ -32,7 +32,7 @@ const path = require("path");
 const crypto = require("crypto");
 const os = require("os");
 
-const CACHE_TTL_MS = 4 * 24 * 60 * 60 * 1000; // 4 days in milliseconds
+const CACHE_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours in milliseconds
 const MAX_ENTRIES = 2000;
 const CACHE_FILE_NAME = "media_delivery_cache.json";
 
@@ -145,13 +145,20 @@ function computeFileHash(filePath) {
   }
 }
 
+// Entries saved under the old 4-day TTL expire 24h after they were created.
+function _effectiveExpiry(entry) {
+  const created = Number(entry?.createdAt) || 0;
+  const exp = Number(entry?.expiresAt) || 0;
+  return created ? Math.min(exp, created + CACHE_TTL_MS) : exp;
+}
+
 function loadCacheFromDisk() {
   if (_isLoaded) return;
   _isLoaded = true;
   try {
     const file = getCacheFilePath();
     if (!fs.existsSync(file)) {
-      console.log("[CDN-CACHE] WhatsApp media cache enabled; no prior cache file, starting empty (TTL: 4 days)");
+      console.log("[CDN-CACHE] WhatsApp media cache enabled; no prior cache file, starting empty (TTL: 24 hours)");
       return;
     }
     const raw = fs.readFileSync(file, "utf8");
@@ -159,18 +166,18 @@ function loadCacheFromDisk() {
     const now = Date.now();
     if (Array.isArray(json)) {
       for (const entry of json) {
-        if (entry && entry.key && entry.expiresAt && entry.expiresAt > now) {
+        if (entry && entry.key && entry.expiresAt && _effectiveExpiry(entry) > now) {
           _cacheMap.set(entry.key, entry);
         }
       }
     } else if (json && typeof json === "object") {
       for (const [k, entry] of Object.entries(json)) {
-        if (entry && entry.expiresAt && entry.expiresAt > now) {
+        if (entry && entry.expiresAt && _effectiveExpiry(entry) > now) {
           _cacheMap.set(k, entry);
         }
       }
     }
-    console.log(`[CDN-CACHE] WhatsApp media cache loaded (${_cacheMap.size} valid entries; TTL: 4 days)`);
+    console.log(`[CDN-CACHE] WhatsApp media cache loaded (${_cacheMap.size} valid entries; TTL: 24 hours)`);
   } catch (err) {
     console.warn("[media-cache] Could not load cache file:", err?.message || err);
   }
@@ -199,7 +206,7 @@ async function flushCacheToDisk() {
 function sweepExpiredEntries() {
   const now = Date.now();
   for (const [k, v] of _cacheMap.entries()) {
-    if (!v || !v.expiresAt || v.expiresAt <= now) {
+    if (!v || !v.expiresAt || _effectiveExpiry(v) <= now) {
       _cacheMap.delete(k);
     }
   }
@@ -281,7 +288,7 @@ function extractMediaKeys(sentMessage) {
 }
 
 /**
- * Store a cached media entry with a strict 4-day TTL.
+ * Store a cached media entry with a strict 24-hour TTL.
  */
 function setCachedMedia(key, mediaData) {
   if (!key || !mediaData) return;
@@ -291,7 +298,7 @@ function setCachedMedia(key, mediaData) {
   const entry = {
     key: String(key),
     createdAt: now,
-    expiresAt: now + CACHE_TTL_MS, // 4-day expiry
+    expiresAt: now + CACHE_TTL_MS, // 24-hour expiry
     type: mediaData.type || "video",
     directPath: mediaData.directPath,
     mediaKey: mediaData.mediaKey,
@@ -313,7 +320,7 @@ function setCachedMedia(key, mediaData) {
 }
 
 /**
- * Retrieve a cached media entry if present and within the 4-day window.
+ * Retrieve a cached media entry if present and within the 24-hour window.
  */
 function getCachedMedia(key) {
   if (!key) return null;
@@ -322,7 +329,7 @@ function getCachedMedia(key) {
   const entry = _cacheMap.get(String(key));
   if (!entry) return null;
 
-  if (Date.now() > entry.expiresAt) {
+  if (Date.now() > _effectiveExpiry(entry)) {
     _cacheMap.delete(String(key));
     return null;
   }
@@ -650,7 +657,7 @@ async function deliverWithMediaCache({
     // fresh send success silenced
   }
 
-  // 6. Index new send for future reuse with 4-day TTL
+  // 6. Index new send for future reuse with 24-hour TTL
   try {
     const extracted = extractMediaKeys(freshResult);
     if (extracted) {

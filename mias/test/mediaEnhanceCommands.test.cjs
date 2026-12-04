@@ -145,7 +145,7 @@ test("executeBoost reacts ❌ and sends usage when no media or link is present",
 
   assert.ok(reactions.includes("🌀"), "Expected initial 🌀 reaction");
   assert.ok(reactions.includes("❌"), "Expected failure ❌ reaction");
-  assert.ok(replies.some(r => r.includes("Boost Command")), "Expected boost usage reply");
+  assert.ok(replies.some(r => r.includes("Usage:") && r.includes("boost") && !r.includes("\n")), "Expected one-line boost usage reply");
 });
 
 test("executeBoost processes image with 🌀 -> ✅", async () => {

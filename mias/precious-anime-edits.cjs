@@ -1450,6 +1450,25 @@ module.exports = {
       const jid = msg.key.remoteJid;
       const user = (msg.key.participant || msg.key.remoteJid || '').split(':')[0];
       const cat = CATEGORIES[catKey];
+      // Exactly one delivery of 2 edits per request: the same message re-delivered after a
+      // reconnect (or dispatched twice) and overlapping runs in one chat are dropped.
+      const runs = globalThis.__miasEditRuns || (globalThis.__miasEditRuns = { ids: new Map(), busy: new Set() });
+      const now = Date.now();
+      for (const [id, at] of runs.ids) if (now - at > 30 * 60 * 1000) runs.ids.delete(id);
+      const msgId = msg.key?.id ? `${jid}|${msg.key.id}` : '';
+      if (msgId && runs.ids.has(msgId)) return;
+      const busyKey = `${jid}|${catKey}`;
+      if (runs.busy.has(busyKey)) return;
+      if (msgId) runs.ids.set(msgId, now);
+      runs.busy.add(busyKey);
+      try {
+        return await runEditCmdOnce(catKey, sock, msg, jid, user, cat);
+      } finally {
+        runs.busy.delete(busyKey);
+      }
+    }
+
+    async function runEditCmdOnce(catKey, sock, msg, jid, user, cat) {
       await doReact(sock, msg, '🌀', P);
       // Requests consume the already-prefetched persistent queue. Network lookups
       // run only in background workers, never in this command handler.

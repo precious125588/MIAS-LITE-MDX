@@ -4,8 +4,9 @@
  * Implements Levanter-grade connection policy and resilient retry handling:
  *   • Fast reconnect on 515 (restartRequired) — 800ms delay, bounded restarts
  *   • Exponential backoff for transient drops (408, 428, 503, network drop) — 1s..8s, max 12
- *   • Terminal codes (401 logged out, 403 forbidden, 411 multidevice mismatch, 500 bad session)
+ *   • Terminal codes (401 logged out, 403 forbidden, 411 multidevice mismatch)
  *     halt reconnect and quarantine session to avoid infinite auth loops
+ *   • 500 (bad session / stream errored) is transient on Baileys and retried with backoff
  *   • 440 (connection replaced / conflict) pauses reconnect to prevent dual-instance fighting
  */
 'use strict';
@@ -30,7 +31,6 @@ const TERMINAL_MESSAGES = {
   403: 'WhatsApp refused this login (403 forbidden). Wait a few minutes before retrying.',
   411: 'Multi-device conflict detected (411). Remove unused linked devices in WhatsApp and pair again.',
   440: 'Connection replaced by another session (440). Pausing reconnect to prevent socket contention.',
-  500: 'WhatsApp rejected the saved handshake (500 bad session). Session credentials need re-pairing.',
 };
 
 function backoffDelay(attempt, base = 1000, cap = 8000) {

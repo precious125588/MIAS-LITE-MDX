@@ -35041,7 +35041,8 @@ cmd(['aza'], {
       const b = t.split(':')[0].split('@')[0].replace(/[^0-9]/g, '');
       return b ? b + '@' + srv : null;
     };
-    const _azaJidCands = [_azaNorm(CONFIG.OWNER_NUMBER), _azaNorm(_0x122a4d?.user?.id), _azaNorm(_0x122a4d?.user?.lid)].map(_j => {
+    // Aza card uses the bot's own profile picture; the default image is the fallback.
+    const _azaJidCands = [_azaNorm(_0x122a4d?.user?.id), _azaNorm(_0x122a4d?.user?.lid)].map(_j => {
       if (!_j) {
         return null;
       }
@@ -35066,7 +35067,7 @@ cmd(['aza'], {
         break;
       }
     }
-    const _azaPics = [_ownerDp, _0xb6206c?.["picUrl"], 'https://files.catbox.moe/4bonns.jpg'].filter((u, i, a) => u && a.indexOf(u) === i);
+    const _azaPics = [_ownerDp, 'https://files.catbox.moe/4bonns.jpg'].filter((u, i, a) => u && a.indexOf(u) === i);
     for (const _azaPic of _azaPics) {
       try {
         const _azaRes = await _0x4a8c7e["get"](_azaPic, {

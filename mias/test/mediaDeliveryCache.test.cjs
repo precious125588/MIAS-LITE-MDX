@@ -53,7 +53,7 @@ test('extractMediaKeys extracts CDN parameters from video and document messages'
   assert.equal(typeof extracted.fileSha256, 'string');
 });
 
-test('media cache enforces 4-day TTL strictly', () => {
+test('media cache enforces 24-hour TTL strictly', () => {
   const testKey = `ttl_test_${Date.now()}`;
   const now = Date.now();
   const mockData = {
@@ -69,13 +69,13 @@ test('media cache enforces 4-day TTL strictly', () => {
 
   const entry = mediaCache.getCachedMedia(testKey);
   assert.ok(entry, 'Entry should exist right after setting');
-  // Check expiresAt is exactly now + 4 days
-  const expectedTtl = 4 * 24 * 60 * 60 * 1000;
+  // Check expiresAt is exactly now + 24 hours
+  const expectedTtl = 24 * 60 * 60 * 1000;
   assert.equal(mediaCache.CACHE_TTL_MS, expectedTtl);
   assert.ok(entry.expiresAt >= now + expectedTtl - 1000);
   assert.ok(entry.expiresAt <= now + expectedTtl + 1000);
 
-  // Simulate expiration past 4 days
+  // Simulate expiration past 24 hours
   entry.expiresAt = Date.now() - 1000;
   const expiredCheck = mediaCache.getCachedMedia(testKey);
   assert.equal(expiredCheck, null, 'Expired entry must return null and be purged');
