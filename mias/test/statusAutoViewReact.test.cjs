@@ -383,7 +383,8 @@ console.log('\nAll Auto View Status and Auto React Status tests PASSED successfu
   assert.strictEqual(rf.isStatusReactionTarget({ id: 'a', remoteJid: '234@s.whatsapp.net' }, { remoteJid: 'status@broadcast' }, new Map()), true);
   assert.strictEqual(rf.isStatusReactionTarget({ id: 'b', remoteJid: '234@s.whatsapp.net' }, { remoteJid: '234@s.whatsapp.net' }, cache), true);
   assert.strictEqual(rf.isStatusReactionTarget({ id: 'c', remoteJid: '234@s.whatsapp.net' }, { remoteJid: '234@s.whatsapp.net' }, cache), false);
-  console.log('✔ Test 12 passed: owner status reactions (like + quick reactions) are recognised');
+  assert.strictEqual(rf.STATUS_SAVE_EMOJI, '💚', 'only the default green heart like saves a status');
+  console.log('✔ Test 12 passed: owner status reactions are recognised; only 💚 saves');
 })().catch((e) => { console.error(e); process.exitCode = 1; });
 
 console.log("All tests finished successfully.");
