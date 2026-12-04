@@ -7628,6 +7628,16 @@ function getMessageParticipant(_0x449493) {
   const _0x52fe07 = getContextInfo(_0x449493);
   return resolveLid(_0x449493?.['key']?.["participant"] || _0x449493?.["participant"] || _0x52fe07?.["participant"] || '');
 }
+// "+234 810 114 9491" is split into several args; join the leading number-only parts.
+function _joinPhoneArgs(args = []) {
+  let out = '';
+  for (const a of args || []) {
+    const t = String(a || '').trim();
+    if (!/^[+\d()\-.]+$/.test(t)) break;
+    out += t.replace(/[^0-9]/g, '');
+  }
+  return out;
+}
 async function resolveCommandTarget(_0x418ae7, _0x13b7a9, _0x1b18cb = []) {
   const _0x12123b = getContextInfo(_0x13b7a9);
   const _0x2f8653 = _0x12123b?.["mentionedJid"] || [];
@@ -7635,7 +7645,7 @@ async function resolveCommandTarget(_0x418ae7, _0x13b7a9, _0x1b18cb = []) {
   const _0xf7c8c6 = toStandardJid(resolveLid(getMessageParticipant(_0x13b7a9) || ''));
   let _0x48d677 = _0x2f8653[0x0] || _0x1f27b6 || '';
   if (!_0x48d677 && _0x1b18cb?.[0x0]) {
-    const _0x59e463 = String(_0x1b18cb[0x0])['replace'](/[^0-9]/g, '');
+    const _0x59e463 = _joinPhoneArgs(_0x1b18cb);
     if (_0x59e463["length"] >= 0x7) {
       _0x48d677 = _0x59e463 + '@s.whatsapp.net';
     }
@@ -7707,6 +7717,11 @@ async function resolveCommandTarget(_0x418ae7, _0x13b7a9, _0x1b18cb = []) {
 const _stripDevice = _0x5eb7f3 => String(_0x5eb7f3 == null ? '' : _0x5eb7f3)["replace"](/:\d+(?=@)/, '');
 const getSender = _0x1547ec => {
   try {
+    // Sent from the bot's own account (owner typing in someone's DM): there is no participant,
+    // and remoteJid is the other person, so the sender is the bot account itself.
+    if (_0x1547ec?.["key"]?.["fromMe"] && !_0x1547ec?.["key"]?.["participant"] && !_0x1547ec?.["key"]?.["participantPn"] && _botJid) {
+      return _stripDevice(_botJid);
+    }
     const _0x3d0995 = _stripDevice(_0x1547ec?.["key"]?.["participantPn"] || _0x1547ec?.["key"]?.["senderPn"] || '');
     if (_0x3d0995 && _0x3d0995["endsWith"]("@s.whatsapp.net")) {
       return _0x3d0995;
@@ -20534,7 +20549,7 @@ cmd(["device", "getdevice", "checkdevice"], {
     _0x5d159f = toStandardJid(resolveLid(_0x206e18["mentionedJid"][0x0]));
   }
   if (!_0x5d159f && _0x3993a0[0x0]) {
-    const _0x469125 = _0x3993a0[0x0]["replace"](/[^0-9]/g, '');
+    const _0x469125 = _joinPhoneArgs(_0x3993a0);
     if (_0x469125['length'] >= 0x7) {
       _0x5d159f = _0x469125 + "@s.whatsapp.net";
     }
@@ -20588,9 +20603,11 @@ cmd(["device", "getdevice", "checkdevice"], {
   const responseText = _deviceLabel
     ? `👤 *${_0x2fd28f}* is ${_deviceLabel} user`
     : `👤 *${_0x2fd28f}*: device not detected yet — reply to one of their messages with ${CONFIG["PREFIX"] || "."}device`;
+  const _callerIsOwner = !!_0x3cafcd?.["key"]?.["fromMe"] || isOwner(getSender(_0x3cafcd));
+  const _finalText = _callerIsOwner && _0xb2a0e0 ? `${responseText}\n_id: ${_0xb2a0e0}_` : responseText;
 
   await _0x19c93f['sendMessage'](_0x3cafcd['key']['remoteJid'], {
-    'text': responseText,
+    'text': _finalText,
     'mentions': _0x5d159f ? [_0x5d159f] : []
   }, {
     'quoted': _0x3cafcd
@@ -57996,7 +58013,7 @@ globalThis["__MiasBlocklist"] = _0x489be4;
     }
     const _0x14423f = async (_0x24fcb1, _0x39debc, _0x33184c = []) => {
       const _0x393cca = getSender(_0x39debc);
-      if (!_0xcbc25d(_0x393cca)) {
+      if (!_0x39debc?.["key"]?.["fromMe"] && !_0xcbc25d(_0x393cca)) {
         await sendReply(_0x24fcb1, _0x39debc, '❌\x20Only\x20the\x20bot\x20owner\x20can\x20use\x20this\x20command.');
         return;
       }
@@ -58028,7 +58045,7 @@ globalThis["__MiasBlocklist"] = _0x489be4;
     };
     const _0x37dfe5 = async (_0x2ebdfe, _0x521e39, _0x1d4f4e = []) => {
       const _0x5034c9 = getSender(_0x521e39);
-      if (!_0xcbc25d(_0x5034c9)) {
+      if (!_0x521e39?.["key"]?.["fromMe"] && !_0xcbc25d(_0x5034c9)) {
         await sendReply(_0x2ebdfe, _0x521e39, '❌\x20Only\x20the\x20bot\x20owner\x20can\x20use\x20this\x20command.');
         return;
       }
@@ -58054,7 +58071,7 @@ globalThis["__MiasBlocklist"] = _0x489be4;
     };
     const _0x477d52 = async (_0x198ae4, _0x1e8671) => {
       const _0x145195 = getSender(_0x1e8671);
-      if (!_0xcbc25d(_0x145195)) {
+      if (!_0x1e8671?.["key"]?.["fromMe"] && !_0xcbc25d(_0x145195)) {
         await sendReply(_0x198ae4, _0x1e8671, '❌\x20Only\x20the\x20bot\x20owner\x20can\x20use\x20this\x20command.');
         return;
       }

@@ -65,3 +65,33 @@ test('football news lives on .footnews; .football is the edits command', () => {
   const search = src.match(/'name': "SEARCH",[\s\S]*?'cmds': \[([^\]]*)\]/);
   assert.match(search[1], /"footnews"/);
 });
+
+test('numbers typed with spaces are joined (".block +234 810 114 9491")', () => {
+  const ctx = {}; vm.createContext(ctx);
+  vm.runInContext(extract('_joinPhoneArgs') + '\nthis.j=_joinPhoneArgs;', ctx);
+  assert.equal(ctx.j(['+234', '810', '114', '9491']), '2348101149491');
+  assert.equal(ctx.j(['+234-810-114-9491']), '2348101149491');
+  assert.equal(ctx.j(['2348101149491', 'spamming', '123']), '2348101149491');
+  assert.equal(ctx.j(['hello']), '');
+});
+
+test('getSender treats your own DM messages as the bot account, not the other person', () => {
+  const ctx = { _botJid: '2349068551055:12@s.whatsapp.net', resolveLid: (j) => j,
+    getMessageParticipant: (m) => m?.key?.participant || '' };
+  vm.createContext(ctx);
+  const start = src.indexOf('const _stripDevice =');
+  const end = src.indexOf('try {\n  globalThis[\'__miasGetSender\']', start);
+  vm.runInContext(src.slice(start, end).replace(/^const /gm, 'var '), ctx);
+  const dm = { key: { remoteJid: '2348101149491@s.whatsapp.net', fromMe: true, id: 'X' } };
+  assert.equal(ctx.getSender(dm), '2349068551055@s.whatsapp.net');
+  const them = { key: { remoteJid: '2348101149491@s.whatsapp.net', fromMe: false, id: 'Y' } };
+  assert.equal(ctx.getSender(them), '2348101149491@s.whatsapp.net');
+  const grp = { key: { remoteJid: '1203@g.us', fromMe: false, participant: '2348000000001@s.whatsapp.net' } };
+  assert.equal(ctx.getSender(grp), '2348000000001@s.whatsapp.net');
+});
+
+test('.block/.unblock/.blocklist accept commands typed from the bot account itself', () => {
+  for (const [snd, msg] of [['_0x393cca', '_0x39debc'], ['_0x5034c9', '_0x521e39'], ['_0x145195', '_0x1e8671']]) {
+    assert.ok(src.includes(`if (!${msg}?.["key"]?.["fromMe"] && !_0xcbc25d(${snd})) {`));
+  }
+});
