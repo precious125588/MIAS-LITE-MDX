@@ -12248,7 +12248,7 @@ const MENU_CATEGORIES = [{
 }, {
   'name': "STATUS",
   'emoji': '🎬',
-  'cmds': ['naruto', "jjk", "demonslayer", 'onepiece', "bleach", 'dragonball', "attackontitan", "sololeveling", 'myheroacademia', "onepunchman", "blackclover", "chainsawman", "tokyorevengers", "bluelock", "cruise", 'discipline', "freefire", "freefireedit", "fyp", 'feeling', "peak", "loveme", "mood", "lyrics", "babe", "prisonbreak", "familyguy", "theboys", "gameofthrones", "movie", "movieedit", "4kedit", "anime", "animeedit"]
+  'cmds': ['naruto', "jjk", "demonslayer", 'onepiece', "bleach", 'dragonball', "attackontitan", "sololeveling", 'myheroacademia', "onepunchman", "blackclover", "chainsawman", "tokyorevengers", "bluelock", "cruise", 'discipline', "freefire", "freefireedit", "fyp", 'feeling', "peak", "loveme", "mood", "lyrics", "babe", "prisonbreak", "familyguy", "theboys", "gameofthrones", "movie", "movieedit", "4kedit", "anime", "animeedit", "football", "workout"]
 }, {
   'name': "AUDIO",
   'emoji': '🎵',
@@ -12322,7 +12322,7 @@ const MENU_CATEGORIES = [{
 }, {
   'name': "SEARCH",
   'emoji': '🔍',
-  'cmds': ['define', "football", "getplugin", "github", "githubcode", 'githubissues', "githubrepo", "google", "image", "lyrics", 'news', "wallpaper", 'wiki', 'ytinfo', "ytsearch", "bible"]
+  'cmds': ['define', "getplugin", "github", "githubcode", 'githubissues', "githubrepo", "google", "image", "lyrics", 'news', "wallpaper", 'wiki', 'ytinfo', "ytsearch", "bible"]
 }, {
   'name': "SESSION",
   'emoji': '🔑',

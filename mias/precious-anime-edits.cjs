@@ -20,6 +20,8 @@
 //  BEGINNER-FRIENDLY: to add more links, just paste TikTok URLs (or the
 //  tab-separated lines from the zip) into edits/<category>.txt and to add
 //  more pages paste usernames (one per line) into edits/_usernames.txt.
+//  Hashtag search categories (.football = #footballedit, .workout = #workoutmotivation,
+//  .loveme, .movie …) pull live TikTok search results with 1k+ likes.
 //  Category creators (Cruise, Discipline, Free Fire, FYP, Feeling): one username per
 //  line in edits/creators/<key>.txt (cruise.txt, discipline.txt, freefire.txt, fyp.txt,
 //  feeling.txt). Add or remove a line; the bot picks it up without a code change.
@@ -267,6 +269,28 @@ const CATEGORIES = {
                    searchQuery: '#animeedit',
                    tags: ['animeedit','anime','animes','animeedits','amv','amvedit'],
                    mustMatch: ['anime','animeedit','amv','manga','animetiktok','otaku','weeb'] },
+  // .football with no text drops footballedit videos; ".football <team>" still runs the
+  // football news & scores search that owned the command before (see passArgsToPrevious).
+  football:      { files: ['football.txt'],                        label: 'Football',
+                   directEditTerm: 'footballedit',
+                   aliases: ['football','footballedit','footedit'],
+                   searchQuery: '#footballedit',
+                   passArgsToPrevious: true,
+                   // Skipped even when the hashtag matches: video-game football, betting promos,
+                   // AI/cartoon renders, ads and adult bait (plus the shared AVOID_COMMON list).
+                   mustAvoid: ['efootball','pes','pesmobile','fifamobile','fcmobile','eafc','easportsfc','fc24','fc25','fc26','fifa23','fifa24','fifa25','gameplay','gaming','gamer','ps5','xbox','roblox','minecraft','fortnite','dlsgame','dls24','dls25','dls26','dreamleague',
+                               'bet','bets','betting','bettingtips','sportsbetting','bettingodds','sportybet','bet9ja','1xbet','betway','betking','stake','msport','sureodds','freetips','fixedmatch','fixedmatches'],
+                   tags: ['footballedit','football','footballedits','soccer','socceredit','footy'],
+                   mustMatch: ['football','soccer','futbol','footy','messi','ronaldo','cr7','neymar','mbappe','yamal','haaland','vinicius','bellingham','premierleague','laliga','championsleague','ucl','worldcup','fifa','realmadrid','barcelona','barca'] },
+  workout:       { files: ['workout.txt'],                         label: 'Workout',
+                   directEditTerm: 'workoutmotivation',
+                   aliases: ['workout','workoutmotivation','gymmotivation'],
+                   searchQuery: '#workoutmotivation',
+                   // Skipped even when the hashtag matches: steroid/PED sales, adult bait,
+                   // food-only clips and shop/affiliate ads (plus the shared AVOID_COMMON list).
+                   mustAvoid: ['steroids','steroid','sarms','peds','trenbolone','tren','anavar','testosteronecycle','twerk','twerking','thirsttrap','spicy','mukbang','recipe','recipes','tiktokshop','tiktokmademebuyit','affiliate','shopnow','dropshipping'],
+                   tags: ['workoutmotivation','workout','gym','gymmotivation','fitness','fitnessmotivation'],
+                   mustMatch: ['workout','gym','fitness','motivation','training','exercise','lift','muscle','bodybuilding','strength','cardio','fatloss','glutes','squat'] },
 };
 
 // ── tiny fs helpers ───────────────────────────────────────────────────────
@@ -419,6 +443,7 @@ async function routeDirectSearch(cat) {
         const t = textOf(i);
         if (!cat.mustMatch.some(m => t.includes(m))) return false;
       }
+      if (avoidedByCat(i, cat)) return false;
       if (isSearchCat) return true;
       if (!cat.aliases) return false;
       return matchesCat(i, cat);
@@ -649,6 +674,19 @@ const FRANCHISE_EXCLUSIVE_MARKERS = {
 function matchesCat(item, cat) {
   return EM.matchesCategory(item, cat, FRANCHISE_EXCLUSIVE_MARKERS);
 }
+
+// What every category with a mustAvoid list refuses, on top of its own list:
+// AI or cartoon renders, adult bait, giveaways and paid promotions.
+const AVOID_COMMON = ['ai','aigenerated','aivideo','aiedit','aiart','deepfake','cartoon','animation','animated','cgi','3d',
+  'nsfw','onlyfans','18plus','thirsttrap','giveaway','promocode','discountcode','usecode','linkinbio','sponsored','ad'];
+// True when the caption, hashtags or title carry one of the category's avoid words
+// (whole word; words of six or more letters also catch compound hashtags).
+function avoidedByCat(item, cat) {
+  if (!cat || !Array.isArray(cat.mustAvoid) || !cat.mustAvoid.length || !item) return false;
+  const tokens = EM.tokensOf(item);
+  if (!tokens.size) return false;
+  return [...AVOID_COMMON, ...cat.mustAvoid].some(w => EM.hasTag(tokens, w));
+}
 function parseStatNum(val) {
   if (typeof val === 'number') return val;
   if (!val) return 0;
@@ -693,18 +731,20 @@ function qualityOk(v) {
 }
 
 const TIKTOK_SEARCH_CATS = new Set(['loveme', 'mood', 'lyrics', 'lyric', 'babe', 'baby', 'bby',
-  'prisonbreak', 'familyguy', 'theboys', 'gameofthrones', 'got', 'movie', '4k', 'anime']);
+  'prisonbreak', 'familyguy', 'theboys', 'gameofthrones', 'got', 'movie', '4k', 'anime',
+  'football', 'workout']);
 
 // ── routes ────────────────────────────────────────────────────────────────
 function routeZip(cat) {
   const out = [];
   for (const f of cat.files || []) out.push(...loadLinkFile(f));
   return out.filter(i => {
+    if (avoidedByCat(i, cat)) return false;
     if (TIKTOK_SEARCH_CATS.has(cat.key)) return true;
     return categoryCreators(cat).length ? true : matchesCat(i, cat);
   }).map(i => ({ ...i, src: 'zip', cid: 'zip_' + i.url }));
 }
-const NO_SHARED_CREATOR_FILES = new Set(['cruise.txt', 'discipline.txt', 'fyp.txt', 'freefire.txt', 'feeling.txt', 'peak.txt', 'loveme.txt', 'mood.txt', 'lyrics.txt', 'babe.txt', 'prisonbreak.txt', 'familyguy.txt', 'theboys.txt', 'gameofthrones.txt', 'movie.txt', '4k.txt', 'anime.txt']);
+const NO_SHARED_CREATOR_FILES = new Set(['cruise.txt', 'discipline.txt', 'fyp.txt', 'freefire.txt', 'feeling.txt', 'peak.txt', 'loveme.txt', 'mood.txt', 'lyrics.txt', 'babe.txt', 'prisonbreak.txt', 'familyguy.txt', 'theboys.txt', 'gameofthrones.txt', 'movie.txt', '4k.txt', 'anime.txt', 'football.txt', 'workout.txt']);
 async function routePages(cat) {
   if (!CVS) return [];
   // Creator categories keep their own creator list exactly as before (no tag filter).
@@ -734,7 +774,7 @@ async function routePages(cat) {
   const fromCat = catCands.map(toItem).filter(i => Boolean(i.url && (i.play || i.cid)));
   const fromFile = fileCands.map(toItem).filter(i => qualityOk(i) && matchesCat(i, cat));
   
-  return [...fromCat, ...fromFile];
+  return [...fromCat, ...fromFile].filter(i => !avoidedByCat(i, cat));
 }
 async function routeSearch(cat) {
   let kw;
@@ -775,6 +815,7 @@ async function routeSearch(cat) {
         const t = textOf(i);
         if (!cat.mustMatch.some(m => t.includes(m))) return false;
       }
+      if (avoidedByCat(i, cat)) return false;
       if (isSearchCat) return true;
       return matchesCat(i, cat);
     });
@@ -1425,6 +1466,7 @@ module.exports = {
         const k = contentKeyOf(item);
         if (recentDelivered.includes(k)) return false;
         if (isPhotoSlider(item)) return false;
+        if (avoidedByCat(item, cat)) return false;
         const digg = parseStatNum(item.digg_count || item.digg || 0);
         if (digg > 0 && digg < 1000) return false;
         if (TIKTOK_SEARCH_CATS.has(catKey) && digg < 1000) return false;
@@ -1448,7 +1490,7 @@ module.exports = {
         }
       }
       if (reserved.length < 2) {
-        const pool = [...routeZip(cat), ...loadLastGood(catKey)];
+        const pool = [...routeZip(cat), ...loadLastGood(catKey)].filter(i => !avoidedByCat(i, cat));
         const extra = pickUnseen(user, catKey, pool, 2 - reserved.length);
         reserved.push(...extra);
       }
@@ -1507,9 +1549,25 @@ module.exports = {
           && !['naruto','jjk'].includes(key)) {
         // still register — page/search routes may serve it even without zip links
       }
+      // A category marked passArgsToPrevious keeps the command that already owned its
+      // name: no text -> edits, any text ("<cmd> real madrid") -> the earlier handler.
+      let previous = null;
+      if (cat.passArgsToPrevious && P.commands && typeof P.commands.get === 'function') {
+        const prev = P.commands.get(cat.aliases[0]);
+        if (prev && typeof prev.handler === 'function' && !prev.__miasEditCmd) previous = prev.handler;
+      }
       try {
-        P.cmd(cat.aliases, { desc: `Random ${cat.label} TikTok edits (2 per request)`, category: 'STATUS' },
-          async (sock, msg) => runEditCmd(key, sock, msg));
+        P.cmd(cat.aliases, { desc: previous
+            ? `Random ${cat.label} TikTok edits (2 per request) — add text for ${cat.label} news & scores`
+            : `Random ${cat.label} TikTok edits (2 per request)`, category: 'STATUS' },
+          async (sock, msg, args, ...rest) => {
+            const hasText = Array.isArray(args) ? args.some(a => String(a || '').trim()) : Boolean(String(args || '').trim());
+            if (previous && hasText) return previous(sock, msg, args, ...rest);
+            return runEditCmd(key, sock, msg);
+          });
+        if (P.commands && typeof P.commands.get === 'function') {
+          for (const a of cat.aliases) { const e = P.commands.get(a); if (e) e.__miasEditCmd = true; }
+        }
         registered.push(cat.aliases[0]);
       } catch (e) {  }
     }
@@ -1543,4 +1601,6 @@ module.exports = {
   routeDirectSearch,
   getDirectSearchTerm,
   directTikTokSearch,
+  avoidedByCat,
+  AVOID_COMMON,
 };
