@@ -3663,9 +3663,27 @@ async function connectToWA(_0x4ec381 = ![]) {
         'mimetype': "video/mp4"
       });
       const _0x3f9d6e = await _0x51d349(_0x20efe4, _0x3e4065, _0x3e4c85);
-      _0x3f9d6e?.["key"]?.['id'] && (_botSentMsgIds["add"](_0x3f9d6e["key"]['id']), setTimeout(() => _botSentMsgIds["delete"](_0x3f9d6e["key"]['id']), 0x1d4c0));
+      _0x3f9d6e?.["key"]?.['id'] && (_botSentMsgIds["add"](_0x3f9d6e["key"]['id']), setTimeout(() => _botSentMsgIds["delete"](_0x3f9d6e["key"]['id']), 0x1d4c0), __miasMarkHandled(_0x3f9d6e["key"]['id']));
       return _0x3f9d6e;
     };
+    // Messages relayed directly (buttons, lists, cards) are the bot's own too; mark them so
+    // a no-prefix reply whose first word is a command name never runs as a command.
+    if (typeof _0x5ec14e["relayMessage"] === "function" && !_0x5ec14e.__miasRelayMarked) {
+      const _miasRawRelay = _0x5ec14e["relayMessage"]["bind"](_0x5ec14e);
+      _0x5ec14e["relayMessage"] = async (_rJid, _rMsg, _rOpts = {}) => {
+        const _rId = await _miasRawRelay(_rJid, _rMsg, _rOpts);
+        try {
+          const _sentId = typeof _rId === "string" ? _rId : _rOpts?.messageId;
+          if (_sentId) {
+            _botSentMsgIds["add"](_sentId);
+            setTimeout(() => _botSentMsgIds["delete"](_sentId), 0x1d4c0);
+            __miasMarkHandled(_sentId);
+          }
+        } catch {}
+        return _rId;
+      };
+      _0x5ec14e.__miasRelayMarked = true;
+    }
     const _0x2de174 = typeof _0x5ec14e['chatModify'] === 'function' ? _0x5ec14e['chatModify']["bind"](_0x5ec14e) : null;
     if (_0x2de174) {
       _0x5ec14e.chatModifyOrig = _0x2de174;
@@ -10264,7 +10282,50 @@ const notifyOwnerError = async (_0x4a26dd, _0x5721ed, _0x3edcb1, _0x324804) => {
     });
   } catch {}
 };
-const processedMessages = new Set();
+// Messages already handled (WhatsApp message id -> time). WhatsApp re-delivers the same
+// message (notify + append, LID and phone-number forms of the same chat, replays after a
+// reconnect or restart), which made one command reply twice or loop. Entries live 15
+// minutes and are kept on disk so a restart (.update, crash, redeploy) cannot replay
+// commands that already ran or treat the bot's own replies as new commands.
+const processedMessages = new Map();
+const __MIAS_HANDLED_TTL_MS = 15 * 60 * 1000;
+const __MIAS_HANDLED_MAX = 5000;
+const __MIAS_HANDLED_FILE = _0xf9fd94.join(DB_DIR, "handled_messages.json");
+let __miasHandledSaveTimer = null;
+function __miasPruneHandled(now = Date.now()) {
+  for (const [id, at] of processedMessages) {
+    if (now - at > __MIAS_HANDLED_TTL_MS) processedMessages.delete(id);
+  }
+  while (processedMessages.size > __MIAS_HANDLED_MAX) {
+    processedMessages.delete(processedMessages.keys().next().value);
+  }
+}
+function __miasSaveHandledSoon() {
+  if (__miasHandledSaveTimer) return;
+  __miasHandledSaveTimer = setTimeout(() => {
+    __miasHandledSaveTimer = null;
+    try {
+      __miasPruneHandled();
+      _0x2a74f2.writeFileSync(__MIAS_HANDLED_FILE, JSON.stringify([...processedMessages]));
+    } catch {}
+  }, 2000);
+  __miasHandledSaveTimer.unref?.();
+}
+function __miasMarkHandled(id) {
+  if (!id) return;
+  processedMessages.set(String(id), Date.now());
+  __miasSaveHandledSoon();
+}
+try {
+  const _saved = JSON.parse(_0x2a74f2.readFileSync(__MIAS_HANDLED_FILE, "utf8"));
+  const _now = Date.now();
+  if (Array.isArray(_saved)) {
+    for (const [id, at] of _saved) {
+      if (id && _now - Number(at) <= __MIAS_HANDLED_TTL_MS) processedMessages.set(String(id), Number(at));
+    }
+  }
+} catch {}
+globalThis.__miasMarkHandled = __miasMarkHandled;
 const _msgRetryStore = new Map();
 try {
   globalThis._msgRetryStore = _msgRetryStore;
@@ -10725,23 +10786,23 @@ async function handleViewOnce(_0x5b7e75, _0x3fdc92, _0x5d36c6 = null) {
   }
 }
 function rememberMessage(_0x373c42) {
-  const _0x2ef56c = [_0x373c42?.["key"]?.["remoteJid"] || '', _0x373c42?.["key"]?.["participant"] || '', _0x373c42?.["key"]?.['id'] || '']["join"]('|');
+  // Keyed by the message id alone: the same message can come back with its chat as
+  // @lid or @s.whatsapp.net and with or without a participant, which slipped past
+  // the old chat|participant|id key and ran the command again.
+  const _0x2ef56c = _0x373c42?.["key"]?.['id'] ? String(_0x373c42["key"]['id']) : [_0x373c42?.["key"]?.["remoteJid"] || '', _0x373c42?.["key"]?.["participant"] || '']["join"]('|');
   if (!_0x2ef56c["replace"](/\|/g, '')["trim"]()) {
     return ![];
   }
-  if (processedMessages["has"](_0x2ef56c)) {
+  const _now = Date.now();
+  const _seenAt = processedMessages["get"](_0x2ef56c);
+  if (_seenAt && _now - _seenAt <= __MIAS_HANDLED_TTL_MS) {
     return ![];
   }
-  processedMessages["add"](_0x2ef56c);
-  if (processedMessages["size"] > 0x2710) {
-    const _0x3821c0 = processedMessages["values"]();
-    for (let _0xcc4c74 = 0x0; _0xcc4c74 < 0x7d0; _0xcc4c74++) {
-      const _0x22486c = _0x3821c0["next"]()["value"];
-      if (_0x22486c) {
-        processedMessages["delete"](_0x22486c);
-      }
-    }
+  processedMessages["set"](_0x2ef56c, _now);
+  if (processedMessages["size"] > __MIAS_HANDLED_MAX) {
+    __miasPruneHandled(_now);
   }
+  __miasSaveHandledSoon();
   return !![];
 }
 const CACHE_CLEAN_MS = 0x5 * 0x3c * 0x3e8;
@@ -10752,7 +10813,7 @@ function autoCleanCaches() {
       'processed': processedMessages['size'],
       'adult': typeof _lastAdultResults !== "undefined" ? _lastAdultResults["size"] : 0x0
     };
-    processedMessages['clear']();
+    __miasPruneHandled();
     if (typeof _lastAdultResults !== "undefined" && _lastAdultResults["clear"]) {
       _lastAdultResults["clear"]();
     }
@@ -10776,7 +10837,7 @@ const RAM_CLEANUP_INTERVAL_MS = 0xc * 0x3c * 0x3c * 0x3e8;
 async function perform12HourRamCleanup() {
   const _0x573457 = process['memoryUsage']();
   try {
-    processedMessages?.["clear"]?.();
+    __miasPruneHandled();
     if (typeof _lastAdultResults !== "undefined" && _lastAdultResults?.["clear"]) {
       _lastAdultResults["clear"]();
     }
