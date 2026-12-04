@@ -22,7 +22,6 @@ test('.football and .workout are hashtag search status categories', () => {
     assert.ok(lines.length >= 10, `${seed} has seed links`);
     for (const l of lines) assert.match(l, /https:\/\/www\.tiktok\.com\/@[^/]+\/video\/\d+/);
   }
-  assert.equal(edits.CATEGORIES.football.passArgsToPrevious, true);
 });
 
 test('football avoids video-game football, betting promos and AI renders', () => {

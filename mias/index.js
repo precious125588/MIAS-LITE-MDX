@@ -963,6 +963,16 @@ function _recordUserDevice(jid = '', stanzaId = '', extra = {}) {
       const entry = { ...detected, stanzaId: String(stanzaId || '').trim(), timestamp: Date.now(), ...extra };
       globalThis.__userDeviceCache.set(rawJid, entry);
       if (cleanNum) globalThis.__userDeviceCache.set(cleanNum, entry);
+      // A sender seen by LID is looked up later by phone number (and the other way round).
+      try {
+        const bare = rawJid.replace(/:\d+@/, '@');
+        const other = typeof getLidMapping === 'function' ? getLidMapping(bare) : null;
+        if (other) {
+          globalThis.__userDeviceCache.set(other, entry);
+          const otherNum = _safeCleanNum(other);
+          if (otherNum) globalThis.__userDeviceCache.set(otherNum, entry);
+        }
+      } catch {}
       return entry;
     }
   } catch {}
@@ -984,7 +994,9 @@ function _detectUserDevice(stanzaId = '', targetJid = '') {
   if (id) {
     try {
       const bDev = String((getBaileysDevice && getBaileysDevice(id)) || '').toLowerCase();
-      if (bDev === 'ios') {
+      if (bDev === 'ios' || (/^3A[0-9A-F]+$/i.test(id) && id.length >= 18 && id.length <= 24)) {
+        // iPhone message ids start with 3A. Baileys only accepts exactly 20 characters, so
+        // older iPhones (e.g. iPhone 6 / older WhatsApp builds) with 21-char ids were reported as Android.
         platform = 'ios'; deviceName = 'iPhone (iOS)'; emoji = '🍎';
       } else if (bDev === 'android') {
         platform = 'android'; deviceName = 'Android Phone'; emoji = '📱';
@@ -1058,18 +1070,8 @@ function _detectUserDevice(stanzaId = '', targetJid = '') {
     deviceName += ' _(Linked #' + deviceIndex + ')_';
   }
 
-  if (platform === 'unknown' && jid && !id) {
-    if (isLinkedDevice) {
-      platform = 'web';
-      deviceName = 'WhatsApp Web / Linked Device';
-      emoji = '💻';
-    } else {
-      platform = 'android';
-      deviceName = 'Android Phone';
-      emoji = '📱';
-    }
-  }
-
+  // No message id and nothing cached: the device cannot be read, so it stays 'unknown'
+  // instead of being reported as Android.
   return { platform, deviceName, emoji };
 }
 
@@ -12322,7 +12324,7 @@ const MENU_CATEGORIES = [{
 }, {
   'name': "SEARCH",
   'emoji': '🔍',
-  'cmds': ['define', "getplugin", "github", "githubcode", 'githubissues', "githubrepo", "google", "image", "lyrics", 'news', "wallpaper", 'wiki', 'ytinfo', "ytsearch", "bible"]
+  'cmds': ['define', "footnews", "getplugin", "github", "githubcode", 'githubissues', "githubrepo", "google", "image", "lyrics", 'news', "wallpaper", 'wiki', 'ytinfo', "ytsearch", "bible"]
 }, {
   'name': "SESSION",
   'emoji': '🔑',
@@ -19397,13 +19399,13 @@ cmd(['spotisearch', "spoti", "spotisearch2", "spotifysearch2", "spoti2", "dcspot
     await sendReply(_0xa5db78, _0x1b24ab, '🟢\x20*Spotify:\x20' + _0x116b93 + "*\n\n🔗 https://open.spotify.com/search/" + encodeURIComponent(_0x116b93));
   }
 });
-cmd(['football', "ftball"], {
-  'desc': "Football/soccer news & scores — .football <team>",
+cmd(['footnews', "ftball"], {
+  'desc': "Football/soccer news & scores — .footnews <team>",
   'category': "SEARCH"
 }, async (_0x25f483, _0x3fceef, _0x56b1aa) => {
   if (!_0x56b1aa['length']) {
     await react(_0x25f483, _0x3fceef, '❌');
-    await sendReply(_0x25f483, _0x3fceef, "❌ *Usage:* " + CONFIG["PREFIX"] + "football <team or query>\n_Example:_ " + CONFIG['PREFIX'] + 'football\x20Real\x20Madrid');
+    await sendReply(_0x25f483, _0x3fceef, "❌ *Usage:* " + CONFIG["PREFIX"] + "footnews <team or query>\n_Example:_ " + CONFIG['PREFIX'] + 'footnews\x20Real\x20Madrid');
     return;
   }
   await react(_0x25f483, _0x3fceef, '🌀');
@@ -20548,10 +20550,12 @@ cmd(["device", "getdevice", "checkdevice"], {
   // If target specified without stanzaId, try to find their last stanzaId or device from cache
   if (!_0xb2a0e0 && _0x5d159f) {
     const _cleanTgt = _cleanNum(_0x5d159f);
+    const _lidTgt = typeof getLidMapping === 'function' ? getLidMapping(_0x5d159f) : null;
     const _cachedEntry = globalThis.__userDeviceCache && (
       globalThis.__userDeviceCache.get(_0x5d159f) ||
       globalThis.__userDeviceCache.get(_cleanTgt) ||
-      globalThis.__userDeviceCache.get(resolveLid(_0x5d159f))
+      globalThis.__userDeviceCache.get(resolveLid(_0x5d159f)) ||
+      (_lidTgt ? globalThis.__userDeviceCache.get(_lidTgt) || globalThis.__userDeviceCache.get(_cleanNum(_lidTgt)) : null)
     );
     if (_cachedEntry?.stanzaId) {
       _0xb2a0e0 = _cachedEntry.stanzaId;
@@ -20580,8 +20584,10 @@ cmd(["device", "getdevice", "checkdevice"], {
   const _hasUsername = isMeaningfulName(_0x2e3eda) && !/^\+?\d+$/['test'](_0x2e3eda);
   const _0x2fd28f = _hasUsername ? _0x2e3eda : "@" + (_0x75e153 || "user");
 
-  const _deviceLabel = { android: "Android", ios: "iOS", web: "Web", desktop: "Desktop" }[_detected.platform] || "Android";
-  const responseText = `👤 *${_0x2fd28f}* is ${_deviceLabel} user`;
+  const _deviceLabel = { android: "Android", ios: "iOS", web: "Web", desktop: "Desktop" }[_detected.platform];
+  const responseText = _deviceLabel
+    ? `👤 *${_0x2fd28f}* is ${_deviceLabel} user`
+    : `👤 *${_0x2fd28f}*: device not detected yet — reply to one of their messages with ${CONFIG["PREFIX"] || "."}device`;
 
   await _0x19c93f['sendMessage'](_0x3cafcd['key']['remoteJid'], {
     'text': responseText,

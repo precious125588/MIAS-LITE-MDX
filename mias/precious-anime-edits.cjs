@@ -269,13 +269,11 @@ const CATEGORIES = {
                    searchQuery: '#animeedit',
                    tags: ['animeedit','anime','animes','animeedits','amv','amvedit'],
                    mustMatch: ['anime','animeedit','amv','manga','animetiktok','otaku','weeb'] },
-  // .football with no text drops footballedit videos; ".football <team>" still runs the
-  // football news & scores search that owned the command before (see passArgsToPrevious).
+  // Football news & scores moved to .footnews (alias .ftball) so .football is edits only.
   football:      { files: ['football.txt'],                        label: 'Football',
                    directEditTerm: 'footballedit',
                    aliases: ['football','footballedit','footedit'],
                    searchQuery: '#footballedit',
-                   passArgsToPrevious: true,
                    // Skipped even when the hashtag matches: video-game football, betting promos,
                    // AI/cartoon renders, ads and adult bait (plus the shared AVOID_COMMON list).
                    mustAvoid: ['efootball','pes','pesmobile','fifamobile','fcmobile','eafc','easportsfc','fc24','fc25','fc26','fifa23','fifa24','fifa25','gameplay','gaming','gamer','ps5','xbox','roblox','minecraft','fortnite','dlsgame','dls24','dls25','dls26','dreamleague',
@@ -1549,25 +1547,9 @@ module.exports = {
           && !['naruto','jjk'].includes(key)) {
         // still register — page/search routes may serve it even without zip links
       }
-      // A category marked passArgsToPrevious keeps the command that already owned its
-      // name: no text -> edits, any text ("<cmd> real madrid") -> the earlier handler.
-      let previous = null;
-      if (cat.passArgsToPrevious && P.commands && typeof P.commands.get === 'function') {
-        const prev = P.commands.get(cat.aliases[0]);
-        if (prev && typeof prev.handler === 'function' && !prev.__miasEditCmd) previous = prev.handler;
-      }
       try {
-        P.cmd(cat.aliases, { desc: previous
-            ? `Random ${cat.label} TikTok edits (2 per request) — add text for ${cat.label} news & scores`
-            : `Random ${cat.label} TikTok edits (2 per request)`, category: 'STATUS' },
-          async (sock, msg, args, ...rest) => {
-            const hasText = Array.isArray(args) ? args.some(a => String(a || '').trim()) : Boolean(String(args || '').trim());
-            if (previous && hasText) return previous(sock, msg, args, ...rest);
-            return runEditCmd(key, sock, msg);
-          });
-        if (P.commands && typeof P.commands.get === 'function') {
-          for (const a of cat.aliases) { const e = P.commands.get(a); if (e) e.__miasEditCmd = true; }
-        }
+        P.cmd(cat.aliases, { desc: `Random ${cat.label} TikTok edits (2 per request)`, category: 'STATUS' },
+          async (sock, msg) => runEditCmd(key, sock, msg));
         registered.push(cat.aliases[0]);
       } catch (e) {  }
     }

@@ -1,0 +1,67 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+
+const src = fs.readFileSync(path.join(__dirname, '..', 'index.js'), 'utf8');
+function extract(name) {
+  const start = src.indexOf(`function ${name}(`);
+  assert.ok(start >= 0, `${name} present`);
+  let depth = 0, i = src.indexOf(') {', start) + 2;
+  for (; i < src.length; i++) { if (src[i] === '{') depth++; else if (src[i] === '}' && --depth === 0) break; }
+  return src.slice(start, i + 1);
+}
+// Same id rules Baileys ships (getDevice in src/Utils/messages.ts).
+const getBaileysDevice = (id) => /^3A.{18}$/.test(id) ? 'ios' : /^3E.{20}$/.test(id) ? 'web'
+  : /^(.{21}|.{32})$/.test(id) ? 'android' : /^(3F|.{18}$)/.test(id) ? 'desktop' : 'unknown';
+
+function load(lidMap = {}) {
+  const ctx = { globalThis: {}, getBaileysDevice, getLidMapping: (j) => lidMap[j] || null };
+  ctx.globalThis.__userDeviceCache = new Map();
+  vm.createContext(ctx);
+  vm.runInContext([extract('_safeCleanNum'), extract('_detectUserDevice'), extract('_recordUserDevice'),
+    'globalThis.detect=_detectUserDevice; globalThis.record=_recordUserDevice;'].join('\n'), ctx);
+  return ctx.globalThis;
+}
+
+test('iPhone ids are iOS, including 21-char ids from older iPhones', () => {
+  const g = load();
+  assert.equal(g.detect('3A5F1C2B9D8E7A6B4C3D', '2348000000001@s.whatsapp.net').platform, 'ios');   // 20 chars
+  assert.equal(g.detect('3A5F1C2B9D8E7A6B4C3D1', '2348000000001@s.whatsapp.net').platform, 'ios');  // 21 chars
+  assert.equal(g.detect('3AB8C0D1E2F3A4B5C6D7E8', '2348000000001@s.whatsapp.net').platform, 'ios'); // 22 chars
+});
+
+test('Android, Web and Desktop ids are unchanged', () => {
+  const g = load();
+  assert.equal(g.detect('A5C1D2E3F4A5B6C7D8E9F0A1B2C3D4E5', 'x@s.whatsapp.net').platform, 'android');
+  assert.equal(g.detect('3A5C1D2E3F4A5B6C7D8E9F0A1B2C3D4E', 'x@s.whatsapp.net').platform, 'android'); // 32-char Android id
+  assert.equal(g.detect('3EB0F513CA2F3372B995CA', 'x@s.whatsapp.net').platform, 'web');
+  assert.equal(g.detect('3FBBHEUFEUVUF783B839FB8F3', 'x@s.whatsapp.net').platform, 'desktop');
+});
+
+test('no message id and nothing cached stays unknown instead of Android', () => {
+  const g = load();
+  assert.equal(g.detect('', '2348000000001@s.whatsapp.net').platform, 'unknown');
+});
+
+test('a device seen by LID is found again by phone number', () => {
+  const g = load({ '111222333@lid': '2348000000001@s.whatsapp.net' });
+  g.record('111222333@lid', '3A5F1C2B9D8E7A6B4C3D');
+  assert.equal(g.detect('', '2348000000001@s.whatsapp.net').platform, 'ios');
+  assert.equal(g.__userDeviceCache.get('2348000000001').platform, 'ios');
+});
+
+test('.device answers "not detected" instead of defaulting to Android', () => {
+  const start = src.indexOf('cmd(["device", "getdevice", "checkdevice"]');
+  const body = src.slice(start, src.indexOf('cmd(["isonline"', start));
+  assert.doesNotMatch(body, /\[_detected\.platform\] \|\| "Android"/);
+  assert.match(body, /device not detected yet/);
+});
+
+test('football news lives on .footnews; .football is the edits command', () => {
+  assert.match(src, /cmd\(\['footnews', "ftball"\]/);
+  assert.doesNotMatch(src, /cmd\(\['football', "ftball"\]/);
+  const search = src.match(/'name': "SEARCH",[\s\S]*?'cmds': \[([^\]]*)\]/);
+  assert.match(search[1], /"footnews"/);
+});
