@@ -35041,8 +35041,12 @@ cmd(['aza'], {
       const b = t.split(':')[0].split('@')[0].replace(/[^0-9]/g, '');
       return b ? b + '@' + srv : null;
     };
-    // Aza card uses the bot's own profile picture; the default image is the fallback.
-    const _azaJidCands = [_azaNorm(_0x122a4d?.user?.id), _azaNorm(_0x122a4d?.user?.lid)].map(_j => {
+    // Aza card uses the profile picture of the user who ran .aza; the default image is the fallback.
+    const _azaK = _0x54967c?.key || {};
+    const _azaSender = _azaK.fromMe
+      ? [_0x122a4d?.user?.id, _0x122a4d?.user?.lid]
+      : [_azaK.participantPn, _azaK.senderPn, _azaK.participant || _azaK.remoteJid];
+    const _azaJidCands = _azaSender.map(_azaNorm).map(_j => {
       if (!_j) {
         return null;
       }
