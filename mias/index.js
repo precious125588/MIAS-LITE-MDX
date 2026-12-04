@@ -35041,21 +35041,8 @@ cmd(['aza'], {
       const b = t.split(':')[0].split('@')[0].replace(/[^0-9]/g, '');
       return b ? b + '@' + srv : null;
     };
-    // Aza card uses the profile picture of the user who ran .aza; the default image is the fallback.
-    const _azaK = _0x54967c?.key || {};
-    const _azaSender = _azaK.fromMe
-      ? [_0x122a4d?.user?.id, _0x122a4d?.user?.lid]
-      : [_azaK.participantPn, _azaK.senderPn, _azaK.participant || _azaK.remoteJid];
-    const _azaJidCands = _azaSender.map(_azaNorm).map(_j => {
-      if (!_j) {
-        return null;
-      }
-      try {
-        return toStandardJid(resolveLid(_j)) || _j;
-      } catch {
-        return _j;
-      }
-    }).filter((v, i, a) => v && a.indexOf(v) === i);
+    // Aza card uses the bot owner's profile picture; the default image is the fallback.
+    const _azaJidCands = [typeof getOwnerJid === "function" ? getOwnerJid() : '', CONFIG["OWNER_NUMBER"]].map(_azaNorm).filter((v, i, a) => v && a.indexOf(v) === i);
     let _ownerDp = null;
     for (const _cj of _azaJidCands) {
       for (const _pt of ['image', 'preview']) {
@@ -35083,8 +35070,6 @@ cmd(['aza'], {
           await _0x122a4d["sendMessage"](_0x54967c["key"]["remoteJid"], {
             'image': _azaBuf,
             'caption': _0x295064
-          }, {
-            'quoted': _0x54967c
           });
           return;
         }
@@ -63957,29 +63942,54 @@ try {
     const _0x434f2a = _0x3ffaae["bank"] || _azaStore["bank"] || 'OPAY';
     const _0x506741 = _0x3ffaae['number'] || _azaStore['number'] || "9068551055";
     const _0x4b26b8 = _0x3ffaae["name"] || _azaStore["name"] || 'DENNIS';
-    const _0x528bb3 = _0x3ffaae["picUrl"] || _azaStore["picUrl"] || 'https://files.catbox.moe/4bonns.jpg';
+    // Aza picture = bot owner's WhatsApp DP; falls back to the .setazapic image, then the default image.
+    let _azaOwnerDp = null;
+    try {
+      const _azaOwnerJids = [typeof getOwnerJid === "function" ? getOwnerJid() : '', String(CONFIG["OWNER_NUMBER"] || '').replace(/[^0-9]/g, '') + "@s.whatsapp.net"].filter((v, i, a) => v && v !== "@s.whatsapp.net" && a.indexOf(v) === i);
+      for (const _oj of _azaOwnerJids) {
+        for (const _pt of ['image', 'preview']) {
+          try {
+            const _u = await _0x42029e.profilePictureUrl(_oj, _pt);
+            if (_u) {
+              _azaOwnerDp = _u;
+              break;
+            }
+          } catch {}
+        }
+        if (_azaOwnerDp) {
+          break;
+        }
+      }
+    } catch {}
+    const _azaPicList = [_azaOwnerDp, _0x3ffaae["picUrl"] || _azaStore["picUrl"], 'https://files.catbox.moe/4bonns.jpg'].filter((u, i, a) => u && a.indexOf(u) === i);
     const _0x4a6556 = "💳 *PAYMENT INFO*\n\n🏦 *Bank:* " + _0x434f2a + "\n🔢 *Account:* `" + _0x506741 + "`\n👤 *Name:* " + _0x4b26b8 + '\x0a\x0a📋\x20_Tap\x20the\x20number\x20to\x20copy_';
-    if (_0x528bb3) {
+    try {
+      await react(_0x42029e, _0x24b9ef, '🌷')["catch"](() => {});
+    } catch {}
+    for (const _0x528bb3 of _azaPicList) {
       try {
         const _0x3406ed = Buffer['from']((await _0x4a8c7e["get"](_0x528bb3, {
           'responseType': 'arraybuffer',
           'timeout': 0x3a98
         }))['data']);
+        if (!_0x3406ed.length) {
+          continue;
+        }
         let _0x1c6bce = _0x3406ed;
         try {
-          await react(_0x42029e, _0x24b9ef, '🌷')["catch"](() => {});
           _0x1c6bce = await globalThis["_passportCard"](_0x3406ed, 'PAYMENT\x20INFO', _0x434f2a, "ACC: " + _0x506741 + '\x0aNAME:\x20' + _0x4b26b8);
         } catch {}
+        // Sent without quoting so the "aza" trigger text doesn't show above the payment card.
         await _0x42029e["sendMessage"](_0x24b9ef['key']["remoteJid"], {
           'image': _0x1c6bce,
           'caption': _0x4a6556
-        }, {
-          'quoted': _0x24b9ef
         });
         return;
       } catch {}
     }
-    await sendReply(_0x42029e, _0x24b9ef, _0x4a6556);
+    await _0x42029e["sendMessage"](_0x24b9ef['key']["remoteJid"], {
+      'text': _0x4a6556
+    })["catch"](() => {});
   });
   cmd(["setaza"], {
     'desc': 'Set\x20payment\x20account\x20(OWNER\x20ONLY):\x20.setaza\x20<bank>\x20|\x20<no>\x20|\x20<name>',
