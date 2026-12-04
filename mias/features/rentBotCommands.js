@@ -360,7 +360,7 @@ export function installRentBotCommands(ctx) {
         logger: (ctx.logger || silentLogger),
         printQRInTerminal: false,
         auth: { creds: state.creds, keys: state.keys },
-        browser: (Browsers?.macOS) ? Browsers.macOS("Safari") : ["Mac OS", "Safari", "17.4.1"],
+        browser: (typeof sessionPaths !== 'undefined' && sessionPaths?.resolveBrowserForSession) ? sessionPaths.resolveBrowserForSession(targetJid) : ((Browsers?.android) ? Browsers.android('13') : ['13', 'Android', '']),
         markOnlineOnConnect: false,
         generateHighQualityLinkPreview: false,
         defaultQueryTimeoutMs: 60000,

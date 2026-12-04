@@ -991,7 +991,7 @@ test("handleViewOnceCommand: failure messages never exceed 4 lines", async () =>
     react: async () => {},
     sendReply: async (s, m, text) => replies.push(text),
     downloadContentFromMessage: async () => {
-      throw new Error("Media key missing and no saved copy. Ask the sender to resend.");
+      throw new Error("Media key missing on linked device. Re-link this number as Android or ask the sender to resend.");
     },
     CONFIG: { PREFIX: "." },
   };
@@ -1025,7 +1025,7 @@ test("handleViewOnceCommand: failure messages never exceed 4 lines", async () =>
   const lines = replies[0].split("\n");
   assert.ok(lines.length <= 4, `Failure reply exceeded 4 lines: had ${lines.length} lines: \n${replies[0]}`);
   assert.ok(replies[0].includes("❌ *Download Failed:*"));
-  assert.ok(replies[0].includes("💡 Personal WhatsApp blocks view-once on linked devices."));
+  assert.ok(replies[0].includes("💡 Personal WhatsApp blocks view-once on linked devices. Re-link this number via pairing code to enable view-once delivery."));
 });
 
 test("rememberViewOnceArrival proactively triggers requestPlaceholderResend when linked device arrives without mediaKey", async () => {

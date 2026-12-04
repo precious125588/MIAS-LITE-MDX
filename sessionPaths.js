@@ -215,6 +215,51 @@ function legacySessionDirs() {
   });
 }
 
+
+function readSessionMeta(targetJid) {
+  try {
+    const dir = sessionDirFor(targetJid);
+    const metaFile = path.join(dir, 'session_meta.json');
+    if (fs.existsSync(metaFile)) {
+      return JSON.parse(fs.readFileSync(metaFile, 'utf8'));
+    }
+  } catch {}
+  return null;
+}
+
+function writeSessionMeta(targetJid, patch) {
+  try {
+    const dir = sessionDirFor(targetJid);
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+    const metaFile = path.join(dir, 'session_meta.json');
+    let current = {};
+    if (fs.existsSync(metaFile)) {
+      try { current = JSON.parse(fs.readFileSync(metaFile, 'utf8')) || {}; } catch {}
+    }
+    const updated = Object.assign({}, current, patch, { updatedAt: Date.now() });
+    fs.writeFileSync(metaFile, JSON.stringify(updated, null, 2), 'utf8');
+    return updated;
+  } catch (err) {
+    return null;
+  }
+}
+
+function resolveBrowserForSession(targetJid, override) {
+  if (override === 'android') return ['13', 'Android', ''];
+  if (override === 'safari' || override === 'mac') return ['Mac OS', 'Safari', '17.4.1'];
+  if (process.env.WA_BROWSER_OVERRIDE === 'safari' || process.env.WA_BROWSER_OVERRIDE === 'mac') {
+    return ['Mac OS', 'Safari', '17.4.1'];
+  }
+  if (process.env.WA_BROWSER_OVERRIDE === 'android') {
+    return ['13', 'Android', ''];
+  }
+  const meta = readSessionMeta(targetJid);
+  if (meta && (meta.browserType === 'safari' || meta.browserType === 'mac')) {
+    return ['Mac OS', 'Safari', '17.4.1'];
+  }
+  return ['13', 'Android', ''];
+}
+
 module.exports = {
   REPO_ROOT: REPO_ROOT,
   isVolumeMounted: isVolumeMounted,
@@ -226,4 +271,7 @@ module.exports = {
   quarantineDir: quarantineDir,
   purgeSession: purgeSession,
   legacySessionDirs: legacySessionDirs,
+  readSessionMeta: readSessionMeta,
+  writeSessionMeta: writeSessionMeta,
+  resolveBrowserForSession: resolveBrowserForSession,
 };
