@@ -19,6 +19,24 @@ import { isStampOnlyChange } from "../lib/stampOnlyUpdate.mjs";
 import { isBotIdle, MAX_DEFER_MS } from "../lib/botBusy.mjs";
 
 const require = createRequire(import.meta.url);
+
+// Close the WhatsApp socket and flush queued encryption-key writes before the
+// supervisor restarts us. A bare process.exit() here dropped the connection
+// mid-stream and could lose key updates, which leaves the session out of sync
+// with WhatsApp after the restart.
+function restartRuntimeCleanly(reason) {
+  try {
+    if (typeof globalThis.__miasGracefulExit === "function") {
+      globalThis.__miasGracefulExit(reason, 0);
+      return;
+    }
+  } catch {}
+  try {
+    process.exit(0);
+  } catch {
+    process.kill(process.pid, "SIGTERM");
+  }
+}
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const REPO_SLUG = process.env.REPO_SLUG || "precious125588/MIAS-LITE-MDX";
 const REPO_BRANCH = process.env.REPO_BRANCH || "main";
@@ -1013,7 +1031,7 @@ function startAutoUpdatePoller(ctx) {
       }
 
       console.log("[AUTO-UPDATE] Restarting bot runtime to load fresh code...");
-      setTimeout(() => process.exit(0), 1500);
+      setTimeout(() => restartRuntimeCleanly("auto-update"), 1500);
     } catch (err) {
       console.warn("[AUTO-UPDATE] Apply failed:", err?.message || err);
     } finally {
@@ -1279,13 +1297,7 @@ export function installUpdateCommand(ctx) {
       });
 
       // Restart bot supervisor
-      setTimeout(() => {
-        try {
-          process.exit(0);
-        } catch {
-          process.kill(process.pid, "SIGTERM");
-        }
-      }, 1200);
+      setTimeout(() => restartRuntimeCleanly("update"), 1200);
     }
   );
 
@@ -1455,13 +1467,7 @@ export function installUpdateCommand(ctx) {
       });
 
       // Restart bot supervisor
-      setTimeout(() => {
-        try {
-          process.exit(0);
-        } catch {
-          process.kill(process.pid, "SIGTERM");
-        }
-      }, 1200);
+      setTimeout(() => restartRuntimeCleanly("update"), 1200);
     }
   );
 

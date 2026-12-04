@@ -3038,7 +3038,7 @@ function _flushAllStoresSync() {
   }
 }
 let _shutdownPromise = null;
-function _shutdown(_0x3aa95e) {
+function _shutdown(_0x3aa95e, _exitCodeOverride) {
   if (_shutdownPromise) {
     return _shutdownPromise;
   }
@@ -3075,10 +3075,21 @@ function _shutdown(_0x3aa95e) {
     } catch {
       console["error"]("[shutdown-save] Database pool close failed.");
     }
+    if (typeof _exitCodeOverride === "number") {
+      if (_exitCodeOverride === 0x4b) {
+        globalThis["__miasAllowRestartExit"] = !![];
+      }
+      process['exit'](_exitCodeOverride);
+      return;
+    }
     process['exit'](_0x1e81dd ? 0x0 : 0x1);
   })();
   return _shutdownPromise;
 }
+// Restart/update paths must go through here instead of a bare process.exit():
+// a bare exit drops the WhatsApp socket mid-stream and loses encryption-key
+// writes that are still queued, which leaves the next boot with stale keys.
+globalThis["__miasGracefulExit"] = (_reason = "restart", _code = 0x0) => _shutdown(_reason, _code);
 _0x393e02(() => _shutdown("shield"));
 process['on']('SIGINT', () => {
   void _shutdown('SIGINT');
@@ -4337,6 +4348,7 @@ async function connectToWA(_0x4ec381 = ![]) {
           try {
             _0x2a74f2["writeFileSync"](_0xf9fd94['join'](AUTH_DIR, ".connection-paused.json"), JSON["stringify"]({
               'at': Date['now'](),
+              'pid': process["pid"],
               'code': _0x43a453,
               'reason': "conflict"
             }));
@@ -4348,7 +4360,15 @@ async function connectToWA(_0x4ec381 = ![]) {
             'lastCloseCode': _0x43a453,
             'lastCloseMsg': "Another connection owns this WhatsApp session. Stop duplicate services/replicas, then use Restart bot. Credentials preserved; automatic reconnect paused."
           });
-          console['error']('[WA]\x20Session\x20conflict:\x20yielding\x20immediately.\x20Credentials\x20preserved;\x20all\x20automatic\x20reconnects\x20paused.');
+          if (_0x43a453 === 0x191) {
+            // WhatsApp sends <stream:error code="401"><conflict type="device_removed"/>
+            // when it unlinks this companion. That is not a socket fight inside this
+            // container: it almost always means the same session is (or was) running
+            // somewhere else at the same time.
+            console['error']('[WA] WhatsApp unlinked this device (401 conflict). The same session is most likely running on another server, panel or pairing site. Stop every other copy, then re-pair. Reconnects paused.');
+          } else {
+            console['error']('[WA]\x20Session\x20conflict:\x20yielding\x20immediately.\x20Credentials\x20preserved;\x20all\x20automatic\x20reconnects\x20paused.');
+          }
           return;
         }
         if (_0x31aabb) {
@@ -24899,7 +24919,7 @@ cmd("restart", {
   } catch {}
   setTimeout(() => {
     globalThis["__miasAllowRestartExit"] = !![];
-    process['exit'](0x4b);
+    _shutdown("restart command", 0x4b);
   }, 0x9c4);
 });
 cmd(['setprefix', "prefix"], {
