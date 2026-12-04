@@ -2,9 +2,9 @@
  * Owner-reaction savers (SILENT, view-once + status only)
  *
  *  • View-once: when the OWNER (the linked WhatsApp account itself, reacting from
- *    their phone) reacts with ANY emoji to a view-once message, the media is
- *    unwrapped and sent to the bot's own private chat as normal media. No caption
- *    from the bot, no reply, no reaction back. Reactions to anything that is not
+ *    their phone) reacts with ANY emoji to a view-once message, it runs exactly
+ *    like .vv2 (same handler: silent, owner's private DM, same download
+ *    fallbacks). No reply, no reaction back. Reactions to anything that is not
  *    view-once are ignored.
  *  • Status: when the OWNER reacts to a status with WhatsApp's own green heart
  *    (💚), that status is saved to the bot's own private chat.
@@ -74,6 +74,18 @@ function getDownloader() {
     _downloadContentFromMessage = mod.downloadContentFromMessage || mod.default?.downloadContentFromMessage || null;
   } catch {}
   return _downloadContentFromMessage;
+}
+
+let _vvCommand = null;
+function getVvCommand() {
+  if (_vvCommand) return _vvCommand;
+  try {
+    const req = createRequire(import.meta.url);
+    _vvCommand = req("../../lib/viewOnceCommand.cjs");
+  } catch (error) {
+    console.error("[vv2-reaction] cannot load viewOnceCommand:", error?.message || error);
+  }
+  return _vvCommand;
 }
 
 let _rememberArrival = null;
@@ -238,29 +250,52 @@ export function installReactionForwarder(sock, options = {}) {
     return true;
   };
 
+  // Runs the exact .vv2 pipeline (owner DM, silent, arrival-store media keys, phone
+  // resend, relay fallback) as if the owner had replied "vv2" to the reacted message.
   const saveViewOnce = async (targetKey) => {
-    // The core message handler keeps every view-once it sees in _viewOnceStore
-    // (sometimes already unwrapped), so an entry there is proof it was view-once.
-    let cached = null;
+    let quoted = null;
     try {
       const vo = globalThis._viewOnceStore?.get?.(targetKey.id)
         || globalThis._viewOnceStore?.get?.(`${targetKey.remoteJid}|${targetKey.id}`);
-      if (vo?.message) cached = { key: vo.key || targetKey, message: vo.message };
+      if (vo?.message) quoted = isViewOnce(vo.message) ? vo.message : { viewOnceMessageV2: { message: vo.message } };
     } catch {}
-    if (!cached) {
-      cached = findCached(targetKey, false);
-      if (!cached?.message || !isViewOnce(cached.message)) return; // not view-once → ignore silently
+    if (!quoted) {
+      const cached = findCached(targetKey, false);
+      if (cached?.message) {
+        if (!isViewOnce(cached.message)) return; // known normal message → ignore silently
+        quoted = cached.message;
+      }
     }
-    const dest = botDmJid();
-    if (!dest || !markHandled(`vv|${targetKey.id}`)) return;
+    const vv = getVvCommand();
+    if (!vv?.handleViewOnceCommand) return;
+    if (!markHandled(`vv|${targetKey.id}`)) return;
+    const botJid = botDmJid();
+    const participant = targetKey.participant || (targetKey.fromMe ? botJid : targetKey.remoteJid);
+    const fakeMsg = {
+      key: { remoteJid: targetKey.remoteJid, fromMe: true, id: `RXNVV${Date.now()}` },
+      message: {
+        extendedTextMessage: {
+          text: "vv2",
+          // {} still lets .vv2 fall back to the arrival store when the message isn't cached.
+          contextInfo: { stanzaId: targetKey.id, participant, quotedMessage: quoted || {} },
+        },
+      },
+    };
     try {
-      const payload = await buildCleanPayload(unwrap(cached.message), { mediaOnly: true });
-      if (!payload) { handled.delete(`vv|${targetKey.id}`); return; }
-      await sock.sendMessage(dest, payload);
-      console.log("[vv→bot DM] saved", payload.image ? "image" : payload.video ? "video" : "audio");
+      const res = await vv.handleViewOnceCommand(sock, fakeMsg, [], { cmdName: "vv2", sendToDm: true, silent: true }, {
+        CONFIG: globalThis.CONFIG || globalThis.__MIAS_CONFIG__,
+        isOwner: globalThis.__miasIsOwner || globalThis.isOwner,
+        getSender: globalThis.getSender,
+        getOwnerJid: globalThis.__miasGetOwnerJid,
+        downloadContentFromMessage: globalThis.downloadContentFromMessage,
+        downloadMediaMessage: globalThis.downloadMediaMessage,
+        updateMediaMessage: typeof sock.updateMediaMessage === "function" ? sock.updateMediaMessage.bind(sock) : null,
+      });
+      if (!res?.ok) handled.delete(`vv|${targetKey.id}`);
+      if (res?.ok) console.log("[vv2-reaction] saved", res.type || res.mode || "");
     } catch (error) {
       handled.delete(`vv|${targetKey.id}`);
-      console.error("[vv→bot DM]", error?.message || error);
+      console.error("[vv2-reaction]", error?.message || error);
     }
   };
 
