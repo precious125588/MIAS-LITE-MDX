@@ -6,9 +6,9 @@
  *    like .vv2 (same handler: silent, owner's private DM, same download
  *    fallbacks). No reply, no reaction back. Reactions to anything that is not
  *    view-once are ignored.
- *  • Status: when the OWNER reacts to a status (the 💚 like, or a quick reaction
- *    such as 😂 ❤️ which WhatsApp sends as an emoji reply quoting the status),
- *    that status is saved to the bot's own private chat.
+ *  • Status: when the OWNER reacts to a status with WhatsApp's default green
+ *    heart like (💚), that status is saved to the bot's own private chat.
+ *    Other emoji (😂 ❤️ …) never save a status.
  *  • Only the owner counts — not sudo users, not contacts, not reactions someone
  *    makes to the owner's messages, and never the bot's own automatic reactions
  *    (command ✅, auto status like, etc.). Bot reactions are recognised because
@@ -27,6 +27,8 @@ const MAX_CACHE_SIZE = 1500;
 const STATUS_CACHE_TTL_MS = 24 * 60 * 60 * 1000; // statuses live 24h
 const MAX_STATUS_CACHE_SIZE = 1500;
 const BOT_REACTION_TTL_MS = 30 * 1000;
+
+export const STATUS_SAVE_EMOJI = "💚";
 
 const normEmoji = (text) => String(text || "").replace(/[\uFE0E\uFE0F]/g, "").trim();
 
@@ -368,7 +370,7 @@ export function installReactionForwarder(sock, options = {}) {
       if (event.type && event.type !== "notify") continue;
       try {
         const quick = statusQuickReactionTarget(message);
-        if (quick) saveStatus(quick.key, quick.quoted).catch(() => {});
+        if (quick && quick.emoji === STATUS_SAVE_EMOJI) saveStatus(quick.key, quick.quoted).catch(() => {});
       } catch {}
     }
   });
@@ -388,8 +390,8 @@ export function installReactionForwarder(sock, options = {}) {
 
         const isStatus = isStatusReactionTarget(targetKey, reaction.key, statusCache);
         if (isStatus) {
-          // Any owner reaction to a status saves it (the 💚 like and the quick reactions).
-          await saveStatus(targetKey);
+          // Only WhatsApp's default 💚 like saves a status.
+          if (emoji === STATUS_SAVE_EMOJI) await saveStatus(targetKey);
           continue;
         }
         await saveViewOnce(targetKey);
