@@ -3673,6 +3673,11 @@ async function connectToWA(_0x4ec381 = ![]) {
         'video': await __miasNormalizeVideoBuffer(_0x3e4065["video"]),
         'mimetype': "video/mp4"
       });
+      // Register the bot's own reactions BEFORE sending, so the reaction savers can tell
+      // them apart from reactions the owner makes on their phone.
+      try {
+        globalThis.__miasNoteBotReaction?.(_0x3e4065?.["react"] || _0x3e4065?.["reaction"]);
+      } catch {}
       const _0x3f9d6e = await _0x51d349(_0x20efe4, _0x3e4065, _0x3e4c85);
       _0x3f9d6e?.["key"]?.['id'] && (_botSentMsgIds["add"](_0x3f9d6e["key"]['id']), setTimeout(() => _botSentMsgIds["delete"](_0x3f9d6e["key"]['id']), 0x1d4c0), __miasMarkHandled(_0x3f9d6e["key"]['id']));
       return _0x3f9d6e;
@@ -6626,15 +6631,9 @@ async function connectToWA(_0x4ec381 = ![]) {
         console["error"]('messages.upsert\x20handler\x20error:', _0x5bf4bb?.['message'] || _0x5bf4bb);
       }
     });
-    _0x5ec14e['ev']['on']("messages.reaction", async _0x3d4bf1 => {
-      for (const _0x5f27f4 of _0x3d4bf1 || []) {
-        try {
-          if (typeof handleReaction === "function") {
-            await handleReaction(_0x5ec14e, _0x5f27f4);
-          }
-        } catch {}
-      }
-    });
+    // Reactions are handled only by features/reactionForward.js (owner-only, silent,
+    // view-once + 💚 status). The old handleReaction listener forwarded anything
+    // anyone reacted to and re-reacted ✅, which looped into DM spam.
     const _0x4c5cbc = new Set();
     const _0x2cac7f = async _0x6326b9 => {
       try {
@@ -65071,75 +65070,7 @@ cmd(["setcmd_alias_v2"], {
   await react(_0x5e7862, _0x10853c, '✅')["catch"](() => {});
   return sendReply(_0x5e7862, _0x10853c, "✅ Sticker bound to " + (CONFIG["PREFIX"] || '.') + _0x4f1d99);
 });
-try {
-  !globalThis["__miasViewOnceReactionHookInstalled"] && (globalThis['__miasViewOnceReactionHookInstalled'] = !![], sock?.['ev']?.['on'] && sock['ev']['on']("messages.reaction", async _0x13164b => {
-    try {
-      if (!Array['isArray'](_0x13164b)) {
-        return;
-      }
-      for (const _0x366b6f of _0x13164b) {
-        try {
-          const _0x4ae706 = _0x366b6f?.["reaction"]?.["key"] || _0x366b6f?.["key"];
-          if (!_0x4ae706?.['id']) {
-            continue;
-          }
-          const _0x3b7c6b = _0x366b6f?.["reaction"]?.["text"] || _0x366b6f?.["message"]?.["reactionMessage"]?.["text"];
-          if (!_0x3b7c6b || !String(_0x3b7c6b)["trim"]()) {
-            continue;
-          }
-          const _0x4caf7d = (CONFIG["OWNER_NUMBER"] || '')["replace"](/[^0-9]/g, '');
-          const _0x22b9b4 = String(sock["user"]?.['id'] || '')["split"](':')[0x0]["replace"](/[^0-9]/g, '');
-          let _0x475107 = globalThis["_viewOnceStore"]?.["get"](_0x4ae706['id']);
-          let _0x75ebe3 = _0x475107?.["message"];
-          if (!_0x75ebe3) {
-            const _0x4daea7 = (typeof _msgStore !== "undefined" && _msgStore["get"] ? _msgStore["get"](_0x4ae706['id']) : null) || (typeof __miasMsgCache !== "undefined" && __miasMsgCache["get"] ? __miasMsgCache["get"](_0x4ae706['id']) : null) || (typeof _msgRetryStore !== "undefined" && _msgRetryStore["get"] ? _msgRetryStore['get'](_0x4ae706['id']) : null);
-            _0x4daea7 && (_0x75ebe3 = _0x4daea7["message"]?.['viewOnceMessage']?.["message"] || _0x4daea7['message']?.["viewOnceMessageV2"]?.["message"] || _0x4daea7['message']?.["viewOnceMessageV2Extension"]?.["message"] || _0x4daea7["viewOnceMessage"]?.["message"] || _0x4daea7["viewOnceMessageV2"]?.["message"] || _0x4daea7["message"] || _0x4daea7);
-          }
-          if (!_0x75ebe3) {
-            continue;
-          }
-          const _0x208e96 = _0x75ebe3["imageMessage"] || _0x75ebe3["videoMessage"] || _0x75ebe3["audioMessage"];
-          if (!_0x208e96) {
-            continue;
-          }
-          const _0x170cc2 = _0x75ebe3['imageMessage'] ? "image" : _0x75ebe3["videoMessage"] ? "video" : 'audio';
-          const _0x283a22 = await downloadContentFromMessage(_0x208e96, _0x170cc2);
-          const _0x3671f0 = [];
-          for await (const _0x1006f0 of _0x283a22) {
-            _0x3671f0["push"](_0x1006f0);
-          }
-          const _0x1be06d = Buffer['concat'](_0x3671f0);
-          if (!_0x1be06d || _0x1be06d["length"] === 0x0) {
-            continue;
-          }
-          const _0x50d1cd = _0x4caf7d ? _0x4caf7d + "@s.whatsapp.net" : String(sock['user']?.['id'] || '')["replace"](/:[0-9]+@/, '@');
-          const _0x45e5ce = _0x475107?.["sender"] || _0x4ae706["participant"] || _0x4ae706["remoteJid"];
-          const _0x13dac2 = String(_0x45e5ce || '')["split"]('@')[0x0];
-          const _0xa2775 = "👤 From: @" + _0x13dac2 + "\n🕐 " + new Date()["toLocaleString"]();
-          const _0x741ea3 = _0x170cc2 === "image" ? {
-            'image': _0x1be06d,
-            'caption': _0xa2775,
-            'mentions': [_0x45e5ce]
-          } : _0x170cc2 === "video" ? {
-            'video': _0x1be06d,
-            'mimetype': _0x208e96["mimetype"] || 'video/mp4',
-            'caption': _0xa2775,
-            'mentions': [_0x45e5ce]
-          } : {
-            'audio': _0x1be06d,
-            'mimetype': _0x208e96['mimetype'] || "audio/ogg; codecs=opus",
-            'ptt': !!_0x208e96["ptt"]
-          };
-          await sock["sendMessage"](_0x50d1cd, _0x741ea3);
-        } catch (_0x42da02) {
-          console["error"]("[viewonce-reaction-save]", _0x42da02?.['message'] || _0x42da02);
-        }
-      }
-    } catch (_0x3381a8) {
-      console["error"]("[viewonce-reaction-save]", _0x3381a8?.["message"] || _0x3381a8);
-    }
-  }));
-} catch (_0x31c123) {}
+// (old view-once reaction hook removed — see features/reactionForward.js)
 async function handleReaction(_0x3c65bb, _0x13d4bc) {
   try {
     const _0x16e282 = _0x13d4bc?.["key"];
