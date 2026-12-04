@@ -354,5 +354,37 @@ console.log('\nAll Auto View Status and Auto React Status tests PASSED successfu
   console.log("✔ Test 11 passed: status options removed from .cuz");
 }
 
+// Test 12: owner reactions to a status are recognised (💚 like + quick reactions)
+(async () => {
+  const rf = await import('../features/reactionForward.js');
+  const quick = rf.statusQuickReactionTarget({
+    key: { remoteJid: '2348000000000@s.whatsapp.net', fromMe: true, id: 'X1' },
+    message: { extendedTextMessage: { text: '😂', contextInfo: {
+      remoteJid: 'status@broadcast', stanzaId: 'STATUS123',
+      participant: '2348000000000@s.whatsapp.net', quotedMessage: { imageMessage: { caption: 'hi' } } } } },
+  });
+  assert(quick, 'quick reaction must be detected');
+  assert.strictEqual(quick.key.id, 'STATUS123');
+  assert.strictEqual(quick.key.remoteJid, 'status@broadcast');
+  assert.deepStrictEqual(quick.quoted, { imageMessage: { caption: 'hi' } });
+
+  const reply = (text, fromMe = true, remoteJid = 'status@broadcast') => ({
+    key: { remoteJid: '234@s.whatsapp.net', fromMe, id: 'Y' },
+    message: { extendedTextMessage: { text, contextInfo: { remoteJid, stanzaId: 'S' } } },
+  });
+  assert.strictEqual(rf.statusQuickReactionTarget(reply('nice pic')), null);
+  assert.strictEqual(rf.statusQuickReactionTarget(reply('❤️', false)), null);
+  assert.strictEqual(rf.statusQuickReactionTarget(reply('❤️', true, '234@s.whatsapp.net')), null);
+  assert.strictEqual(rf.isEmojiOnly('123'), false);
+  assert.strictEqual(rf.isEmojiOnly('❤️'), true);
+
+  const cache = new Map([['b', {}]]);
+  assert.strictEqual(rf.isStatusReactionTarget({ id: 'a', remoteJid: 'status@broadcast' }, {}, new Map()), true);
+  assert.strictEqual(rf.isStatusReactionTarget({ id: 'a', remoteJid: '234@s.whatsapp.net' }, { remoteJid: 'status@broadcast' }, new Map()), true);
+  assert.strictEqual(rf.isStatusReactionTarget({ id: 'b', remoteJid: '234@s.whatsapp.net' }, { remoteJid: '234@s.whatsapp.net' }, cache), true);
+  assert.strictEqual(rf.isStatusReactionTarget({ id: 'c', remoteJid: '234@s.whatsapp.net' }, { remoteJid: '234@s.whatsapp.net' }, cache), false);
+  console.log('✔ Test 12 passed: owner status reactions (like + quick reactions) are recognised');
+})().catch((e) => { console.error(e); process.exitCode = 1; });
+
 console.log("All tests finished successfully.");
 

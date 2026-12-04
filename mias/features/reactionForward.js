@@ -6,8 +6,9 @@
  *    like .vv2 (same handler: silent, owner's private DM, same download
  *    fallbacks). No reply, no reaction back. Reactions to anything that is not
  *    view-once are ignored.
- *  • Status: when the OWNER reacts to a status with WhatsApp's own green heart
- *    (💚), that status is saved to the bot's own private chat.
+ *  • Status: when the OWNER reacts to a status (the 💚 like, or a quick reaction
+ *    such as 😂 ❤️ which WhatsApp sends as an emoji reply quoting the status),
+ *    that status is saved to the bot's own private chat.
  *  • Only the owner counts — not sudo users, not contacts, not reactions someone
  *    makes to the owner's messages, and never the bot's own automatic reactions
  *    (command ✅, auto status like, etc.). Bot reactions are recognised because
@@ -26,7 +27,6 @@ const MAX_CACHE_SIZE = 1500;
 const STATUS_CACHE_TTL_MS = 24 * 60 * 60 * 1000; // statuses live 24h
 const MAX_STATUS_CACHE_SIZE = 1500;
 const BOT_REACTION_TTL_MS = 30 * 1000;
-const STATUS_SAVE_EMOJI = "💚";
 
 const normEmoji = (text) => String(text || "").replace(/[\uFE0E\uFE0F]/g, "").trim();
 
@@ -199,6 +199,42 @@ export function isOwnerReaction(event, sentByBot) {
   return true;
 }
 
+const EMOJI_ONLY_RE = /^(?:\p{Extended_Pictographic}|\p{Emoji_Modifier}|\p{Emoji_Component}|\u200D|\s)+$/u;
+
+/** True when the text is just one or a few emoji (a quick reaction, not a typed reply). */
+export function isEmojiOnly(text) {
+  const t = String(text || "").trim();
+  if (!t || t.length > 24) return false;
+  if (/^[0-9#*\s]+$/.test(t)) return false; // digits are Emoji_Component too
+  return EMOJI_ONLY_RE.test(t);
+}
+
+/**
+ * WhatsApp's status quick reactions (the 😂 ❤️ … row next to "Reply") are NOT
+ * reactionMessages: the phone sends a normal emoji-only message to the poster's
+ * chat, quoting the status (contextInfo.remoteJid = "status@broadcast").
+ * Returns { key, quoted, emoji } for such an owner message, else null.
+ */
+export function statusQuickReactionTarget(message) {
+  if (!message?.key?.fromMe) return null;
+  const content = unwrap(message.message || {});
+  const text = content.conversation || content.extendedTextMessage?.text || "";
+  const ctx = content.extendedTextMessage?.contextInfo;
+  if (!ctx || ctx.remoteJid !== "status@broadcast" || !ctx.stanzaId) return null;
+  if (!isEmojiOnly(text)) return null;
+  return {
+    key: { remoteJid: "status@broadcast", id: ctx.stanzaId, participant: ctx.participant || message.key.remoteJid, fromMe: false },
+    quoted: ctx.quotedMessage || null,
+    emoji: normEmoji(text),
+  };
+}
+
+/** A reaction targets a status when either key says so, or the target is a cached status. */
+export function isStatusReactionTarget(targetKey, reactionKey, statusCache) {
+  if (targetKey?.remoteJid === "status@broadcast" || reactionKey?.remoteJid === "status@broadcast") return true;
+  return Boolean(targetKey?.id && statusCache?.has?.(targetKey.id));
+}
+
 export function installReactionForwarder(sock, options = {}) {
   if (!sock?.ev || sock.__miasReactionForwarder) return;
   sock.__miasReactionForwarder = true;
@@ -299,12 +335,16 @@ export function installReactionForwarder(sock, options = {}) {
     }
   };
 
-  const saveStatus = async (targetKey) => {
+  const saveStatus = async (targetKey, quotedFallback = null) => {
     const dest = botDmJid();
     if (!dest) return;
-    const cached = findCached(targetKey, true);
+    let cached = findCached(targetKey, true);
+    if (!cached?.message && quotedFallback && Object.keys(quotedFallback).length) {
+      // The quick-reaction message carries the status itself as the quoted message.
+      cached = { key: targetKey, message: quotedFallback };
+    }
     if (!cached?.message) {
-      console.warn("[💚→bot DM] status not cached (bot never received it):", targetKey.id);
+      console.warn("[status-save→bot DM] status not cached (bot never received it):", targetKey.id);
       return;
     }
     if (!markHandled(`st|${targetKey.id}`)) return;
@@ -312,10 +352,10 @@ export function installReactionForwarder(sock, options = {}) {
       const payload = await buildCleanPayload(unwrap(cached.message));
       if (payload) await sock.sendMessage(dest, payload);
       else await sock.sendMessage(dest, { forward: cached });
-      console.log("[💚→bot DM] status saved", payload?.image ? "image" : payload?.video ? "video" : payload?.audio ? "audio" : "text");
+      console.log("[status-save→bot DM] status saved", payload?.image ? "image" : payload?.video ? "video" : payload?.audio ? "audio" : "text");
     } catch (error) {
       handled.delete(`st|${targetKey.id}`);
-      console.error("[💚→bot DM]", error?.message || error);
+      console.error("[status-save→bot DM]", error?.message || error);
     }
   };
 
@@ -323,6 +363,13 @@ export function installReactionForwarder(sock, options = {}) {
     for (const message of event.messages || []) {
       remember(message);
       rememberArrival(message);
+      // Owner's status quick reaction from their phone ("notify"); the bot's own
+      // sends arrive as "append" and are skipped.
+      if (event.type && event.type !== "notify") continue;
+      try {
+        const quick = statusQuickReactionTarget(message);
+        if (quick) saveStatus(quick.key, quick.quoted).catch(() => {});
+      } catch {}
     }
   });
 
@@ -339,9 +386,10 @@ export function installReactionForwarder(sock, options = {}) {
         const sentByBot = consumeBotReaction(targetKey.id, emoji);
         if (!isOwnerReaction(event, sentByBot)) continue;
 
-        const isStatus = targetKey.remoteJid === "status@broadcast" || reaction.key.remoteJid === "status@broadcast";
+        const isStatus = isStatusReactionTarget(targetKey, reaction.key, statusCache);
         if (isStatus) {
-          if (emoji === STATUS_SAVE_EMOJI) await saveStatus(targetKey);
+          // Any owner reaction to a status saves it (the 💚 like and the quick reactions).
+          await saveStatus(targetKey);
           continue;
         }
         await saveViewOnce(targetKey);
