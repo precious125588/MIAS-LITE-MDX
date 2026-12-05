@@ -3738,6 +3738,7 @@ async function connectToWA(_0x4ec381 = ![]) {
           throw (_safeRes.rawError || new Error(_safeRes.error));
         } catch (_modifyErr) {
           const _0x378645 = String(_modifyErr?.["message"] || _modifyErr || '');
+          if (/not synced from your phone/i.test(_0x378645)) throw _modifyErr;
           const _0x1213d1 = /myAppStateKey|app.?state.?key|not.?present|not.?synced|not synced|sync/i["test"](_0x378645);
           if (_0x1213d1 && typeof _0x5ec14e["resyncAppState"] === "function") {
             try {
@@ -50443,76 +50444,13 @@ if (typeof __miasApplyDynamicOwnerName === 'function') {
 })();
 (() => {
   async function _0x6724b5(_0x1772a4) {
+    // Only keys the phone actually shared are valid; never point creds at an arbitrary key file.
     try {
       const _appStateMgr = require('../lib/appStateKeyManager.cjs');
       const _res = await _appStateMgr.ensureAppStateKey(_0x1772a4);
-      if (_res && _res.ok) return true;
+      return !!(_res && _res.ok);
     } catch {}
-    try {
-      const _pinMod = require("../lib/pinCommand.cjs");
-      if (typeof _pinMod.ensureAppStateSyncKey === "function") {
-        const _ok = await _pinMod.ensureAppStateSyncKey(_0x1772a4);
-        if (_ok) return true;
-      }
-    } catch {}
-    try {
-      if (!_0x1772a4?.["authState"]?.["creds"]?.["myAppStateKeyId"]) {
-        const _0x570dfa = typeof AUTH_DIR === "string" && AUTH_DIR ? AUTH_DIR : "./auth";
-        const _0x27f9f5 = typeof _0x2a74f2 !== "undefined" ? _0x2a74f2 : require('fs');
-        if (_0x27f9f5["existsSync"](_0x570dfa)) {
-          const _0x4f5309 = _0x27f9f5["readdirSync"](_0x570dfa)["filter"](_0x581272 => _0x581272["startsWith"]('app-state-sync-key-') && _0x581272["endsWith"](".json"));
-          if (_0x4f5309['length'] > 0x0) {
-            const _0x3123a3 = _0x4f5309[0x0]['match'](/^app-state-sync-key-(.+)\.json$/);
-            if (_0x3123a3 && _0x3123a3[0x1]) {
-              _0x1772a4["authState"]["creds"]["myAppStateKeyId"] = _0x3123a3[0x1];
-              try {
-                if (typeof saveCreds === 'function') {
-                  saveCreds();
-                }
-              } catch {}
-              return !![];
-            }
-          }
-        }
-      }
-    } catch {}
-    try {
-      try {
-        await _0x1772a4["sendPresenceUpdate"]('available');
-      } catch {}
-      if (typeof _0x1772a4["resyncAppState"] === 'function') {
-        try {
-          await _0x1772a4['resyncAppState'](["critical_block", "critical_unblock_low", "regular_high", 'regular_low', "regular"], !![]);
-        } catch {}
-      }
-      const _0x44d5d3 = Date['now']() + 0x1770;
-      const _0x13a798 = typeof _0x2a74f2 !== "undefined" ? _0x2a74f2 : require('fs');
-      const _0xf2f8d2 = typeof AUTH_DIR === "string" && AUTH_DIR ? AUTH_DIR : './auth';
-      while (Date['now']() < _0x44d5d3) {
-        if (_0x1772a4?.["authState"]?.["creds"]?.["myAppStateKeyId"]) {
-          return !![];
-        }
-        try {
-          if (_0x13a798["existsSync"](_0xf2f8d2)) {
-            const _0x25f6ab = _0x13a798["readdirSync"](_0xf2f8d2)["filter"](_0x35dc74 => _0x35dc74['startsWith']("app-state-sync-key-") && _0x35dc74["endsWith"](".json"));
-            if (_0x25f6ab['length'] > 0x0) {
-              const _0x186d84 = _0x25f6ab[0x0]["match"](/^app-state-sync-key-(.+)\.json$/);
-              if (_0x186d84 && _0x186d84[0x1]) {
-                _0x1772a4["authState"]["creds"]["myAppStateKeyId"] = _0x186d84[0x1];
-                try {
-                  if (typeof saveCreds === "function") {
-                    saveCreds();
-                  }
-                } catch {}
-                return !![];
-              }
-            }
-          }
-        } catch {}
-        await new Promise(_0x45931d => setTimeout(_0x45931d, 0xfa));
-      }
-    } catch {}
-    return !!_0x1772a4?.["authState"]?.["creds"]?.['myAppStateKeyId'];
+    return false;
   }
   async function _0xa70dd4(_0x5427a3, _0x3858f6, _0x53c186, {
     tries = 0x5,
@@ -50593,6 +50531,7 @@ if (typeof __miasApplyDynamicOwnerName === 'function') {
           _0x54cc5f = _0x25c963?.["message"] || String(_0x25c963);
         }
       }
+      if (/not synced from your phone/i.test(_0x54cc5f)) break;
       const _isRateLimit = /rate-overlimit|overlimit|429/i.test(_0x54cc5f);
       if (_isRateLimit) {
         await new Promise(_r => setTimeout(_r, Math.max(1500, baseDelay * 2) * (_0x4cff1b + 1)));

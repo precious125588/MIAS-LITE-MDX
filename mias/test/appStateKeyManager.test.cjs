@@ -5,50 +5,21 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
+const { EventEmitter } = require('events');
 const appStateMgr = require('../../lib/appStateKeyManager.cjs');
 
-test('appStateKeyManager: creates and saves legitimate app state sync key', async () => {
+// A fake socket whose "phone" answers APP_STATE_SYNC_KEY_REQUEST like WhatsApp does
+// (stores the real key and emits creds.update), unless phoneOnline is false.
+function makeSock({ creds = {}, store = {}, phoneOnline = true, phoneKeyId = 'AAAAADfv', chatModify } = {}) {
   const tmpAuth = fs.mkdtempSync(path.join(os.tmpdir(), 'auth-test-'));
-  const store = {};
+  const ev = new EventEmitter();
+  const realKey = { keyData: Buffer.alloc(32, 7), fingerprint: { rawId: 1, currentIndex: 0, deviceIndexes: [0] }, timestamp: 1 };
   const sock = {
     authDir: tmpAuth,
+    ev,
+    relayed: [],
     authState: {
-      creds: { myAppStateKeyId: 'AAAAADfv' },
-      keys: {
-        async get(type, ids) {
-          const res = {};
-          for (const id of ids) res[id] = store[id];
-          return res;
-        },
-        async set(data) {
-          const appKeys = data['app-state-sync-key'] || {};
-          Object.assign(store, appKeys);
-        }
-      }
-    }
-  };
-
-  const res = await appStateMgr.ensureAppStateKey(sock);
-  assert.equal(res.ok, true);
-  assert.equal(res.keyId, 'AAAAADfv');
-  assert.equal(Boolean(store['AAAAADfv']), true);
-  assert.equal(store['AAAAADfv'].keyData.length, 32);
-
-  // Check disk
-  const files = fs.readdirSync(tmpAuth);
-  assert.equal(files.includes('app-state-sync-key-AAAAADfv.json'), true);
-});
-
-test('appStateKeyManager: safeChatModify repairs myAppStateKey on the fly', async () => {
-  let throws = 'myAppStateKey ("AAAAADfv") not present';
-  let attempts = 0;
-  const store = {};
-  const tmpAuth = fs.mkdtempSync(path.join(os.tmpdir(), 'auth-test2-'));
-
-  const sock = {
-    authDir: tmpAuth,
-    authState: {
-      creds: { myAppStateKeyId: 'AAAAADfv' },
+      creds: { me: { id: '2348000000000:5@s.whatsapp.net' }, ...creds },
       keys: {
         async get(type, ids) {
           const res = {};
@@ -60,47 +31,74 @@ test('appStateKeyManager: safeChatModify repairs myAppStateKey on the fly', asyn
         }
       }
     },
-    async chatModify(mod, jid) {
-      attempts++;
-      if (throws) {
-        const t = throws;
-        throws = null; // Next time succeeds after repair!
-        throw new Error(t);
+    async relayMessage(jid, msg, opts) {
+      sock.relayed.push({ jid, msg, opts });
+      if (phoneOnline && msg?.protocolMessage?.type === 7) {
+        setTimeout(() => {
+          store[phoneKeyId] = realKey;
+          sock.authState.creds.myAppStateKeyId = phoneKeyId;
+          ev.emit('creds.update', { myAppStateKeyId: phoneKeyId });
+        }, 20);
       }
-      return true;
-    }
+      return 'MSGID';
+    },
+    chatModify
   };
+  return { sock, store, tmpAuth, realKey };
+}
 
-  const res = await appStateMgr.safeChatModify(sock, { archive: true }, '123456@s.whatsapp.net');
+test('appStateKeyManager: uses the stored key without touching anything', async () => {
+  const key = { keyData: Buffer.alloc(32, 1) };
+  const { sock, tmpAuth } = makeSock({ creds: { myAppStateKeyId: 'AAAAADfv' }, store: { AAAAADfv: key } });
+  const res = await appStateMgr.ensureAppStateKey(sock);
   assert.equal(res.ok, true);
-  assert.equal(attempts, 2);
-  assert.equal(Boolean(store['AAAAADfv']), true);
+  assert.equal(res.source, 'key_store');
+  assert.equal(sock.relayed.length, 0);
+  assert.deepEqual(fs.readdirSync(tmpAuth), []);
 });
 
-test('appStateKeyManager: repairs key for any keyId in error message', async () => {
-  const store = {};
-  const tmpAuth = fs.mkdtempSync(path.join(os.tmpdir(), 'auth-test3-'));
-  const sock = {
-    authDir: tmpAuth,
-    authState: {
-      creds: {},
-      keys: {
-        async get(type, ids) {
-          const res = {};
-          for (const id of ids) res[id] = store[id];
-          return res;
-        },
-        async set(data) {
-          Object.assign(store, data['app-state-sync-key'] || {});
-        }
-      }
-    }
-  };
+test('appStateKeyManager: missing key is requested from the phone, never generated', async () => {
+  const { sock, store, tmpAuth, realKey } = makeSock({ creds: { myAppStateKeyId: 'AAAAADfv' } });
+  const res = await appStateMgr.ensureAppStateKey(sock, { timeoutMs: 2000 });
+  assert.equal(res.ok, true);
+  assert.equal(res.source, 'phone_shared');
+  assert.equal(sock.relayed.length, 1);
+  const { jid, msg, opts } = sock.relayed[0];
+  assert.equal(jid, '2348000000000@s.whatsapp.net');
+  assert.equal(opts.additionalAttributes.category, 'peer');
+  assert.equal(Buffer.from(msg.protocolMessage.appStateSyncKeyRequest.keyIds[0].keyId).toString('base64'), 'AAAAADfv');
+  assert.equal(store.AAAAADfv, realKey);
+  assert.deepEqual(fs.readdirSync(tmpAuth), []);
+});
 
-  const rep = await appStateMgr.repairAppStateKeyFromError(sock, 'myAppStateKey ("AAAAAObh") not present');
-  assert.equal(rep.repaired, true);
-  assert.equal(rep.keyId, 'AAAAAObh');
-  assert.equal(sock.authState.creds.myAppStateKeyId, 'AAAAAObh');
-  assert.equal(Boolean(store['AAAAAObh']), true);
-  assert.equal(store['AAAAAObh'].keyData.length, 32);
+test('appStateKeyManager: safeChatModify refreshes the key and retries after a missing-key error', async () => {
+  let attempts = 0;
+  const { sock } = makeSock({
+    creds: { myAppStateKeyId: 'AAAAADfv' },
+    store: { AAAAADfv: { keyData: Buffer.alloc(32, 9) } },
+    phoneOnline: true,
+    async chatModify() {
+      attempts++;
+      if (attempts === 1) throw new Error('myAppStateKey ("AAAAADfv") not present');
+      return true;
+    }
+  });
+  const res = await appStateMgr.safeChatModify(sock, { pin: 1 }, '123456@s.whatsapp.net', { verifyTimeoutMs: 1000 });
+  assert.equal(res.ok, true);
+  assert.equal(attempts, 2);
+  assert.ok(sock.relayed.length >= 1);
+});
+
+test('appStateKeyManager: safeChatModify fails honestly when the phone never shares a key', async () => {
+  let attempts = 0;
+  const { sock, tmpAuth } = makeSock({
+    creds: { myAppStateKeyId: 'AAAAADfv' },
+    phoneOnline: false,
+    async chatModify() { attempts++; return true; }
+  });
+  const res = await appStateMgr.safeChatModify(sock, { archive: true }, '123456@s.whatsapp.net', { verifyTimeoutMs: 300, keyTimeoutMs: 300 });
+  assert.equal(res.ok, false);
+  assert.match(res.error, /not synced from your phone/);
+  assert.equal(attempts, 0);
+  assert.deepEqual(fs.readdirSync(tmpAuth), []);
 });
