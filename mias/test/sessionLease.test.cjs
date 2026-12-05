@@ -125,6 +125,81 @@ test('the owner takes the session back a few times, then stops fighting', () => 
   assert.equal(a.noteReclaim(), true, 'window passed');
 });
 
+test('writes are atomic: no temp files are left and the file is always complete JSON', async () => {
+  const { make, dir, clock } = setup();
+  const a = make('A', 'server-a', 11);
+  await a.tryAcquire();
+  for (let i = 0; i < 25; i++) { clock.t += 20_000; await a.renew(); }
+  const names = fs.readdirSync(dir).filter((n) => n.startsWith(LEASE_FILE));
+  assert.deepEqual(names, [LEASE_FILE]);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, LEASE_FILE), 'utf8')).holder, 'A');
+});
+
+test('an interrupted write leaves the old owner intact and its temp file is cleaned up', async () => {
+  const { make, dir } = setup();
+  const a = make('A', 'server-a', 11);
+  await a.tryAcquire();
+  // A write cut off half way: only a partial temp file from a dead process.
+  const orphan = path.join(dir, LEASE_FILE + '.999999.3.tmp');
+  fs.writeFileSync(orphan, '{"sessionKey":"wa:23480');
+  const b = make('B', 'server-b', 22, { isAlive: (p) => p !== 999999 });
+  const res = await b.tryAcquire();
+  assert.equal(res.acquired, false, 'the real owner record was untouched');
+  assert.equal(res.host, 'server-a');
+  assert.equal(fs.existsSync(orphan), false, 'leftover temp file removed');
+});
+
+test('a failed write never damages the current owner file', async () => {
+  const { make, dir } = setup();
+  const a = make('A', 'server-a', 11);
+  await a.tryAcquire();
+  const before = fs.readFileSync(path.join(dir, LEASE_FILE), 'utf8');
+  const realRename = fs.renameSync;
+  fs.renameSync = () => { throw Object.assign(new Error('disk full'), { code: 'ENOSPC' }); };
+  try {
+    assert.equal(await a.renew(), true, 'a disk error is not a takeover');
+  } finally {
+    fs.renameSync = realRename;
+  }
+  assert.equal(fs.readFileSync(path.join(dir, LEASE_FILE), 'utf8'), before);
+  assert.deepEqual(fs.readdirSync(dir).filter((n) => n.endsWith('.tmp')), []);
+  assert.equal(a.isHeld(), true);
+});
+
+test('a damaged owner file is an unknown owner until it goes stale, then it is replaced', async () => {
+  const { make, dir, clock } = setup();
+  const file = path.join(dir, LEASE_FILE);
+  fs.writeFileSync(file, '{"holder": "A", "sessio');
+  const fileTime = new Date(clock.t);
+  fs.utimesSync(file, fileTime, fileTime);
+  const b = make('B', 'server-b', 22);
+  const res = await b.tryAcquire();
+  assert.equal(res.acquired, false, 'never treat a damaged file as a free session');
+  assert.match(res.host, /damaged/);
+  clock.t += 91_000;
+  assert.deepEqual(await b.tryAcquire(), { acquired: true });
+  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).holder, 'B');
+});
+
+test('an empty owner file (cut off before any byte landed) is handled the same way', async () => {
+  const { make, dir, clock } = setup();
+  const file = path.join(dir, LEASE_FILE);
+  fs.writeFileSync(file, '');
+  const t = new Date(clock.t);
+  fs.utimesSync(file, t, t);
+  assert.equal((await make('B', 'server-b', 22).tryAcquire()).acquired, false);
+  clock.t += 91_000;
+  assert.equal((await make('B', 'server-b', 22).tryAcquire()).acquired, true);
+});
+
+test('a heartbeat far in the future (clock jump) does not lock the session forever', async () => {
+  const { make, dir, clock } = setup();
+  fs.writeFileSync(path.join(dir, LEASE_FILE), JSON.stringify({
+    sessionKey: 'wa:2348000000000', holder: 'X', host: 'server-x', pid: 5, acquiredAt: clock.t, heartbeatAt: clock.t + 10 * 60_000,
+  }));
+  assert.equal((await make('B', 'server-b', 22).tryAcquire()).acquired, true);
+});
+
 test('session key is the linked WhatsApp number', () => {
   assert.equal(sessionKeyFor(authDirFor('2348000000000'), {}), 'wa:2348000000000');
 });

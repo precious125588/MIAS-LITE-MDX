@@ -40,7 +40,11 @@ const SILENT_BROKEN_MS       = 20 * 60_000;  // 20min → broken (likely zombie 
 const SILENT_INBOUND_RECONNECT_MS = 60 * 60_000;
 // Top up pre-keys on the server every 6h, so keys stay fresh without re-pairing.
 const PREKEY_CHECK_MS        = 6 * 60 * 60_000;
-const STUCK_QUEUE_MS         = 45_000;       // command in-flight > 45s → stuck
+// Big downloads and HD conversions legitimately run for minutes (heavy tasks
+// time out at 5 min), so only a command still running past that counts as stuck.
+// At 45s every large job marked the session degraded and set off a recovery
+// cycle in the middle of the task.
+const STUCK_QUEUE_MS         = 6 * 60_000;   // command in-flight > 6min → stuck
 const MAX_QUEUE_WARN         = 30;           // queue depth warning threshold
 const MAX_QUEUE_DEGRADE      = 80;           // queue depth degraded threshold
 const HIGH_LATENCY_MS        = 6_000;        // avg latency > 6s → degraded signal

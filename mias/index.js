@@ -15179,6 +15179,46 @@ function _mfBinaryOk() {
     return ![];
   }
 }
+// Runs ffmpeg in the background instead of freezing the bot. The old
+// spawnSync calls blocked the whole process for up to 5 min per conversion, so
+// WhatsApp keep-alive pings, the session owner heartbeat and every other
+// command stalled until it finished, and big jobs got the connection dropped.
+// At most FFMPEG_CONCURRENCY (default 2) conversions run at once; the rest wait.
+const _mfFfmpegQueue = [];
+let _mfFfmpegActive = 0;
+const _mfFfmpegMax = Math.max(1, Number(process.env.FFMPEG_CONCURRENCY || 2) || 2);
+function _mfRunFfmpeg(_args, _timeoutMs) {
+  return new Promise(_resolve => {
+    const _start = () => {
+      _mfFfmpegActive++;
+      let _done = false;
+      let _child = null;
+      let _timer = null;
+      const _finish = _status => {
+        if (_done) return;
+        _done = true;
+        if (_timer) clearTimeout(_timer);
+        _mfFfmpegActive--;
+        const _next = _mfFfmpegQueue.shift();
+        if (_next) setImmediate(_next);
+        _resolve({ 'status': _status });
+      };
+      try {
+        _child = require("child_process")["spawn"](_mfFfmpegPath(), _args, { 'stdio': ["ignore", "ignore", "ignore"] });
+      } catch (_e) {
+        return _finish(null);
+      }
+      _timer = setTimeout(() => {
+        try { _child["kill"]("SIGKILL"); } catch {}
+        _finish(null);
+      }, Math.max(1000, Number(_timeoutMs) || 180000));
+      _timer["unref"]?.();
+      _child["on"]("error", () => _finish(null));
+      _child["on"]("close", _code => _finish(_code));
+    };
+    if (_mfFfmpegActive < _mfFfmpegMax) _start(); else _mfFfmpegQueue.push(_start);
+  });
+}
 function _mfTmp() {
   const _0x529dbb = require('fs');
   const _0x355339 = require('os');
@@ -15299,7 +15339,8 @@ function _mfSniff(_0x4c2aae) {
     return _0x26875a;
   }
 }
-function _mfTranscode(_0x1eae98, _0x4da2b3, _0x1ffc5a, _0x585e14) {
+async function _mfTranscode(_0x1eae98, _0x4da2b3, _0x1ffc5a, _0x585e14) {
+  let _0x4c8595 = null;
   try {
     if (!_0x1eae98 || _0x1eae98["length"] < 0x200) {
       return null;
@@ -15308,33 +15349,31 @@ function _mfTranscode(_0x1eae98, _0x4da2b3, _0x1ffc5a, _0x585e14) {
       return null;
     }
     const _0x4f876b = require('fs');
-    const _0x56b09b = require("child_process");
     const _0x3a717e = require("path");
-    const _0x4c8595 = _mfTmp();
+    _0x4c8595 = _mfTmp();
     const _0x7dc164 = _0x3a717e["join"](_0x4c8595["dir"], _0x1ffc5a);
-    _0x4f876b["writeFileSync"](_0x4c8595['file'], _0x1eae98);
-    const _0x2f7d14 = _0x56b09b["spawnSync"](_mfFfmpegPath(), ['-y', '-hide_banner', '-loglevel', 'error', '-i', _0x4c8595["file"]]["concat"](_0x4da2b3)["concat"]([_0x7dc164]), {
-      'timeout': _0x585e14 || 0x2bf20,
-      'maxBuffer': 0x1 << 0x1c
-    });
+    await _0x4f876b["promises"]["writeFile"](_0x4c8595['file'], _0x1eae98);
+    const _0x2f7d14 = await _mfRunFfmpeg(['-y', '-hide_banner', '-loglevel', 'error', '-i', _0x4c8595["file"]]["concat"](_0x4da2b3)["concat"]([_0x7dc164]), _0x585e14 || 0x2bf20);
     let _0x4c7a62 = null;
     try {
-      if (_0x2f7d14 && _0x2f7d14["status"] === 0x0 && _0x4f876b["existsSync"](_0x7dc164)) {
-        const _0x58e327 = _0x4f876b["readFileSync"](_0x7dc164);
+      if (_0x2f7d14 && _0x2f7d14["status"] === 0x0) {
+        const _0x58e327 = await _0x4f876b["promises"]["readFile"](_0x7dc164);
         if (_0x58e327["length"] > 0x400) {
           _0x4c7a62 = _0x58e327;
         }
       }
     } catch (_0x54f91d) {}
-    try {
-      _0x4f876b["rmSync"](_0x4c8595["dir"], {
-        'recursive': !![],
-        'force': !![]
-      });
-    } catch (_0x83b983) {}
     return _0x4c7a62;
   } catch (_0x414d75) {
     return null;
+  } finally {
+    // Temp files are removed on success, failure and timeout alike.
+    if (_0x4c8595?.["dir"]) {
+      require('fs')["promises"]["rm"](_0x4c8595["dir"], {
+        'recursive': !![],
+        'force': !![]
+      })["catch"](() => {});
+    }
   }
 }
 async function _mfToMp3(_0x210f8c) {
@@ -15457,36 +15496,35 @@ async function _mfPrepareVideoDoc(_0x57b0e0) {
   };
 }
 async function _p2ToPtt(_0x2da18b) {
+  let _0x374d03 = null;
   try {
     const _0x3008a4 = require('fs');
     const _0x3af457 = require('os');
     const _0x4e008f = require('path');
-    const _0x1c04a7 = require("child_process");
-    const _0x374d03 = _0x3008a4['mkdtempSync'](_0x4e008f["join"](_0x3af457["tmpdir"](), "p2ptt-"));
+    _0x374d03 = await _0x3008a4["promises"]['mkdtemp'](_0x4e008f["join"](_0x3af457["tmpdir"](), "p2ptt-"));
     const _0x2c1fea = _0x4e008f['join'](_0x374d03, "in.bin");
     const _0x5d9616 = _0x4e008f["join"](_0x374d03, "out.ogg");
-    _0x3008a4['writeFileSync'](_0x2c1fea, _0x2da18b);
-    const _0x445398 = _0x1c04a7["spawnSync"](_mfFfmpegPath(), ['-y', '-i', _0x2c1fea, "-vn", "-c:a", 'libopus', '-b:a', "64k", "-ar", "48000", "-ac", '1', _0x5d9616], {
-      'timeout': 0x249f0
-    });
+    await _0x3008a4["promises"]['writeFile'](_0x2c1fea, _0x2da18b);
+    const _0x445398 = await _mfRunFfmpeg(['-y', '-i', _0x2c1fea, "-vn", "-c:a", 'libopus', '-b:a', "64k", "-ar", "48000", "-ac", '1', _0x5d9616], 0x249f0);
     let _0x28dd56 = null;
     try {
-      if (_0x445398['status'] === 0x0 && _0x3008a4["existsSync"](_0x5d9616)) {
-        const _0x54de5a = _0x3008a4["readFileSync"](_0x5d9616);
+      if (_0x445398['status'] === 0x0) {
+        const _0x54de5a = await _0x3008a4["promises"]["readFile"](_0x5d9616);
         if (_0x54de5a["length"] > 0x7d0) {
           _0x28dd56 = _0x54de5a;
         }
       }
     } catch (_0x5eac93) {}
-    try {
-      _0x3008a4["rmSync"](_0x374d03, {
-        'recursive': !![],
-        'force': !![]
-      });
-    } catch (_0x40a797) {}
     return _0x28dd56;
   } catch (_0x2a95d7) {
     return null;
+  } finally {
+    if (_0x374d03) {
+      require('fs')["promises"]["rm"](_0x374d03, {
+        'recursive': !![],
+        'force': !![]
+      })["catch"](() => {});
+    }
   }
 }
 async function _p2SendLargeVideoFromDisk(_0x429660, _0x4afe70, _0x30ce82, _0x4d397a, _0x490061, _0x2d80c1) {

@@ -14,8 +14,10 @@
 // 90s, or released on graceful shutdown) the standby copy takes over by itself.
 // Restarts of the owner take the session straight back without waiting.
 //
-// The file starts with a dot, so session backups never copy it to another
-// server. If the file cannot be read or written the guard steps aside and the
+// Writes are atomic (temp file, flush, rename), so a crash mid-write leaves the
+// previous record intact; leftover temp files are cleaned up and a damaged file
+// is treated as an unknown owner until it goes stale. The file starts with a
+// dot, so session backups never copy it to another server. If the file cannot be read or written the guard steps aside and the
 // bot connects as before (fail open), so the guard can never keep the bot
 // offline. SESSION_GUARD=off disables it.
 
@@ -90,27 +92,91 @@ function createSessionLease({
   let reclaims = [];
   const ttlMs = Math.max(30, Number(ttlSeconds) || DEFAULT_TTL_SECONDS) * 1000;
 
+  // Reads the owner file. Returns null when there is no owner, the record when
+  // it is valid, or { corrupt: true, mtimeMs } when the file exists but cannot
+  // be trusted (damaged disk, someone edited it). A corrupt file is treated as
+  // an unknown owner until it goes stale, never as a free session.
   function read() {
     let raw;
+    let mtimeMs = 0;
     try {
       raw = fs.readFileSync(file, 'utf8');
+      try { mtimeMs = fs.statSync(file).mtimeMs; } catch {}
     } catch (err) {
       if (err?.code === 'ENOENT') return null;
       throw err;
     }
+    if (!raw.trim()) return { corrupt: true, mtimeMs };
     try {
       const data = JSON.parse(raw);
-      return data && typeof data === 'object' ? data : null;
-    } catch {
-      return null; // a half-written or corrupt file counts as no owner
-    }
+      if (data && typeof data === 'object' && typeof data.holder === 'string' && typeof data.sessionKey === 'string' &&
+          Number.isFinite(Number(data.heartbeatAt))) {
+        return data;
+      }
+    } catch {}
+    return { corrupt: true, mtimeMs };
   }
 
+  // Leftover temp files from a write that was cut off (crash, kill, power
+  // loss). The real file is untouched in that case, so they are just removed.
+  function sweepTemps() {
+    try {
+      const dir = path.dirname(file);
+      const prefix = path.basename(file) + '.';
+      const cutoff = Date.now() - 60_000;
+      for (const name of fs.readdirSync(dir)) {
+        if (!name.startsWith(prefix) || !name.endsWith('.tmp')) continue;
+        const p = path.join(dir, name);
+        try {
+          const ownPid = Number(name.slice(prefix.length).split('.')[0]);
+          const st = fs.statSync(p);
+          if (st.mtimeMs < cutoff || (ownPid && ownPid !== pid && !isAlive(ownPid))) fs.unlinkSync(p);
+        } catch {}
+      }
+    } catch {}
+  }
+
+  let writeSeq = 0;
+  // Atomic write: the full record goes to a temp file, is flushed to disk, then
+  // renamed over the real file in one step. A reader sees the old record or the
+  // new one, never half of each; an interrupted write leaves only a temp file.
   function write(data) {
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    const tmp = file + '.' + pid + '.' + Date.now() + '.tmp';
-    fs.writeFileSync(tmp, JSON.stringify(data, null, 2), 'utf8');
-    fs.renameSync(tmp, file);
+    const dir = path.dirname(file);
+    fs.mkdirSync(dir, { recursive: true });
+    const tmp = file + '.' + pid + '.' + (++writeSeq) + '.tmp';
+    const body = JSON.stringify(data, null, 2);
+    let fd = null;
+    try {
+      fd = fs.openSync(tmp, 'w', 0o600);
+      fs.writeSync(fd, body, 0, 'utf8');
+      try { fs.fsyncSync(fd); } catch {}
+      fs.closeSync(fd);
+      fd = null;
+      let lastErr = null;
+      for (let i = 0; i < 4; i++) {
+        try {
+          fs.renameSync(tmp, file);
+          lastErr = null;
+          break;
+        } catch (err) {
+          lastErr = err;
+          // Windows/network volumes can briefly lock the target file.
+          if (!['EPERM', 'EBUSY', 'EACCES'].includes(err?.code)) break;
+          const until = Date.now() + 25 * (i + 1);
+          while (Date.now() < until) { /* short wait before retrying */ }
+        }
+      }
+      if (lastErr) throw lastErr;
+      // Make the rename itself durable (not supported everywhere; best effort).
+      try {
+        const dfd = fs.openSync(dir, 'r');
+        try { fs.fsyncSync(dfd); } finally { fs.closeSync(dfd); }
+      } catch {}
+    } catch (err) {
+      if (fd !== null) { try { fs.closeSync(fd); } catch {} }
+      try { fs.unlinkSync(tmp); } catch {}
+      throw err;
+    }
   }
 
   function isMine(cur) {
@@ -124,31 +190,47 @@ function createSessionLease({
 
   // -> { acquired: true } | { acquired: false, holder, host, ageSeconds }
   async function tryAcquire() {
+    sweepTemps();
     const cur = read();
     const t = now();
-    const age = cur ? t - (Number(cur.heartbeatAt) || 0) : Infinity;
-    let free = !cur || cur.sessionKey !== sessionKey || age > ttlMs || isMine(cur) ||
-      // Same instance id from a new container (MIAS_INSTANCE_ID set): a restart of us.
-      (cur.holder === instanceId && cur.host !== host);
-    if (!free && cur.host === host && Number(cur.pid) !== pid) {
-      // Same machine: the recorded owner is a restart of us (same id) or a dead
-      // process. Only a live process with another pid is a real duplicate.
-      free = !isAlive(Number(cur.pid));
+    let free;
+    if (!cur) {
+      free = true;
+    } else if (cur.corrupt) {
+      // Unknown owner: wait until the damaged file is older than the lease
+      // time, then replace it with a good record.
+      free = t - (Number(cur.mtimeMs) || 0) > ttlMs;
+    } else {
+      const hb = Number(cur.heartbeatAt) || 0;
+      const age = t - hb;
+      // A heartbeat far in the future (clock jump) cannot be trusted either.
+      const stale = age > ttlMs || hb - t > ttlMs;
+      free = cur.sessionKey !== sessionKey || stale || isMine(cur) ||
+        // Same instance id from a new container (MIAS_INSTANCE_ID set): a restart of us.
+        (cur.holder === instanceId && cur.host !== host);
+      if (!free && cur.host === host && Number(cur.pid) !== pid) {
+        // Same machine: the recorded owner is a restart of us (same id) or a dead
+        // process. Only a live process with another pid is a real duplicate.
+        free = !isAlive(Number(cur.pid));
+      }
     }
     if (free) {
-      write(record(cur && cur.holder === instanceId ? cur.acquiredAt : 0));
+      write(record(cur && !cur.corrupt && cur.holder === instanceId ? cur.acquiredAt : 0));
       // Re-read so two copies starting at the same moment cannot both win.
       if (isMine(read())) {
         held = true;
         return { acquired: true };
       }
     }
-    const now2 = read() || cur || {};
+    const latest = read() || cur || {};
+    if (latest.corrupt) {
+      return { acquired: false, holder: null, host: 'unknown (owner file damaged)', ageSeconds: Math.max(0, Math.round((now() - (Number(latest.mtimeMs) || now())) / 1000)) };
+    }
     return {
       acquired: false,
-      holder: now2.holder || null,
-      host: now2.host || null,
-      ageSeconds: Math.max(0, Math.round((now() - (Number(now2.heartbeatAt) || now())) / 1000)),
+      holder: latest.holder || null,
+      host: latest.host || null,
+      ageSeconds: Math.max(0, Math.round((now() - (Number(latest.heartbeatAt) || now())) / 1000)),
     };
   }
 
@@ -156,14 +238,17 @@ function createSessionLease({
     if (!held) return true;
     try {
       const cur = read();
-      if (cur && cur.sessionKey === sessionKey && !isMine(cur)) {
+      // A damaged or missing file while we hold the session is repaired by
+      // rewriting our own record; only a valid record naming someone else
+      // means the session was taken over.
+      if (cur && !cur.corrupt && cur.sessionKey === sessionKey && !isMine(cur)) {
         held = false;
         stopRenewing();
         log('[session-lease] Another instance took this session over; this copy is stepping back.');
         try { onLost(); } catch {}
         return false;
       }
-      write(record(cur?.acquiredAt));
+      write(record(cur && !cur.corrupt ? cur.acquiredAt : 0));
       return true;
     } catch (err) {
       // A disk hiccup is not a takeover: keep running and try again next tick.
@@ -188,7 +273,8 @@ function createSessionLease({
     if (!held) return;
     held = false;
     try {
-      if (isMine(read())) fs.unlinkSync(file);
+      const cur = read();
+      if (cur && !cur.corrupt && isMine(cur)) fs.unlinkSync(file);
     } catch {}
   }
 
