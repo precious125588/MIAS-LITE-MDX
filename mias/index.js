@@ -4729,7 +4729,7 @@ async function connectToWA(_0x4ec381 = ![]) {
             if (!_0x1b3ecb || !_0x1b3ecb["message"]) {
               return;
             }
-            __miasSaveViewOnceArrival(_0x1b3ecb);
+            __miasSaveViewOnceArrival(_0x1b3ecb, _0x5ec14e);
             if (_0x1b3ecb["key"]?.['id'] && _botSentMsgIds["has"](_0x1b3ecb["key"]['id'])) {
               return;
             }

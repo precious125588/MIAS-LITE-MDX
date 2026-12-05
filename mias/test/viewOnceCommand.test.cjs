@@ -1086,3 +1086,58 @@ test("rememberViewOnceArrival proactively triggers requestPlaceholderResend when
     delete process.env.VIEWONCE_STORE_FILE;
   }
 });
+
+test("handleViewOnceCommand: an Android-linked session is not told to re-pair when the media key is missing", async () => {
+  const { handleViewOnceCommand: run } = require('../../lib/viewOnceCommand.cjs');
+  const sock = createMockSocket();
+  sock.authState = { creds: { miasBrowser: 'android' } };
+  const replies = [];
+  const deps = {
+    react: async () => {},
+    sendReply: async (s, m, t) => replies.push(t),
+    downloadContentFromMessage: async () => { throw new Error('should not download'); },
+    CONFIG: { PREFIX: '.' },
+  };
+  const msg = {
+    key: { remoteJid: '123@s.whatsapp.net' },
+    message: {
+      extendedTextMessage: {
+        text: '.vv',
+        contextInfo: {
+          stanzaId: 'ANDROID_NOKEY_' + Date.now(),
+          quotedMessage: { viewOnceMessageV2: { message: { imageMessage: { url: 'https://wa.net/img' } } } },
+        },
+      },
+    },
+  };
+  process.env.VIEWONCE_STORE_FILE = path.join(os.tmpdir(), 'vo-android-nokey-' + Date.now() + '.json');
+  try {
+    const res = await run(sock, msg, [], { cmdName: 'vv' }, deps);
+    assert.equal(res.ok, false);
+    assert.equal(replies.length, 1);
+    assert.match(replies[0], /Media key missing/);
+    assert.doesNotMatch(replies[0], /linked as a browser/i);
+    assert.doesNotMatch(replies[0], /linked before Android pairing/i);
+    assert.match(replies[0], /already linked as Android/);
+    assert.ok(replies[0].split('\n').length <= 4);
+  } finally {
+    delete process.env.VIEWONCE_STORE_FILE;
+  }
+});
+
+test("sessionIsAndroid / missingKeyHint: pick the hint from how the session is linked", () => {
+  const { sessionIsAndroid, missingKeyHint } = require('../../lib/viewOnceCommand.cjs');
+  const prev = process.env.WA_BROWSER_OVERRIDE;
+  delete process.env.WA_BROWSER_OVERRIDE;
+  try {
+    assert.equal(sessionIsAndroid({ authState: { creds: { miasBrowser: 'android' } } }), true);
+    assert.equal(sessionIsAndroid(null), false);
+    assert.equal(sessionIsAndroid({}), false);
+    assert.match(missingKeyHint({ authState: { creds: { miasBrowser: 'android' } } }), /already linked as Android/);
+    assert.match(missingKeyHint({}), /linked before Android pairing/);
+    process.env.WA_BROWSER_OVERRIDE = 'android';
+    assert.equal(sessionIsAndroid({}), true);
+  } finally {
+    if (prev === undefined) delete process.env.WA_BROWSER_OVERRIDE; else process.env.WA_BROWSER_OVERRIDE = prev;
+  }
+});

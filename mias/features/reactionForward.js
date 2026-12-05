@@ -158,13 +158,14 @@ function getVvCommand() {
 }
 
 let _rememberArrival = null;
-function rememberArrival(message) {
+function rememberArrival(message, sock) {
   try {
     if (!_rememberArrival) {
       const req = createRequire(import.meta.url);
       _rememberArrival = req("../../lib/viewOnceCommand.cjs").rememberViewOnceArrival;
     }
-    _rememberArrival?.(message);
+    // Pass the live socket so a keyless arrival asks the phone to resend its media key.
+    _rememberArrival?.(message, sock);
   } catch {}
 }
 
@@ -436,7 +437,7 @@ export function installReactionForwarder(sock, options = {}) {
   sock.ev.on("messages.upsert", (event = {}) => {
     for (const message of event.messages || []) {
       remember(message);
-      rememberArrival(message);
+      rememberArrival(message, sock);
       // Owner's status quick reaction from their phone ("notify"); the bot's own
       // sends arrive as "append" and are skipped.
       if (event.type && event.type !== "notify") continue;
