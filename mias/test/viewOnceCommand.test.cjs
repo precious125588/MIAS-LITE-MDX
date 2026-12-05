@@ -1025,7 +1025,7 @@ test("handleViewOnceCommand: failure messages never exceed 4 lines", async () =>
   const lines = replies[0].split("\n");
   assert.ok(lines.length <= 4, `Failure reply exceeded 4 lines: had ${lines.length} lines: \n${replies[0]}`);
   assert.ok(replies[0].includes("❌ *Download Failed:*"));
-  assert.ok(replies[0].includes("💡 Personal WhatsApp blocks view-once on linked devices. Re-link this number via pairing code to enable view-once delivery."));
+  assert.ok(replies[0].includes("💡 This session was linked before Android pairing. Get a new session ID from the pairing site (it links as Android) and redeploy to enable view-once on personal WhatsApp."));
 });
 
 test("rememberViewOnceArrival proactively triggers requestPlaceholderResend when linked device arrives without mediaKey", async () => {

@@ -84,6 +84,16 @@ function initializeSessionDirectory(targetDir, bootResult) {
         !saved?.noiseKey || !saved?.signedIdentityKey) {
       throw new Error('Existing auth directory needs explicit recovery; SESSION_ID import refused');
     }
+    // A new SESSION_ID from the pairing site links as Android (needed for
+    // view-once on personal WhatsApp). When it replaces an older browser link for
+    // the same number, set the old auth folder aside instead of ignoring the new one.
+    if (creds.miasBrowser === 'android' && saved.miasBrowser !== 'android' &&
+        JSON.stringify(saved.noiseKey) !== JSON.stringify(creds.noiseKey)) {
+      const { quarantineDir } = require('../sessionPaths');
+      if (quarantineDir(targetDir, 'replaced by Android SESSION_ID')) {
+        return initializeSessionDirectory(targetDir, bootResult);
+      }
+    }
     normalizeLegacyAuthBuffers(targetDir);
     return { initialized: false, credsObj: JSON.parse(fs.readFileSync(target, 'utf8')) };
   }

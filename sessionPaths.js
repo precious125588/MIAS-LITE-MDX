@@ -244,20 +244,57 @@ function writeSessionMeta(targetJid, patch) {
   }
 }
 
-function resolveBrowserForSession(targetJid, override) {
-  if (override === 'android') return ['13', 'Android', ''];
-  if (override === 'safari' || override === 'mac') return ['Mac OS', 'Safari', '17.4.1'];
-  if (process.env.WA_BROWSER_OVERRIDE === 'safari' || process.env.WA_BROWSER_OVERRIDE === 'mac') {
-    return ['Mac OS', 'Safari', '17.4.1'];
+const ANDROID_BROWSER = Object.freeze(['13', 'Android', '']);
+const SAFARI_BROWSER = Object.freeze(['Mac OS', 'Safari', '17.4.1']);
+
+function readSessionCreds(targetJid) {
+  if (!targetJid) return null;
+  try {
+    const file = path.join(sessionDirFor(targetJid), 'creds.json');
+    if (fs.existsSync(file)) return JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch {}
+  return null;
+}
+
+/**
+ * Which device fingerprint a session links / logs in with.
+ *
+ * New pairings always link as an ANDROID companion. Since WhatsApp's November
+ * 2026 change, personal accounts only deliver view-once media to phone-class
+ * linked devices; browser fingerprints (Chrome/Safari) get an empty envelope.
+ * scripts/android-companion-patch.cjs makes Baileys send the pairing-code values
+ * WhatsApp accepts, so the Android fingerprint no longer fails with
+ * "Couldn't link device".
+ *
+ * Sessions are tagged with creds.miasBrowser = 'android' (set by the session site
+ * and by this function for fresh pairings). An already-linked session without the
+ * tag was linked as a browser before this change: it keeps logging in as Mac/Safari
+ * so it stays connected; re-pair it to get view-once on personal WhatsApp.
+ *
+ * WA_BROWSER_OVERRIDE=android|safari forces one fingerprint for every session.
+ */
+function resolveBrowserForSession(targetJid, override, credsArg) {
+  const forced = String(override || process.env.WA_BROWSER_OVERRIDE || '').toLowerCase();
+  if (forced === 'android') return [...ANDROID_BROWSER];
+  if (forced === 'safari' || forced === 'mac') return [...SAFARI_BROWSER];
+
+  const creds = credsArg || readSessionCreds(targetJid);
+  if (creds && creds.miasBrowser === 'android') return [...ANDROID_BROWSER];
+
+  const meta = targetJid ? readSessionMeta(targetJid) : null;
+  if (meta && meta.browserType === 'android') return [...ANDROID_BROWSER];
+
+  if (creds && credsAreComplete(creds)) {
+    // Linked before Android pairing existed: keep its original browser identity.
+    return [...SAFARI_BROWSER];
   }
-  if (process.env.WA_BROWSER_OVERRIDE === 'android') {
-    return ['13', 'Android', ''];
+
+  // Fresh pairing: link as Android and remember it for every later restart.
+  if (credsArg && typeof credsArg === 'object') {
+    try { credsArg.miasBrowser = 'android'; } catch {}
   }
-  const meta = readSessionMeta(targetJid);
-  if (meta && meta.browserType === 'android') return ['13', 'Android', ''];
-  // Default: Mac OS / Safari. WhatsApp rejects pairing codes from an Android
-  // companion ("Couldn't link device"), so Android is opt-in only.
-  return ['Mac OS', 'Safari', '17.4.1'];
+  if (targetJid) writeSessionMeta(targetJid, { browserType: 'android' });
+  return [...ANDROID_BROWSER];
 }
 
 module.exports = {
@@ -274,4 +311,6 @@ module.exports = {
   readSessionMeta: readSessionMeta,
   writeSessionMeta: writeSessionMeta,
   resolveBrowserForSession: resolveBrowserForSession,
+  ANDROID_BROWSER: ANDROID_BROWSER,
+  SAFARI_BROWSER: SAFARI_BROWSER,
 };

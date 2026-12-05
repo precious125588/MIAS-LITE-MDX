@@ -367,6 +367,13 @@ async function prepareSessionDatabase() {
 }
 
 async function main() {
+  // Link/login as an Android companion so personal WhatsApp delivers view-once
+  // media; must run before any process imports Baileys.
+  try {
+    require('./android-companion-patch.cjs').applyAndroidCompanionPatch([appRoot]);
+  } catch (err) {
+    console.warn('[android-companion] patch skipped:', err && err.message);
+  }
   // Load the newest GitHub code before anything starts (git or plain folder).
   try {
     const { syncLatestCode } = require('../lib/code-updater.cjs');

@@ -3519,7 +3519,7 @@ async function connectToWA(_0x4ec381 = ![]) {
         // big group reads one key file per member device from disk.
         'keys': typeof makeCacheableSignalKeyStore === 'function' ? makeCacheableSignalKeyStore(_0x28c414["keys"], logger) : _0x28c414["keys"]
       },
-      'browser': (typeof _sessionPaths !== 'undefined' && _sessionPaths?.resolveBrowserForSession) ? _sessionPaths.resolveBrowserForSession() : ((typeof Browsers !== 'undefined' && Browsers?.android) ? Browsers.android('13') : ['13', 'Android', '']),
+      'browser': (typeof _sessionPaths !== 'undefined' && _sessionPaths?.resolveBrowserForSession) ? _sessionPaths.resolveBrowserForSession(undefined, undefined, _0x28c414["creds"]) : ((typeof Browsers !== 'undefined' && Browsers?.android) ? Browsers.android('13') : ['13', 'Android', '']),
       'markOnlineOnConnect': process.env.MARK_ONLINE === '0' ? ![] : _isAlwaysOnlineEnabled(),
       'syncFullHistory': ![],
       // FIX (phone stuck on "Syncing"): rejecting every history type stops Baileys from
@@ -52777,7 +52777,7 @@ if (typeof __miasApplyDynamicOwnerName === 'function') {
             'creds': _0x5ba0fe["creds"],
             'keys': _0x5ba0fe['keys']
           },
-          'browser': (typeof _sessionPaths !== 'undefined' && _sessionPaths?.resolveBrowserForSession) ? _sessionPaths.resolveBrowserForSession(_0xc373d1) : ((typeof Browsers !== 'undefined' && Browsers?.android) ? Browsers.android('13') : ['13', 'Android', '']),
+          'browser': (typeof _sessionPaths !== 'undefined' && _sessionPaths?.resolveBrowserForSession) ? _sessionPaths.resolveBrowserForSession(_0xc373d1, undefined, _0x5ba0fe["creds"]) : ((typeof Browsers !== 'undefined' && Browsers?.android) ? Browsers.android('13') : ['13', 'Android', '']),
           'markOnlineOnConnect': ![],
           'generateHighQualityLinkPreview': ![],
           'defaultQueryTimeoutMs': 0xea60,
