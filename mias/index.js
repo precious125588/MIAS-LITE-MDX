@@ -4376,10 +4376,13 @@ async function connectToWA(_0x4ec381 = ![]) {
         const _0xb4d235 = _0x43a453 === 0x1b8 || _0x43a453 === 0x199 || /stream\s+errored\s*\(\s*conflict\s*\)|\bconflict\b/i['test'](_0x173a22);
         const _0x31aabb = !_0xb4d235 && (_0x43a453 === DisconnectReason["loggedOut"] || _0x43a453 === 0x191);
         const _0x3998cb = _0x43a453 === DisconnectReason['loggedOut'] || /device_removed|logged.?out|multidevice_mismatch|account.?removed/i["test"](_0x173a22);
-        if (_0xb4d235 && _0x43a453 !== 0x191 && globalThis["__miasSessionLease"]?.["isHeld"]?.()) {
+        const _ownerLease = _0xb4d235 && _0x43a453 !== 0x191 ? globalThis["__miasSessionLease"] : null;
+        if (_ownerLease?.["isHeld"]?.() && _ownerLease?.["noteReclaim"]?.() !== false) {
           // This instance is the saved owner of the session (session lease). A
           // copy that ignores the guard just logged in: take the session straight
-          // back, which drops the duplicate, and carry on.
+          // back, which drops the duplicate, and carry on. Capped at a few times
+          // in 10 min: past that the duplicate is on a server we cannot see, and
+          // fighting it would get the device logged out, so pause below instead.
           console["error"]("[session-lease] A duplicate connection tried to take this session (code " + _0x43a453 + "). This instance is the saved owner: dropping the duplicate and reconnecting now.");
           reconnectPausedReason = null;
           clearReconnectTimer();
@@ -7207,8 +7210,8 @@ function clearStaleConnectionPause() {
   }
 }
 // ── Session guard (one active instance per WhatsApp session) ───────────────
-// The first instance to start saves itself as the owner of this session in the
-// session database and keeps renewing that claim. Any other copy that starts
+// The first instance to start saves itself as the owner of this session in a
+// JSON file in the session folder (no database) and keeps renewing that claim. Any other copy that starts
 // with the same session is refused: it never opens a WhatsApp connection, so it
 // cannot kick the owner and get the session logged out. It waits in standby and
 // takes over only when the owner stops. See lib/sessionLease.cjs.
