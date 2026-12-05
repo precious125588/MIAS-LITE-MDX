@@ -4393,6 +4393,9 @@ async function connectToWA(_0x4ec381 = ![]) {
             'lastCloseCode': _0x43a453,
             'lastCloseMsg': "Another connection owns this WhatsApp session. Stop duplicate services/replicas, then use Restart bot. Credentials preserved; automatic reconnect paused."
           });
+          if (_0x43a453 !== 0x191) {
+            recordSessionTakeover(_0x43a453);
+          }
           if (_0x43a453 === 0x191) {
             // WhatsApp sends <stream:error code="401"><conflict type="device_removed"/>
             // when it unlinks this companion. That is not a socket fight inside this
@@ -7189,7 +7192,61 @@ function clearStaleConnectionPause() {
     console["error"]("[WA] Could not clear the stale conflict pause:", _0x11c837?.["message"] || _0x11c837);
   }
 }
-acquireRuntimeLock() ? (clearStaleConnectionPause(), connectToWA()) : (process["exitCode"] = 0x4e, typeof _origProcessExit === "function" ? _origProcessExit(0x4e) : process["exit"](0x4e));
+// ── Session takeover cooldown ───────────────────────────────────────────────
+// WhatsApp allows one live connection per linked device. When another copy of
+// this session logs in (a second server/panel, an old deployment still running,
+// a pairing site that kept its socket open), this bot gets 440 "replaced" and
+// pauses. Every restart (auto-update, crash, redeploy) used to clear that pause
+// and reconnect at once, which kicks the other copy, which reconnects and kicks
+// this one... WhatsApp treats that ping-pong as a compromised device and unlinks
+// it (401 device_removed = the "logout"). Remember recent takeovers and wait,
+// with growing delays, before reconnecting. CONFLICT_COOLDOWN=off disables it.
+const TAKEOVER_FILE = ".takeover-history.json";
+const TAKEOVER_WINDOW_MS = 6 * 60 * 60 * 1000;
+const TAKEOVER_BASE_MS = 5 * 60 * 1000;
+const TAKEOVER_MAX_MS = 60 * 60 * 1000;
+function readTakeovers() {
+  try {
+    const list = JSON.parse(_0x2a74f2["readFileSync"](_0xf9fd94["join"](AUTH_DIR, TAKEOVER_FILE), "utf8"));
+    const now = Date.now();
+    return (Array.isArray(list) ? list : []).map(Number).filter(t => t > 0 && t <= now && now - t < TAKEOVER_WINDOW_MS);
+  } catch {
+    return [];
+  }
+}
+function recordSessionTakeover(code) {
+  try {
+    const list = readTakeovers();
+    list.push(Date.now());
+    _0x2a74f2["writeFileSync"](_0xf9fd94["join"](AUTH_DIR, TAKEOVER_FILE), JSON.stringify(list.slice(-20)));
+    console["error"]("[WA] Another connection took over this WhatsApp session (code " + code + ", " + list.length + " time(s) in the last 6h). Make sure this SESSION_ID runs in only one place.");
+  } catch {}
+}
+function takeoverCooldownMs() {
+  if (String(process.env.CONFLICT_COOLDOWN || "").toLowerCase() === "off") return 0;
+  const list = readTakeovers();
+  if (!list.length) return 0;
+  const wait = Math.min(TAKEOVER_MAX_MS, TAKEOVER_BASE_MS * 2 ** (list.length - 1));
+  return Math.max(0, list[list.length - 1] + wait - Date.now());
+}
+function connectAfterTakeoverCooldown() {
+  const waitMs = takeoverCooldownMs();
+  if (!waitMs) return connectToWA();
+  const mins = Math.ceil(waitMs / 60000);
+  console["error"]("[WA] This session was taken over by another copy recently. Waiting " + mins + " min before reconnecting so the two copies stop kicking each other (that is what makes WhatsApp log the bot out). Stop the other copy, or set CONFLICT_COOLDOWN=off to skip the wait.");
+  try {
+    _writeBotStatus({
+      'state': "conflict",
+      'lastCloseCode': 0x1b8,
+      'lastCloseMsg': "Waiting " + mins + " min after a session takeover before reconnecting. Stop any other copy of this session."
+    });
+  } catch {}
+  const timer = setTimeout(() => {
+    connectToWA()["catch"](err => console["error"]("[WA] connect after takeover cooldown failed:", err?.["message"] || err));
+  }, waitMs);
+  return timer;
+}
+acquireRuntimeLock() ? (clearStaleConnectionPause(), connectAfterTakeoverCooldown()) : (process["exitCode"] = 0x4e, typeof _origProcessExit === "function" ? _origProcessExit(0x4e) : process["exit"](0x4e));
 process['on']("unhandledRejection", _0x128cc3 => console['error']("unhandledRejection:", _0x128cc3?.["message"] || _0x128cc3));
 process['on']('uncaughtException', _0x1eb65d => console["error"]("uncaughtException:", _0x1eb65d?.['message'] || _0x1eb65d));
 async function restoreSession(_sid = CONFIG["SESSION_ID"], _dir = AUTH_DIR) {

@@ -85,7 +85,17 @@ test('Baileys patch: pairing code accepted, device registers as ANDROID_PHONE', 
   const reg = vc.generateRegistrationNode(initAuthCreds(), cfg);
   assert.equal(reg.userAgent.platform, proto.ClientPayload.UserAgent.Platform.MACOS);
   assert.equal(proto.DeviceProps.decode(reg.devicePairingData.deviceProps).platformType, proto.DeviceProps.PlatformType.ANDROID_PHONE);
-  assert.equal(vc.generateLoginNode('2348000000000:5@s.whatsapp.net', cfg).userAgent.platform, proto.ClientPayload.UserAgent.Platform.ANDROID);
+  // Logins reuse the web identity the device registered with (an ANDROID UserAgent
+  // after a web registration gets the companion kicked with "conflict").
+  const login = vc.generateLoginNode('2348000000000:5@s.whatsapp.net', cfg);
+  assert.equal(login.userAgent.platform, proto.ClientPayload.UserAgent.Platform.MACOS);
+  assert.ok(login.webInfo);
+  process.env.WA_ANDROID_UA = 'android';
+  try {
+    assert.equal(vc.generateLoginNode('2348000000000:5@s.whatsapp.net', cfg).userAgent.platform, proto.ClientPayload.UserAgent.Platform.ANDROID);
+  } finally {
+    delete process.env.WA_ANDROID_UA;
+  }
   // Safari sessions are untouched
   assert.equal(crc.getCompanionPlatformId(SAFARI), '6');
 });
