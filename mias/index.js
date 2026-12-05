@@ -3680,6 +3680,10 @@ async function connectToWA(_0x4ec381 = ![]) {
       } catch {}
       const _0x3f9d6e = await _0x51d349(_0x20efe4, _0x3e4065, _0x3e4c85);
       _0x3f9d6e?.["key"]?.['id'] && (_botSentMsgIds["add"](_0x3f9d6e["key"]['id']), setTimeout(() => _botSentMsgIds["delete"](_0x3f9d6e["key"]['id']), 0x1d4c0), __miasMarkHandled(_0x3f9d6e["key"]['id']));
+      // Keep the bot's own view-once sends (with their media key) so .vv works on them.
+      try {
+        _0x3f9d6e?.["key"]?.['id'] && _0x3f9d6e?.["message"] && require('../lib/viewOnceCommand.cjs').rememberViewOnceArrival(_0x3f9d6e, _0x5ec14e);
+      } catch {}
       return _0x3f9d6e;
     };
     // Messages relayed directly (buttons, lists, cards) are the bot's own too; mark them so
@@ -3687,6 +3691,11 @@ async function connectToWA(_0x4ec381 = ![]) {
     if (typeof _0x5ec14e["relayMessage"] === "function" && !_0x5ec14e.__miasRelayMarked) {
       const _miasRawRelay = _0x5ec14e["relayMessage"]["bind"](_0x5ec14e);
       _0x5ec14e["relayMessage"] = async (_rJid, _rMsg, _rOpts = {}) => {
+        // A reaction relayed directly is the bot's own too; register it so the reaction
+        // savers never mistake it for one the owner made on their phone.
+        try {
+          if (_rMsg?.reactionMessage) globalThis.__miasNoteBotReaction?.(_rMsg.reactionMessage);
+        } catch {}
         const _rId = await _miasRawRelay(_rJid, _rMsg, _rOpts);
         try {
           const _sentId = typeof _rId === "string" ? _rId : _rOpts?.messageId;
@@ -3694,6 +3703,9 @@ async function connectToWA(_0x4ec381 = ![]) {
             _botSentMsgIds["add"](_sentId);
             setTimeout(() => _botSentMsgIds["delete"](_sentId), 0x1d4c0);
             __miasMarkHandled(_sentId);
+            // WhatsApp never echoes the bot's own sends back to it, so a view-once the bot
+            // sends (.tovv) is saved here with its media key; otherwise .vv on it fails.
+            require('../lib/viewOnceCommand.cjs').rememberViewOnceArrival({ key: { remoteJid: _rJid, fromMe: true, id: _sentId }, message: _rMsg }, _0x5ec14e);
           }
         } catch {}
         return _rId;
@@ -30704,6 +30716,15 @@ cmd(["tovv"], {
   'desc': "Convert a replied image/video into a view-once message",
   'category': "MEDIA"
 }, async (_0x9b6f3f, _0x18e7e8, _0x5c9db2) => {
+  // WhatsApp never echoes the bot's own sends back to it, so the view-once made here is
+  // saved with its media key right away; that is what .vv / .vv2 read when replied to it.
+  const __rememberTovv = (_full) => {
+    try {
+      if (_full?.key?.id && _full?.message) {
+        require('../lib/viewOnceCommand.cjs').rememberViewOnceArrival({ key: { ..._full.key, fromMe: true }, message: _full.message }, _0x9b6f3f);
+      }
+    } catch {}
+  };
   const _0x590bdf = _0x18e7e8['message']?.["extendedTextMessage"]?.["contextInfo"];
   let _0xfe1f1a = _0x590bdf?.['quotedMessage'];
   if (_0xfe1f1a?.["viewOnceMessage"]?.["message"]) {
@@ -30803,6 +30824,7 @@ cmd(["tovv"], {
         await _0x9b6f3f["relayMessage"](_0xce22cc, _0x16c020['message'], {
           'messageId': _0x16c020["key"]['id']
         });
+        __rememberTovv(_0x16c020);
         try {
           (globalThis["__miasBotViewOnceIds"] ||= new Set())["add"](_0x16c020["key"]['id']);
         } catch {}
@@ -30848,6 +30870,7 @@ cmd(["tovv"], {
         await _0x9b6f3f['relayMessage'](_0xce22cc, _0x4c9a33["message"], {
           'messageId': _0x4c9a33["key"]['id']
         });
+        __rememberTovv(_0x4c9a33);
         try {
           (globalThis["__miasBotViewOnceIds"] ||= new Set())["add"](_0x4c9a33['key']['id']);
         } catch {}
@@ -30892,6 +30915,7 @@ cmd(["tovv"], {
           await _0x9b6f3f['relayMessage'](_0xce22cc, _0x442c10["message"], {
             'messageId': _0x442c10["key"]['id']
           });
+          __rememberTovv(_0x442c10);
           try {
             (globalThis['__miasBotViewOnceIds'] ||= new Set())["add"](_0x442c10["key"]['id']);
           } catch {}
@@ -30914,6 +30938,7 @@ cmd(["tovv"], {
           'mimetype': _0x3c518c['mimetype'] || "video/mp4"
         };
         const _0x38489a = await _0x9b6f3f["sendMessage"](_0xce22cc, _0x2d1820);
+        __rememberTovv(_0x38489a);
         try {
           (globalThis['__miasBotViewOnceIds'] ||= new Set())['add'](_0x38489a?.["key"]?.['id']);
         } catch {}
@@ -30943,6 +30968,7 @@ cmd(["tovv"], {
         await _0x9b6f3f['relayMessage'](_0xce22cc, _0x28c6ed["message"], {
           'messageId': _0x28c6ed["key"]['id']
         });
+        __rememberTovv(_0x28c6ed);
         try {
           (globalThis['__miasBotViewOnceIds'] ||= new Set())["add"](_0x28c6ed['key']['id']);
         } catch {}

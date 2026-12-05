@@ -117,7 +117,20 @@ function noteBotReaction(react) {
     const list = botReactions.get(k) || [];
     list.push(now + BOT_REACTION_TTL_MS);
     botReactions.set(k, list);
+    // Remember statuses the bot itself liked with 💚: the owner's phone then shows them as
+    // liked already, so the owner's 💚 tap arrives as an un-like (empty reaction).
+    if (react?.key?.remoteJid === "status@broadcast" && emoji === STATUS_SAVE_EMOJI) {
+      boundedSet(botStatusLikes, id, now + STATUS_CACHE_TTL_MS, MAX_STATUS_CACHE_SIZE);
+    }
   } catch {}
+}
+
+const botStatusLikes = globalThis.__miasBotStatusLikes || (globalThis.__miasBotStatusLikes = new Map());
+
+/** True when the bot itself liked this status with 💚 in the last 24h. */
+export function botLikedStatus(statusId, likes = botStatusLikes) {
+  const until = likes.get(statusId);
+  return Boolean(until && until > Date.now());
 }
 globalThis.__miasNoteBotReaction = noteBotReaction;
 
@@ -261,12 +274,37 @@ function boundedSet(map, key, value, max) {
  * Only the reaction's OWN key tells who reacted — `event.key.fromMe` only means the
  * reacted message was ours (that's how other people's reactions leaked through before).
  */
-export function isOwnerReaction(event, sentByBot) {
+export function isOwnerReaction(event, sentByBot, sock = null) {
   const reaction = event?.reaction;
   if (!reaction?.key) return false;
-  if (reaction.key.fromMe !== true) return false;
   if (sentByBot) return false;
-  return true;
+  if (reaction.key.fromMe === true) return true;
+  // The WhatsApp library only compares a status reaction's author with the phone number,
+  // not the account's LID, so the owner's own 💚 on a status arrives with fromMe=false.
+  // The same happens in any chat when the account's LID is unknown. Match the author
+  // against the linked account's own number and LID instead.
+  const author = reaction.key.participant || "";
+  if (author && isSelfJid(author, sock)) return true;
+  const chat = String(reaction.key.remoteJid || "");
+  if (!reaction.key.participant && chat && !chat.endsWith("@g.us") && chat !== "status@broadcast" && isSelfJid(chat, sock)) return true;
+  return false;
+}
+
+const bareDigits = (jid) => String(jid || "").split("@")[0].split(":")[0].replace(/[^0-9]/g, "");
+
+/** True when the jid is the linked account itself (its phone number or its LID). */
+export function isSelfJid(jid, sock = null) {
+  const d = bareDigits(jid);
+  if (!d) return false;
+  const own = [
+    sock?.user?.id, sock?.user?.lid, sock?.user?.lidUserJid,
+    sock?.authState?.creds?.me?.id, sock?.authState?.creds?.me?.lid,
+  ].map(bareDigits).filter(Boolean);
+  if (own.includes(d)) return true;
+  try {
+    if (typeof globalThis.__miasIsOwner === "function" && globalThis.__miasIsOwner(String(jid).replace(/:\d+(?=@)/, ""))) return true;
+  } catch {}
+  return false;
 }
 
 const EMOJI_ONLY_RE = /^(?:\p{Extended_Pictographic}|\p{Emoji_Modifier}|\p{Emoji_Component}|\u200D|\s)+$/u;
@@ -464,13 +502,21 @@ export function installReactionForwarder(sock, options = {}) {
         const emoji = normEmoji(reaction.text);
         const statusLike = isStatusReactionTarget(targetKey, reaction.key, statusCache);
         if (!emoji) {
-          if (statusLike && reaction.key.fromMe) console.log(`[status-save] status ${targetKey.id} un-liked (if the bot had already liked it, tapping 💚 removes the like)`);
+          // The bot had already liked this status with 💚, so the owner's 💚 tap removed
+          // the like instead of adding one. Treat that tap as the owner's 💚.
+          if (statusLike && isOwnerReaction(event, false, sock) && botLikedStatus(targetKey.id)) {
+            console.log(`[status-save] owner tapped 💚 on status ${targetKey.id} the bot had already liked; saving it`);
+            await saveStatus(targetKey);
+          }
           continue; // reaction removed
         }
 
         // Always consume the bot-reaction entry first so it can't linger.
         const sentByBot = consumeBotReaction(targetKey.id, emoji);
-        if (!isOwnerReaction(event, sentByBot)) continue;
+        if (!isOwnerReaction(event, sentByBot, sock)) {
+          if (!sentByBot) console.log(`[reaction-save] ignored ${emoji} on ${targetKey.id}: not reacted by the owner (fromMe=${reaction.key.fromMe}, by ${reaction.key.participant || reaction.key.remoteJid || "?"})`);
+          continue;
+        }
 
         const isStatus = isStatusReactionTarget(targetKey, reaction.key, statusCache);
         if (isStatus) {
@@ -479,6 +525,7 @@ export function installReactionForwarder(sock, options = {}) {
           if (emoji === STATUS_SAVE_EMOJI) await saveStatus(targetKey);
           continue;
         }
+        console.log(`[vv2-reaction] owner reacted ${emoji} to ${targetKey.id}; saving it if it is a view-once`);
         await saveViewOnce(targetKey);
       } catch (error) {
         console.error("[reaction-save]", error?.message || error);

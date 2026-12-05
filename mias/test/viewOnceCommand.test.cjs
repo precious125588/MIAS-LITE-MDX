@@ -1227,3 +1227,92 @@ test("arrival store: a keyless copy never overwrites a keyed one, and the chat a
     delete process.env.VIEWONCE_STORE_FILE;
   }
 });
+
+test('.vv2 ignores a sudo user (sudo is not the owner) and anyone else, silently', async () => {
+  const sock = createMockSocket();
+  sock.user = { id: '2348099990000:5@s.whatsapp.net' };
+  const said = [];
+  const deps = {
+    react: async (s, m, r) => said.push(r),
+    sendReply: async (s, m, t) => said.push(t),
+    isOwner: () => false,
+    isSudo: () => true,
+    downloadContentFromMessage: async () => { throw new Error('must not download for sudo'); },
+    CONFIG: { PREFIX: '.', OWNER_NUMBER: '2348099990000' },
+  };
+  const quoted = { viewOnceMessageV2: { message: { imageMessage: { url: 'https://wa.net/i', mediaKey: Buffer.alloc(32, 1), directPath: '/i' } } } };
+  for (const cmdName of ['vv2', 'lol']) {
+    const res = await handleViewOnceCommand(sock, vv2Msg(false, quoted), [], { cmdName, sendToDm: true, silent: true }, deps);
+    assert.deepEqual(res, { ok: false, reason: 'not_owner' });
+  }
+  assert.equal(sock.sent.length, 0);
+  assert.equal(said.length, 0);
+});
+
+test('.tovv: a view-once the bot sent is saved with its key, so .vv on it works', async () => {
+  process.env.VIEWONCE_STORE_FILE = path.join(os.tmpdir(), 'vo-tovv-' + Date.now() + '.json');
+  try {
+    const id = '3EB0TOVV' + Date.now();
+    const chat = '2347000000001@s.whatsapp.net';
+    const key = Buffer.alloc(32, 7);
+    // What .tovv relays (the upload result, with its media key).
+    assert.equal(rememberViewOnceArrival({ key: { remoteJid: chat, fromMe: true, id }, message: {
+      viewOnceMessageV2: { message: { imageMessage: { url: 'https://mmg.whatsapp.net/x', directPath: '/v/x', mediaKey: key, mimetype: 'image/jpeg', viewOnce: true } } },
+    } }, null), true);
+    const sock = createMockSocket();
+    sock.user = { id: '2348099990000:5@s.whatsapp.net' };
+    let usedKey = null;
+    const bytes = Buffer.from('tovv-image-bytes');
+    // WhatsApp's quoted copy of the bot's view-once has no media key.
+    const res = await handleViewOnceCommand(sock, {
+      key: { remoteJid: chat, fromMe: true, id: 'CMD1' },
+      message: { extendedTextMessage: { text: '.vv', contextInfo: { stanzaId: id, participant: '2348099990000@s.whatsapp.net',
+        quotedMessage: { viewOnceMessageV2: { message: { imageMessage: { mimetype: 'image/jpeg', viewOnce: true } } } } } } },
+    }, [], { cmdName: 'vv' }, {
+      react: async () => {}, sendReply: async () => {}, CONFIG: { PREFIX: '.' },
+      downloadContentFromMessage: async (content) => { usedKey = content.mediaKey; return (async function* () { yield bytes; })(); },
+    });
+    assert.equal(res.ok, true);
+    assert.deepEqual(Buffer.from(usedKey), key);
+    assert.deepEqual(sock.sent[0].content.image, bytes);
+  } finally {
+    delete process.env.VIEWONCE_STORE_FILE;
+  }
+});
+
+test('reaction saver: the owner reacting to a view-once saves it to the owner DM; others never do', async () => {
+  const { EventEmitter } = require('node:events');
+  process.env.VIEWONCE_STORE_FILE = path.join(os.tmpdir(), 'vo-react-' + Date.now() + '.json');
+  const prev = { dl: globalThis.downloadContentFromMessage, cfg: globalThis.CONFIG };
+  try {
+    globalThis.downloadContentFromMessage = async () => (async function* () { yield Buffer.alloc(300, 9); })();
+    globalThis.CONFIG = { OWNER_NUMBER: '2348099990000', PREFIX: '.' };
+    const rf = await import('../features/reactionForward.js');
+    const sock = { ev: new EventEmitter(), user: { id: '2348099990000:5@s.whatsapp.net', lid: '11223344556677:5@lid' }, sent: [] };
+    sock.sendMessage = async (jid, payload) => { sock.sent.push({ jid, payload }); return { key: { id: 'O' } }; };
+    rf.installReactionForwarder(sock, {});
+    const vo = (id) => ({ key: { remoteJid: '120363000000@g.us', fromMe: false, id, participant: '2347055554444@s.whatsapp.net' },
+      message: { viewOnceMessageV2: { message: { imageMessage: { url: 'https://mmg/x', directPath: '/x', mediaKey: Buffer.alloc(32, 3), mimetype: 'image/jpeg', viewOnce: true } } } } });
+    const reaction = (id, reactor, fromMe) => [{ key: { remoteJid: '120363000000@g.us', fromMe: false, id, participant: '2347055554444@s.whatsapp.net' },
+      reaction: { key: { remoteJid: '120363000000@g.us', fromMe, id: 'R' + id + reactor, participant: reactor }, text: '😮' } }];
+    const wait = () => new Promise((r) => setTimeout(r, 300));
+
+    const other = 'VOR_OTHER_' + Date.now();
+    sock.ev.emit('messages.upsert', { type: 'notify', messages: [vo(other)] });
+    sock.ev.emit('messages.reaction', reaction(other, '2349011110000@s.whatsapp.net', false));
+    await wait();
+    assert.equal(sock.sent.length, 0, "someone else's reaction never saves");
+
+    const mine = 'VOR_MINE_' + Date.now();
+    sock.ev.emit('messages.upsert', { type: 'notify', messages: [vo(mine)] });
+    sock.ev.emit('messages.reaction', reaction(mine, '11223344556677@lid', false)); // own LID, fromMe misreported
+    await wait();
+    assert.equal(sock.sent.length, 1, 'owner reaction saves the view-once');
+    assert.equal(sock.sent[0].jid, '2348099990000@s.whatsapp.net');
+    assert.ok(sock.sent[0].payload.image);
+  } finally {
+    globalThis.downloadContentFromMessage = prev.dl;
+    globalThis.CONFIG = prev.cfg;
+    delete process.env.VIEWONCE_STORE_FILE;
+  }
+});

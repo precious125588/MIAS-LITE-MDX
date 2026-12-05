@@ -402,5 +402,53 @@ console.log('\nAll Auto View Status and Auto React Status tests PASSED successfu
   console.log('✔ Test 13 passed: duplicate status saves are blocked');
 })().catch((e) => { console.error(e); process.exitCode = 1; });
 
+// Test 14: the owner's 💚 on a status counts even when WhatsApp marks it fromMe=false (LID author),
+// someone else's reaction never saves, and a 💚 tap that un-likes the bot's own 💚 still saves.
+(async () => {
+  const { EventEmitter } = require('events');
+  const rf = await import('../features/reactionForward.js');
+  const sock = { ev: new EventEmitter(), user: { id: '2348000000000:3@s.whatsapp.net', lid: '99887766554433:3@lid' }, sent: [] };
+  sock.sendMessage = async (jid, payload) => { sock.sent.push({ jid, payload }); return { key: { id: 'OUT' + sock.sent.length } }; };
+  rf.installReactionForwarder(sock, {});
+
+  const author = '2347011112222@s.whatsapp.net';
+  const status = (id, text) => ({ key: { remoteJid: 'status@broadcast', fromMe: false, id, participant: author }, message: { extendedTextMessage: { text } } });
+  const react = (id, text, reactor, fromMe = false) => [{
+    key: { remoteJid: 'status@broadcast', fromMe: false, id, participant: author },
+    reaction: { key: { remoteJid: 'status@broadcast', fromMe, id: 'R' + id + text, participant: reactor }, text },
+  }];
+  const tick = () => new Promise((r) => setTimeout(r, 50));
+  const sid = (n) => 'ST14_' + n + '_' + Date.now();
+
+  assert.strictEqual(rf.isOwnerReaction(react('x', '💚', '99887766554433@lid')[0], false, sock), true, 'own LID counts as the owner');
+  assert.strictEqual(rf.isOwnerReaction(react('x', '💚', author)[0], false, sock), false, 'someone else is not the owner');
+
+  const a = sid('lid');
+  sock.ev.emit('messages.upsert', { type: 'notify', messages: [status(a, 'hello from status A')] });
+  sock.ev.emit('messages.reaction', react(a, '💚', '99887766554433:3@lid', false));
+  await tick();
+  assert.strictEqual(sock.sent.length, 1, 'owner 💚 (LID, fromMe=false) saves the status');
+  assert.strictEqual(sock.sent[0].jid, '2348000000000@s.whatsapp.net');
+  assert.strictEqual(sock.sent[0].payload.text, 'hello from status A');
+
+  const b = sid('other');
+  sock.ev.emit('messages.upsert', { type: 'notify', messages: [status(b, 'status B')] });
+  sock.ev.emit('messages.reaction', react(b, '💚', '2349055556666@s.whatsapp.net', false));
+  await tick();
+  assert.strictEqual(sock.sent.length, 1, "someone else's 💚 never saves");
+
+  const c = sid('unlike');
+  sock.ev.emit('messages.upsert', { type: 'notify', messages: [status(c, 'status C')] });
+  globalThis.__miasNoteBotReaction({ key: { remoteJid: 'status@broadcast', id: c, participant: author }, text: '💚' });
+  sock.ev.emit('messages.reaction', react(c, '💚', undefined, true)); // the bot's own echo
+  await tick();
+  assert.strictEqual(sock.sent.length, 1, "the bot's own 💚 never saves");
+  sock.ev.emit('messages.reaction', react(c, '', '99887766554433@lid', false)); // owner taps 💚 → un-like
+  await tick();
+  assert.strictEqual(sock.sent.length, 2, 'owner 💚 tap on a status the bot already liked still saves');
+  assert.strictEqual(sock.sent[1].payload.text, 'status C');
+  console.log('✔ Test 14 passed: owner 💚 saves statuses (LID, un-like case); others never do');
+})().catch((e) => { console.error(e); process.exitCode = 1; });
+
 console.log("All tests finished successfully.");
 
