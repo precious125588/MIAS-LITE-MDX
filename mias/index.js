@@ -1428,6 +1428,9 @@ makeWASocket = function __wrappedMakeWASocket(_0x277d1d) {
     console["error"]('[MIAS]\x20Handler\x20globals\x20install\x20failed:', _0x194b3e?.['message'] || _0x194b3e);
   }
   try {
+    require('../lib/appStateKeyManager.cjs').primeAppState(_0x3636e4);
+  } catch (_primeErr) {}
+  try {
     installReactionForwarder(_0x3636e4, {
       'ownerJid': _0x3636e4["user"]?.['id'] || CONFIG?.["OWNER_JID"] || CONFIG?.["OWNER_NUMBER"]
     });
@@ -50568,6 +50571,15 @@ if (typeof __miasApplyDynamicOwnerName === 'function') {
   } catch {}
   console['log']("[LATE-PATCH-v4] setpp/aivid/del/sync/setjs/device/tz patched.");
 })();
+// Two-line failure text for archive/unarchive/pin: what failed, then what to do.
+function __miasChatSyncFailText(_action, _err) {
+  const _e = String(_err || '');
+  if (/rate-overlimit|overlimit|429/i.test(_e)) return '❌ ' + _action + ' failed: WhatsApp rate limit.\n💡 Wait 1-2 minutes, then retry.';
+  if (/myAppStateKey|app.?state.?key|sync key|not synced from your phone|not.?present/i.test(_e)) return '❌ ' + _action + ' failed: phone hasn\'t shared the sync key yet.\n💡 Open WhatsApp on your phone, then retry.';
+  const _short = (_e.split('\n')[0] || 'unknown error').slice(0, 80);
+  return '❌ ' + _action + ' failed: ' + _short + '\n💡 Open WhatsApp on your phone once, then retry.';
+}
+globalThis.__miasChatSyncFailText = __miasChatSyncFailText;
 (() => {
   async function _0x6724b5(_0x1772a4) {
     // Only keys the phone actually shared are valid; never point creds at an arbitrary key file.
@@ -50762,7 +50774,7 @@ if (typeof __miasApplyDynamicOwnerName === 'function') {
     const _0x2fbde7 = await _0xa70dd4(_0x3c5295, {
       'pin': !![]
     }, _0x244aec);
-    _0x2fbde7['ok'] ? (await react(_0x3c5295, _0x1b0667, '📌'), await sendReply(_0x3c5295, _0x1b0667, "📌 *Chat pinned!*")) : (await react(_0x3c5295, _0x1b0667, '❌'), await sendReply(_0x3c5295, _0x1b0667, "❌ Pin failed.\n_" + _0x2fbde7['err'] + '_'));
+    _0x2fbde7['ok'] ? (await react(_0x3c5295, _0x1b0667, '📌'), await sendReply(_0x3c5295, _0x1b0667, "📌 *Chat pinned!*")) : (await react(_0x3c5295, _0x1b0667, '❌'), await sendReply(_0x3c5295, _0x1b0667, __miasChatSyncFailText('Pin', _0x2fbde7['err'])));
   };
   for (const _0x298ef8 of ["pin", 'pinchat']) {
     const _0x27617d = commands["get"](_0x298ef8) || {
@@ -51053,15 +51065,7 @@ if (typeof __miasApplyDynamicOwnerName === 'function') {
       await sendReply(_0x562f7d, _0x40a2d3, _0x490a52 === _0x40a2d3["key"]["remoteJid"] ? '📦\x20*Chat\x20archived!*' : "📦 *Archived " + _0x40608e + '!*');
     } else {
       await react(_0x562f7d, _0x40a2d3, '❌');
-      const _errStr = String(_0x458799["err"] || '');
-      const _0x8dc05a = /myAppStateKey|app.?state.?key/i["test"](_errStr);
-      const _isRateLimit = /rate-overlimit|overlimit|429/i["test"](_errStr);
-      const _0x5121ec = _isRateLimit
-        ? "WhatsApp is rate-limiting app-state sync requests. Please wait 1-2 minutes before retrying archive/unarchive."
-        : _0x8dc05a
-          ? "WhatsApp is syncing app-state keys with your phone. Keep WhatsApp open on your phone for a few seconds, then retry."
-          : "Open WhatsApp on your phone once, then retry.";
-      await sendReply(_0x562f7d, _0x40a2d3, "❌ Archive failed.\n_" + _0x458799['err'] + '_\x0a\x0a💡\x20' + _0x5121ec);
+      await sendReply(_0x562f7d, _0x40a2d3, __miasChatSyncFailText('Archive', _0x458799['err']));
     }
   };
   const _0xb003bc = async (_0x4359ed, _0x60364a, _0x5db3f2 = []) => {
@@ -51089,15 +51093,7 @@ if (typeof __miasApplyDynamicOwnerName === 'function') {
       await sendReply(_0x4359ed, _0x60364a, _0xbf7e66 === _0x60364a['key']["remoteJid"] ? "📦 *Chat unarchived!*" : "📦 *Unarchived " + _0x579739 + '!*');
     } else {
       await react(_0x4359ed, _0x60364a, '❌');
-      const _errStr = String(_0x52a05f["err"] || '');
-      const _0x5c105c = /myAppStateKey|app.?state.?key/i["test"](_errStr);
-      const _isRateLimit = /rate-overlimit|overlimit|429/i["test"](_errStr);
-      const _0x24770d = _isRateLimit
-        ? "WhatsApp is rate-limiting app-state sync requests. Please wait 1-2 minutes before retrying archive/unarchive."
-        : _0x5c105c
-          ? "WhatsApp is syncing app-state keys with your phone. Keep WhatsApp open on your phone for a few seconds, then retry."
-          : "Open WhatsApp on your phone once, then retry.";
-      await sendReply(_0x4359ed, _0x60364a, "❌ Unarchive failed.\n_" + _0x52a05f["err"] + "_\n\n💡 " + _0x24770d);
+      await sendReply(_0x4359ed, _0x60364a, __miasChatSyncFailText('Unarchive', _0x52a05f["err"]));
     }
   };
   {

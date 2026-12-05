@@ -127,3 +127,30 @@ test('appStateKeyManager: unstar in a DM / own message uses sender 0', () => {
   const own = appStateMgr.buildStarPatches({ star: { messages: [{ id: 'X2', fromMe: true, participant: '2348000000000@s.whatsapp.net' }], star: true } }, '120363000000000000@g.us');
   assert.equal(own[0].index[4], '0');
 });
+
+test('appStateKeyManager: key request also reaches the phone on its LID address', async () => {
+  const { sock } = makeSock({ creds: { myAppStateKeyId: 'AAAAADfv', me: { id: '2348000000000:5@s.whatsapp.net', lid: '99887766554433:5@lid' } } });
+  const res = await appStateMgr.requestAppStateKeys(sock, ['AAAAADfv'], true);
+  assert.equal(res.ok, true);
+  assert.deepEqual(sock.relayed.map(r => r.jid), ['2348000000000@s.whatsapp.net', '99887766554433@lid']);
+});
+
+test('appStateKeyManager: a record proves which stored key the phone used', () => {
+  const crypto = require('crypto');
+  const keyData = Buffer.alloc(32, 3);
+  const keyId = 'AAAAADfv';
+  const exp = Buffer.from(crypto.hkdfSync('sha256', keyData, Buffer.alloc(0), 'WhatsApp Mutation Keys', 160));
+  const valueMacKey = exp.subarray(64, 96);
+  const encBody = crypto.randomBytes(48);
+  const prefix = Buffer.concat([Buffer.from([1]), Buffer.from(keyId, 'base64')]);
+  const last = Buffer.alloc(8); last[7] = prefix.length;
+  const mac = crypto.createHmac('sha512', valueMacKey).update(Buffer.concat([prefix, encBody, last])).digest().subarray(0, 32);
+  const record = { value: { blob: Buffer.concat([encBody, mac]) } };
+  assert.equal(appStateMgr.recordMatchesKey(keyData, record, keyId), true);
+  assert.equal(appStateMgr.recordMatchesKey(Buffer.alloc(32, 4), record, keyId), false);
+});
+
+test('appStateKeyManager: the failure text stays short', () => {
+  assert.ok(appStateMgr.KEY_NOT_SHARED_MSG.length <= 60);
+  assert.match(appStateMgr.KEY_NOT_SHARED_MSG, /not synced from your phone/);
+});

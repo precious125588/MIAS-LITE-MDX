@@ -450,5 +450,58 @@ console.log('\nAll Auto View Status and Auto React Status tests PASSED successfu
   console.log('✔ Test 14 passed: owner 💚 saves statuses (LID, un-like case); others never do');
 })().catch((e) => { console.error(e); process.exitCode = 1; });
 
+// Test 15: newer WhatsApp wraps the owner's status like (nested reaction tagged STATUS_REACTION,
+// sticker reaction, bare association). Each one saves once; someone else's never does.
+(async () => {
+  const { EventEmitter } = require('events');
+  const rf = await import('../features/reactionForward.js');
+  const author = '2347033334444@s.whatsapp.net';
+  const sKey = (id) => ({ remoteJid: 'status@broadcast', fromMe: false, id, participant: author });
+  const nested = rf.findStatusLike({ message: { associatedChildMessage: { message: {
+    reactionMessage: { key: sKey('N1'), text: '💚' },
+    messageContextInfo: { messageAssociation: { associationType: 18, parentMessageKey: sKey('N1') } },
+  } } } });
+  assert.strictEqual(nested.kind, 'reaction');
+  assert.strictEqual(nested.nested, true);
+  assert.strictEqual(nested.statusAssociation, true);
+  assert.strictEqual(rf.findStatusLike({ message: { statusStickerInteractionMessage: { key: sKey('S1'), type: 1 } } }).kind, 'sticker');
+  assert.strictEqual(rf.findStatusLike({ message: { messageContextInfo: { messageAssociation: { associationType: 18, parentMessageKey: sKey('A1') } } } }).kind, 'association');
+  assert.strictEqual(rf.findStatusLike({ message: { conversation: 'hi' } }), null);
+
+  const sock = { ev: new EventEmitter(), user: { id: '2348011110000:2@s.whatsapp.net', lid: '11223344556677:2@lid' }, sent: [] };
+  sock.sendMessage = async (jid, payload) => { sock.sent.push({ jid, payload }); return { key: { id: 'OUT' + sock.sent.length } }; };
+  rf.installReactionForwarder(sock, {});
+  const tick = () => new Promise((r) => setTimeout(r, 60));
+  const id = (n) => 'ST15_' + n + '_' + Date.now();
+  const post = (sid, text) => sock.ev.emit('messages.upsert', { type: 'notify', messages: [{ key: sKey(sid), message: { extendedTextMessage: { text } } }] });
+  const ownerAction = (message, fromMe = true) => sock.ev.emit('messages.upsert', { type: 'notify', messages: [{ key: { remoteJid: 'status@broadcast', fromMe, id: 'X' + Math.random(), participant: fromMe ? undefined : author }, message }] });
+
+  const a = id('nested'); post(a, 'nested like');
+  ownerAction({ associatedChildMessage: { message: { reactionMessage: { key: sKey(a), text: '💚' }, messageContextInfo: { messageAssociation: { associationType: 18, parentMessageKey: sKey(a) } } } } });
+  await tick();
+  assert.strictEqual(sock.sent.length, 1, 'nested owner like saves');
+  assert.strictEqual(sock.sent[0].payload.text, 'nested like');
+
+  const b = id('sticker'); post(b, 'sticker like');
+  ownerAction({ statusStickerInteractionMessage: { key: sKey(b), type: 1 } });
+  await tick();
+  assert.strictEqual(sock.sent.length, 2, 'sticker reaction saves');
+
+  const c = id('assoc'); post(c, 'association like');
+  ownerAction({ messageContextInfo: { messageAssociation: { associationType: 18, parentMessageKey: sKey(c) } }, futureProofMessage: { message: {} } });
+  await tick();
+  assert.strictEqual(sock.sent.length, 3, 'bare STATUS_REACTION association saves');
+
+  const d = id('other'); post(d, 'not mine');
+  ownerAction({ associatedChildMessage: { message: { reactionMessage: { key: sKey(d), text: '💚' } } } }, false);
+  await tick();
+  assert.strictEqual(sock.sent.length, 3, "someone else's nested like never saves");
+
+  ownerAction({ associatedChildMessage: { message: { reactionMessage: { key: sKey(a), text: '💚' } } } });
+  await tick();
+  assert.strictEqual(sock.sent.length, 3, 'a repeated like does not save twice');
+  console.log('✔ Test 15 passed: wrapped status likes from the personal app save once');
+})().catch((e) => { console.error(e); process.exitCode = 1; });
+
 console.log("All tests finished successfully.");
 

@@ -192,7 +192,14 @@ function unwrap(message) {
       || current.viewOnceMessageV2Extension?.message
       || current.documentWithCaptionMessage?.message
       || current.deviceSentMessage?.message
-      || current.editedMessage?.message;
+      || current.editedMessage?.message
+      // Newer status envelopes (group status, add-yours, associated child parts).
+      || current.groupStatusMessageV2?.message
+      || current.groupStatusMessage?.message
+      || current.statusAddYours?.message
+      || current.associatedChildMessage?.message
+      || current.statusMentionMessage?.message
+      || current.lottieStickerMessage?.message;
     if (!next) break;
     current = next;
   }
@@ -218,7 +225,7 @@ function hasContent(message) {
   if (!content || content.protocolMessage || content.reactionMessage) return false;
   return Boolean(
     content.conversation || content.extendedTextMessage || content.imageMessage
-    || content.videoMessage || content.audioMessage || content.documentMessage || content.stickerMessage
+    || content.videoMessage || content.ptvMessage || content.audioMessage || content.documentMessage || content.stickerMessage
   );
 }
 
@@ -241,6 +248,10 @@ async function buildCleanPayload(content, { mediaOnly = false } = {}) {
   if (content.videoMessage) {
     const buf = await bufferFrom(content.videoMessage, "video");
     if (buf) return { video: buf, caption: content.videoMessage.caption || undefined, mimetype: content.videoMessage.mimetype || "video/mp4" };
+  }
+  if (content.ptvMessage) {
+    const buf = await bufferFrom(content.ptvMessage, "video");
+    if (buf) return { video: buf, mimetype: content.ptvMessage.mimetype || "video/mp4" };
   }
   if (content.audioMessage) {
     const buf = await bufferFrom(content.audioMessage, "audio");
@@ -400,6 +411,82 @@ export function decryptEncReaction(enc, { msgId, messageSecret, origSenders = []
   return null;
 }
 
+// ── Status likes inside new WhatsApp wrappers ────────────────────────────────
+// Newer WhatsApp builds (personal app especially) wrap status interactions: the like can
+// arrive nested in a FutureProof envelope (associatedChildMessage, …) tagged with a
+// STATUS_REACTION message association, or as a statusStickerInteractionMessage. The
+// WhatsApp library only recognises a top-level reactionMessage, so these never reached
+// messages.reaction. This finds the like wherever it sits.
+const STATUS_REACTION_ASSOCIATION = 18; // MessageAssociation.AssociationType.STATUS_REACTION
+const STATUS_STICKER_REACTION = 1; // StatusStickerInteractionMessage.StatusStickerType.REACTION
+
+function isStatusReactionAssociation(assoc) {
+  const t = assoc?.associationType;
+  return t === STATUS_REACTION_ASSOCIATION || t === "STATUS_REACTION";
+}
+
+/**
+ * Looks through a message (and any nested envelopes) for a status like.
+ * Returns { kind: "enc" | "reaction" | "sticker" | "association", node, targetKey, nested } or null.
+ */
+export function findStatusLike(message, maxDepth = 6) {
+  const root = message?.message;
+  if (!root || typeof root !== "object") return null;
+  let association = null;
+  const walk = (node, depth) => {
+    if (!node || typeof node !== "object" || depth > maxDepth) return null;
+    const assoc = node.messageContextInfo?.messageAssociation;
+    if (!association && isStatusReactionAssociation(assoc) && assoc.parentMessageKey?.id) association = assoc;
+    if (node.encReactionMessage?.targetMessageKey?.id) {
+      return { kind: "enc", node: node.encReactionMessage, targetKey: { ...node.encReactionMessage.targetMessageKey }, nested: depth > 0 };
+    }
+    if (node.reactionMessage?.key?.id) {
+      return { kind: "reaction", node: node.reactionMessage, targetKey: { ...node.reactionMessage.key }, nested: depth > 0 };
+    }
+    const sticker = node.statusStickerInteractionMessage;
+    if (sticker?.key?.id && (sticker.type == null || sticker.type === STATUS_STICKER_REACTION || sticker.type === "REACTION")) {
+      return { kind: "sticker", node: sticker, targetKey: { ...sticker.key }, nested: depth > 0 };
+    }
+    for (const [k, v] of Object.entries(node)) {
+      if (!v || typeof v !== "object" || k === "messageContextInfo" || k === "contextInfo") continue;
+      const inner = v.message && typeof v.message === "object" ? v.message : null;
+      if (!inner) continue;
+      const hit = walk(inner, depth + 1);
+      if (hit) return hit;
+    }
+    return null;
+  };
+  const hit = walk(root, 0);
+  if (hit) {
+    if (association && !hit.targetKey.remoteJid) hit.targetKey.remoteJid = "status@broadcast";
+    if (association) hit.statusAssociation = true;
+    return hit;
+  }
+  if (association) {
+    return { kind: "association", node: association, targetKey: { ...association.parentMessageKey }, nested: true, statusAssociation: true };
+  }
+  return null;
+}
+
+/** The messageContextInfo carrying the status' messageSecret, at any envelope depth. */
+function findMessageSecretCtx(message, depth = 0) {
+  if (!message || typeof message !== "object" || depth > 6) return null;
+  if (message.messageContextInfo?.messageSecret) return message.messageContextInfo;
+  for (const v of Object.values(message)) {
+    if (v && typeof v === "object" && v.message && typeof v.message === "object") {
+      const hit = findMessageSecretCtx(v.message, depth + 1);
+      if (hit) return hit;
+    }
+  }
+  return null;
+}
+
+/** True while the bot itself has a pending reaction with this emoji on that message. */
+function peekBotReaction(targetId, emoji) {
+  const list = botReactions.get(`${targetId}|${normEmoji(emoji)}`);
+  return Boolean(list && list.some((t) => t > Date.now()));
+}
+
 export function installReactionForwarder(sock, options = {}) {
   if (!sock?.ev || sock.__miasReactionForwarder) return;
   sock.__miasReactionForwarder = true;
@@ -443,6 +530,20 @@ export function installReactionForwarder(sock, options = {}) {
       }
     } catch {}
     return null;
+  };
+
+  // Logs (once per shape) an owner phone action on a status that none of the savers know,
+  // so a future WhatsApp format change shows up in the logs instead of failing silently.
+  const unknownShapes = new Set();
+  const noteUnknownStatusAction = (message, type) => {
+    try {
+      if (type && type !== "notify") return;
+      if (message?.key?.remoteJid !== "status@broadcast" || message?.key?.fromMe !== true) return;
+      const shape = Object.keys(message.message || {}).sort().join(",");
+      if (!shape || hasContent(message) || unknownShapes.has(shape) || unknownShapes.size > 50) return;
+      unknownShapes.add(shape);
+      console.log("[status-save] unrecognised owner status action:", shape);
+    } catch {}
   };
 
   const markHandled = (k) => {
@@ -568,21 +669,41 @@ export function installReactionForwarder(sock, options = {}) {
   sock.ev.on("messages.upsert", async (event = {}) => {
     for (const message of event.messages || []) {
       try {
-        const enc = message?.message?.encReactionMessage
-          || message?.message?.ephemeralMessage?.message?.encReactionMessage;
-        if (!enc?.targetMessageKey?.id) continue;
-        const targetKey = { ...enc.targetMessageKey };
+        const found = findStatusLike(message);
+        if (!found) {
+          noteUnknownStatusAction(message, event.type);
+          continue;
+        }
         const byOwner = message.key?.fromMe === true
           || isSelfJid(message.key?.participant || "", sock)
           || (!message.key?.participant && isSelfJid(message.key?.remoteJid || "", sock));
         if (!byOwner) continue;
-        const isStatus = targetKey.remoteJid === "status@broadcast" || statusCache.has(targetKey.id);
+        const targetKey = { ...found.targetKey };
+        const isStatus = targetKey.remoteJid === "status@broadcast"
+          || message.key?.remoteJid === "status@broadcast"
+          || found.statusAssociation
+          || statusCache.has(targetKey.id);
         if (!isStatus) continue;
+        if (found.kind !== "enc") {
+          // Plain reaction, sticker reaction or bare STATUS_REACTION association. The bot's
+          // own sends arrive as "append"; only the owner's phone actions ("notify") count.
+          if (event.type && event.type !== "notify") continue;
+          targetKey.remoteJid = "status@broadcast";
+          if (!targetKey.participant) targetKey.participant = findCached(targetKey, true)?.key?.participant || "";
+          const emoji = found.kind === "reaction" ? normEmoji(found.node.text) : STATUS_SAVE_EMOJI;
+          if (found.kind === "reaction" && emoji && peekBotReaction(targetKey.id, emoji)) continue;
+          if (emoji === "") {
+            if (botLikedStatus(targetKey.id)) await saveStatus(targetKey);
+            continue;
+          }
+          console.log(`[status-save] owner ${found.kind} ${emoji} on status ${targetKey.id}` + (emoji === STATUS_SAVE_EMOJI ? "" : " (ignored: only 💚 saves)"));
+          if (emoji === STATUS_SAVE_EMOJI) await saveStatus(targetKey);
+          continue;
+        }
+        const enc = found.node;
         targetKey.remoteJid = "status@broadcast";
         const cached = findCached(targetKey, true);
-        const ctxInfo = cached?.message?.messageContextInfo
-          || cached?.message?.ephemeralMessage?.message?.messageContextInfo
-          || cached?.message?.viewOnceMessageV2?.message?.messageContextInfo;
+        const ctxInfo = findMessageSecretCtx(cached?.message);
         const k = cached?.key || {};
         const origSenders = [targetKey.participant, k.participant, k.participantPn, k.participantLid, k.participantAlt, k.remoteJidAlt];
         const modSenders = [

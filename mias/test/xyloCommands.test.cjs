@@ -246,7 +246,8 @@ test('pinchat: handles myAppStateKey missing error and provides helpful feedback
   const res = await handlePinChatCommand(sock, msg, []);
   assert.equal(res.ok, false);
   assert.equal(sock.sent.length, 1);
-  assert.match(sock.sent[0].content.text, /WhatsApp sync error/i);
+  assert.match(sock.sent[0].content.text, /sync key/i);
+  assert.ok(sock.sent[0].content.text.split('\n').length <= 2);
 });
 
 test('pinchat: handles slot limit error (max 3)', async () => {
@@ -259,5 +260,5 @@ test('pinchat: handles slot limit error (max 3)', async () => {
   const res = await handlePinChatCommand(sock, msg, []);
   assert.equal(res.ok, false);
   assert.equal(sock.sent.length, 1);
-  assert.match(sock.sent[0].content.text, /Maximum pinned chats reached \(max 3\)/i);
+  assert.match(sock.sent[0].content.text, /3 chats already pinned/i);
 });
