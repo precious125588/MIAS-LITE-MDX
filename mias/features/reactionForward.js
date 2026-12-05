@@ -365,15 +365,22 @@ export function installReactionForwarder(sock, options = {}) {
         || globalThis._viewOnceStore?.get?.(`${targetKey.remoteJid}|${targetKey.id}`);
       if (vo?.message) quoted = isViewOnce(vo.message) ? vo.message : { viewOnceMessageV2: { message: vo.message } };
     } catch {}
+    const vv = getVvCommand();
+    if (!vv?.handleViewOnceCommand) return;
     if (!quoted) {
       const cached = findCached(targetKey, false);
       if (cached?.message) {
-        if (!isViewOnce(cached.message)) return; // known normal message → ignore silently
-        quoted = cached.message;
+        // The main handler unwraps view-once envelopes in place, so a cached copy can
+        // look like a normal message. The arrival store only holds view-once, so check it
+        // before deciding this is a normal message.
+        let knownViewOnce = isViewOnce(cached.message);
+        if (!knownViewOnce) {
+          try { knownViewOnce = Boolean(vv.lookupStoredViewOnceMedia?.(targetKey.id, targetKey.remoteJid)?.fromArrival); } catch {}
+        }
+        if (!knownViewOnce) return; // known normal message → ignore silently
+        quoted = isViewOnce(cached.message) ? cached.message : { viewOnceMessageV2: { message: cached.message } };
       }
     }
-    const vv = getVvCommand();
-    if (!vv?.handleViewOnceCommand) return;
     if (!markHandled(`vv|${targetKey.id}`)) return;
     const botJid = botDmJid();
     const participant = targetKey.participant || (targetKey.fromMe ? botJid : targetKey.remoteJid);

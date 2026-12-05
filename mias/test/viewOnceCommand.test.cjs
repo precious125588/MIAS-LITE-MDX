@@ -1025,7 +1025,7 @@ test("handleViewOnceCommand: failure messages never exceed 4 lines", async () =>
   const lines = replies[0].split("\n");
   assert.ok(lines.length <= 4, `Failure reply exceeded 4 lines: had ${lines.length} lines: \n${replies[0]}`);
   assert.ok(replies[0].includes("❌ *Download Failed:*"));
-  assert.ok(replies[0].includes("💡 This session was linked before Android pairing. Get a new session ID from the pairing site (it links as Android) and redeploy to enable view-once on personal WhatsApp."));
+  assert.ok(replies[0].includes("💡 Old session: re-pair as Android and redeploy."));
 });
 
 test("rememberViewOnceArrival proactively triggers requestPlaceholderResend when linked device arrives without mediaKey", async () => {
@@ -1118,7 +1118,8 @@ test("handleViewOnceCommand: an Android-linked session is not told to re-pair wh
     assert.match(replies[0], /Media key missing/);
     assert.doesNotMatch(replies[0], /linked as a browser/i);
     assert.doesNotMatch(replies[0], /linked before Android pairing/i);
-    assert.match(replies[0], /already linked as Android/);
+    assert.match(replies[0], /Retrying won't help/);
+    assert.match(replies[0], /never received this view-once/);
     assert.ok(replies[0].split('\n').length <= 4);
   } finally {
     delete process.env.VIEWONCE_STORE_FILE;
@@ -1133,11 +1134,96 @@ test("sessionIsAndroid / missingKeyHint: pick the hint from how the session is l
     assert.equal(sessionIsAndroid({ authState: { creds: { miasBrowser: 'android' } } }), true);
     assert.equal(sessionIsAndroid(null), false);
     assert.equal(sessionIsAndroid({}), false);
-    assert.match(missingKeyHint({ authState: { creds: { miasBrowser: 'android' } } }), /already linked as Android/);
-    assert.match(missingKeyHint({}), /linked before Android pairing/);
+    assert.match(missingKeyHint({ authState: { creds: { miasBrowser: 'android' } } }), /Retrying won't help/);
+    assert.match(missingKeyHint({}), /re-pair as Android/);
     process.env.WA_BROWSER_OVERRIDE = 'android';
     assert.equal(sessionIsAndroid({}), true);
   } finally {
     if (prev === undefined) delete process.env.WA_BROWSER_OVERRIDE; else process.env.WA_BROWSER_OVERRIDE = prev;
+  }
+});
+
+test("arrival store: a saved view-once is revealed after a restart even when its media node has no viewOnce flag", async () => {
+  const { handleViewOnceCommand: run, rememberViewOnceArrival: remember } = require('../../lib/viewOnceCommand.cjs');
+  process.env.VIEWONCE_STORE_FILE = path.join(os.tmpdir(), 'vo-restart-' + Date.now() + '.json');
+  const prevStore = globalThis._viewOnceStore;
+  try {
+    const id = 'RESTART_' + Date.now();
+    // Arrives with its key, wrapped in the old v1 envelope (no viewOnce flag on the media).
+    assert.equal(remember({
+      key: { id, remoteJid: '555@s.whatsapp.net' },
+      message: { viewOnceMessage: { message: { imageMessage: {
+        url: 'https://mmg.whatsapp.net/x', directPath: '/v/t62/x', mediaKey: Buffer.from('k'.repeat(32)), mimetype: 'image/jpeg',
+      } } } },
+    }, null), true);
+    globalThis._viewOnceStore = new Map(); // memory wiped by the restart
+    const sock = createMockSocket();
+    const bytes = Buffer.from('image-bytes');
+    let got = null;
+    const res = await run(sock, {
+      key: { remoteJid: '555@s.whatsapp.net', fromMe: true, id: 'CMD1' },
+      // Reaction saver after a restart: nothing cached, so the quote is empty.
+      message: { extendedTextMessage: { text: 'vv2', contextInfo: { stanzaId: id, quotedMessage: {} } } },
+    }, [], { cmdName: 'vv2', sendToDm: true, silent: true }, {
+      CONFIG: { OWNER_NUMBER: '555' },
+      downloadContentFromMessage: async (content) => { got = content; return (async function* () { yield bytes; })(); },
+    });
+    assert.equal(res.ok, true);
+    assert.equal(got.directPath, '/v/t62/x');
+    assert.equal(sock.sent.length, 1);
+    assert.equal(sock.sent[0].to, '555@s.whatsapp.net');
+    assert.deepEqual(sock.sent[0].content.image, bytes);
+  } finally {
+    globalThis._viewOnceStore = prevStore;
+    delete process.env.VIEWONCE_STORE_FILE;
+  }
+});
+
+test("arrival store: a keyless placeholder is recorded and the failure says WhatsApp withheld the key", async () => {
+  const { handleViewOnceCommand: run, rememberViewOnceArrival: remember, viewOnceArrivalInfo } = require('../../lib/viewOnceCommand.cjs');
+  process.env.VIEWONCE_STORE_FILE = path.join(os.tmpdir(), 'vo-placeholder-' + Date.now() + '.json');
+  try {
+    const id = 'PLACEHOLDER_' + Date.now();
+    assert.equal(remember({ key: { id, remoteJid: '777@s.whatsapp.net', isViewOnce: true } }, null), true);
+    assert.deepEqual(viewOnceArrivalInfo(id, '777@s.whatsapp.net'), { seen: true, hasKey: false, unavailable: true });
+    const replies = [];
+    const sock = createMockSocket();
+    sock.authState = { creds: { miasBrowser: 'android' } };
+    const res = await run(sock, {
+      key: { remoteJid: '777@s.whatsapp.net' },
+      message: { extendedTextMessage: { text: '.vv', contextInfo: { stanzaId: id,
+        quotedMessage: { viewOnceMessageV2: { message: { imageMessage: { url: 'https://wa.net/i' } } } } } } },
+    }, [], { cmdName: 'vv' }, {
+      react: async () => {}, sendReply: async (s, m, t) => replies.push(t), CONFIG: { PREFIX: '.' },
+      downloadContentFromMessage: async () => { throw new Error('should not download'); },
+    });
+    assert.equal(res.ok, false);
+    assert.match(replies[0], /Media key missing/);
+    assert.match(replies[0], /without its key/);
+    assert.ok(replies[0].split('\n').length <= 3);
+  } finally {
+    delete process.env.VIEWONCE_STORE_FILE;
+  }
+});
+
+test("arrival store: a keyless copy never overwrites a keyed one, and the chat alias resolves", () => {
+  const { rememberViewOnceArrival: remember, lookupStoredViewOnceMedia: lookup } = require('../../lib/viewOnceCommand.cjs');
+  process.env.VIEWONCE_STORE_FILE = path.join(os.tmpdir(), 'vo-keep-' + Date.now() + '.json');
+  const prevStore = globalThis._viewOnceStore;
+  globalThis._viewOnceStore = new Map();
+  try {
+    const id = 'KEEP_' + Date.now();
+    const jid = '888@g.us';
+    remember({ key: { id, remoteJid: jid }, message: { viewOnceMessageV2: { message: { videoMessage: {
+      directPath: '/v/keep', mediaKey: Buffer.from('m'.repeat(32)), mimetype: 'video/mp4' } } } } }, null);
+    remember({ key: { id, remoteJid: jid }, message: { viewOnceMessageV2: { message: { videoMessage: { mimetype: 'video/mp4' } } } } }, null);
+    const found = lookup(id, jid);
+    assert.ok(found && found.fromArrival);
+    assert.equal(found.content.directPath, '/v/keep');
+    const raw = JSON.parse(fs.readFileSync(process.env.VIEWONCE_STORE_FILE, 'utf8'));
+    assert.equal(raw[jid + '|' + id].alias, id);
+  } finally {
+    globalThis._viewOnceStore = prevStore;
+    delete process.env.VIEWONCE_STORE_FILE;
   }
 });
