@@ -11493,9 +11493,17 @@ function isCommandDisabled(_0x554a9a) {
   if (DISABLED_COMMANDS['has'](_0x4fba1c)) {
     return !![];
   }
+  // DavidCyril (DC) commands are permanently off: every .dc* command and every *dc alias.
+  if (isDcCommandName(_0x4fba1c)) {
+    return !![];
+  }
   const _0x52df20 = commands["get"](_0x4fba1c);
   const _0x3d27dc = String(_0x52df20?.["canonical"] || aliases["get"](_0x4fba1c) || '')["toLowerCase"]();
-  return Boolean(_0x3d27dc) && DISABLED_COMMANDS["has"](_0x3d27dc);
+  return Boolean(_0x3d27dc) && (DISABLED_COMMANDS["has"](_0x3d27dc) || isDcCommandName(_0x3d27dc));
+}
+function isDcCommandName(_dcName) {
+  const _n = String(_dcName || '').toLowerCase().trim();
+  return _n.length > 2 && (_n.startsWith('dc') || _n.endsWith('dc'));
 }
 function getCategoryPrimaryCommands(_0x2bcabf, _0x128058 = {}) {
   return canonicalMenuEntries(commands, aliases, MENU_CATEGORIES, _0x128058)['filter'](_0x21a210 => _0x21a210["category"] === _0x2bcabf?.["name"])["map"](_0x12063c => _0x12063c["name"]);
