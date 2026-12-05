@@ -11440,7 +11440,8 @@ for (const _disabledCleanupName of [
   "replyentry", "viewentry", "linkme", "selfpair", "ownpair",
   "hd", "hdvideo", "hd-video", "tthd", "4k", "4kvideo", "uhd", "remini4k", "upscale",
   "amute", "unamute", "aunmute", "fixcheck", "v30", "v31", "buildinfo",
-  "archive", "archiver", "archivechat", "unarchive", "unarchiver", "unarchivechat"
+  "archive", "archiver", "archivechat", "unarchive", "unarchiver", "unarchivechat",
+  "fire", "ffstalk", "stalkff", "stalk-ff", "freefireid", "dcstalkff", "ffstalkdc", "dcffstalk"
 ]) {
   DISABLED_COMMANDS.add(_disabledCleanupName);
 }
