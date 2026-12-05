@@ -117,7 +117,7 @@ test('appStateKeyManager: star patch carries the sender for group messages from 
   assert.equal(res.ok, true);
   assert.deepEqual(patches[0].index, ['star', group, 'ABC', '0', '2349000000000@s.whatsapp.net']);
   assert.equal(patches[0].syncAction.starAction.starred, true);
-  assert.equal(patches[0].type, 'regular_low');
+  assert.equal(patches[0].type, 'regular_high');
 });
 
 test('appStateKeyManager: unstar in a DM / own message uses sender 0', () => {

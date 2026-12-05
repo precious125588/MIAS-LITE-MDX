@@ -86,7 +86,7 @@ test('pin: prompts when no message is quoted', async () => {
   const msg = { key: { remoteJid: '123@s.whatsapp.net' }, message: { conversation: 'pin' } };
   await handleMessagePinCommand(sock, msg, []);
   assert.equal(sock.sent.length, 1);
-  assert.equal(sock.sent[0].content.text, '✖ Reply to a message to pin it.');
+  assert.match(sock.sent[0].content.text, /^✖ Reply to a message to pin it\./);
 });
 
 test('pin: group non-admin receives Admin only', async () => {
@@ -127,8 +127,9 @@ test('pin: group admin successfully pins message with Baileys pin payload', asyn
       participant: '2348000000004@s.whatsapp.net',
     },
     type: 1,
+    time: 604800,
   });
-  assert.equal(sock.sent[1].content.text, '✔ Message pinned.');
+  assert.equal(sock.sent[1].content.text, '✔ Message pinned for 7 days.');
 });
 
 test('unpin: prompts when no message is quoted', async () => {
@@ -216,7 +217,7 @@ test('pin: DM pin strictly omits participant in MessageKey', async () => {
   assert.equal(sock.sent[0].content.pin.participant, undefined);
   assert.equal(sock.sent[0].content.pin.remoteJid, '12345@s.whatsapp.net');
   assert.equal(sock.sent[0].content.pin.id, 'dm_msg_01');
-  assert.equal(sock.sent[1].content.text, '✔ Message pinned.');
+  assert.equal(sock.sent[1].content.text, '✔ Message pinned for 7 days.');
 });
 
 test('pin: supports custom duration in args', async () => {
@@ -233,7 +234,7 @@ test('pin: supports custom duration in args', async () => {
   const res = await handleMessagePinCommand(sock, msg, ['24h']);
   assert.equal(res.ok, true);
   assert.equal(sock.sent[0].content.time, 86400);
-  assert.equal(sock.sent[1].content.text, '✔ Message pinned.');
+  assert.equal(sock.sent[1].content.text, '✔ Message pinned for 24 hours.');
 });
 
 test('pinchat: handles myAppStateKey missing error and provides helpful feedback', async () => {

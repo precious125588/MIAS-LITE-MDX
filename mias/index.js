@@ -3654,6 +3654,7 @@ async function connectToWA(_0x4ec381 = ![]) {
     if (sockGlobal && sockGlobal !== _0x5ec14e) {
       cleanupSocket(sockGlobal);
     }
+    const __MIAS_TEXT_ONLY_KEYS = new Set(["text", "caption", "mentions", "contextInfo", "linkPreview", "quoted", "footer", "title", "mimetype", "ptt", "viewOnce", "ephemeralExpiration"]);
     const _0x51d349 = _0x5ec14e["sendMessage"]["bind"](_0x5ec14e);
     _0x5ec14e["sendMessage"] = async (_0x20efe4, _0x378372 = {}, _0x3e4c85 = {}) => {
       try {
@@ -3681,7 +3682,11 @@ async function connectToWA(_0x4ec381 = ![]) {
           }
           const _0x5188e4 = (typeof _0x378372["text"] === "string" ? _0x378372["text"] : '') + (typeof _0x378372["caption"] === 'string' ? _0x378372["caption"] : '');
           const _0x22ee4d = _0x5188e4["replace"](/[\u200B-\u200F\u2060-\u206F\uFEFF\u00AD]/g, '')["trim"]();
-          if (!_0x4b8663 && !_0x22ee4d) {
+          // Only plain text payloads can be "empty". Pin/unpin, keep, events, stickers packs and every
+          // other non-text action carry no text at all and must go through; dropping them made .pin
+          // say "WhatsApp did not confirm" and .pintext/.unpin report success for nothing.
+          const _miasTextOnly = Object["keys"](_0x378372)["every"](_k => __MIAS_TEXT_ONLY_KEYS["has"](_k));
+          if (!_0x4b8663 && !_0x22ee4d && _miasTextOnly) {
             try {
               console['log']("[empty-shield] dropped empty sendMessage to", _0x20efe4);
             } catch {}
@@ -50701,6 +50706,14 @@ globalThis.__miasChatSyncFailText = __miasChatSyncFailText;
     getPinDurationLabel: _0x7bb0b9,
     buildPinKey: _0x1156e9
   } = require('../lib/pin-helper.cjs');
+  // Pins/unpins only count once WhatsApp's server acknowledges them; otherwise this throws,
+  // so the commands below show the real reason instead of a fake "pinned successfully".
+  const __miasPinOrThrow = async (_pSock, _pJid, _pKey, _pType, _pSeconds) => {
+    const _pinLib = require('../lib/pinCommand.cjs');
+    const _pRes = await _pinLib.pinWithKeys(_pSock, _pJid, [_pKey], { type: _pType, seconds: _pSeconds });
+    if (!_pRes.ok) throw new Error(_pType === 2 ? String(_pRes.error).replace('confirm the pin', 'confirm the unpin') : _pRes.error);
+    return _pRes;
+  };
   const _0x40a451 = async (_0xd781b7, _0x10b70f) => {
     try {
       const _0x4e5e46 = [_0xd781b7?.["user"]?.['id'], _0xd781b7?.["user"]?.['jid'], _0xd781b7?.['user']?.["lid"]]["filter"](Boolean);
@@ -50753,11 +50766,7 @@ globalThis.__miasChatSyncFailText = __miasChatSyncFailText;
       const _0x1dfd35 = _0x1156e9(_0x3c5295, _0x244aec, _0x40815b);
       await react(_0x3c5295, _0x1b0667, '⏳');
       try {
-        await _0x3c5295["sendMessage"](_0x244aec, {
-          'pin': _0x1dfd35,
-          'type': 0x1,
-          'time': _0x3f09f7
-        });
+        await __miasPinOrThrow(_0x3c5295, _0x244aec, _0x1dfd35, 0x1, _0x3f09f7);
         await react(_0x3c5295, _0x1b0667, '📌');
         await sendReply(_0x3c5295, _0x1b0667, "📌 *Message pinned successfully for " + _0x4dc3e9 + '!*');
       } catch (_0x54b6cd) {
@@ -50814,10 +50823,7 @@ globalThis.__miasChatSyncFailText = __miasChatSyncFailText;
       const _0x1c5d85 = _0x1156e9(_0x4fbe42, _0x539d63, _0x52e4ca);
       await react(_0x4fbe42, _0x1578ad, '⏳');
       try {
-        await _0x4fbe42["sendMessage"](_0x539d63, {
-          'pin': _0x1c5d85,
-          'type': 0x2
-        });
+        await __miasPinOrThrow(_0x4fbe42, _0x539d63, _0x1c5d85, 0x2, undefined);
         await react(_0x4fbe42, _0x1578ad, '📌');
         await sendReply(_0x4fbe42, _0x1578ad, "📌 *Message unpinned!*");
       } catch (_0x1da6a3) {
@@ -50880,11 +50886,7 @@ globalThis.__miasChatSyncFailText = __miasChatSyncFailText;
       const _0x3a5c70 = _0x1156e9(_0x565312, _0x37c056, _0x520f37);
       await react(_0x565312, _0x3eba49, '⏳');
       try {
-        await _0x565312['sendMessage'](_0x37c056, {
-          'pin': _0x3a5c70,
-          'type': 0x1,
-          'time': _0x3d3a26
-        });
+        await __miasPinOrThrow(_0x565312, _0x37c056, _0x3a5c70, 0x1, _0x3d3a26);
         await react(_0x565312, _0x3eba49, '📌');
         await sendReply(_0x565312, _0x3eba49, "📌 *Message pinned successfully for " + _0x4673f6 + '!*');
       } catch (_0x25ea6e) {
@@ -50909,11 +50911,7 @@ globalThis.__miasChatSyncFailText = __miasChatSyncFailText;
         await sendReply(_0x565312, _0x3eba49, '❌\x20Message\x20sent\x20but\x20key\x20missing\x20—\x20cannot\x20pin.');
         return;
       }
-      await _0x565312["sendMessage"](_0x37c056, {
-        'pin': _0x4b3769['key'],
-        'type': 0x1,
-        'time': _0x3d3a26
-      });
+      await __miasPinOrThrow(_0x565312, _0x37c056, _0x4b3769['key'], 0x1, _0x3d3a26);
       await react(_0x565312, _0x3eba49, '📌');
       await sendReply(_0x565312, _0x3eba49, "📌 *Message pinned successfully for " + _0x4673f6 + '!*');
     } catch (_0x396c06) {
@@ -50962,10 +50960,7 @@ globalThis.__miasChatSyncFailText = __miasChatSyncFailText;
     const _0x28e1fe = _0x1156e9(_0x2dd367, _0x383146, _0x3db397);
     await react(_0x2dd367, _0x488dd5, '⏳');
     try {
-      await _0x2dd367["sendMessage"](_0x383146, {
-        'pin': _0x28e1fe,
-        'type': 0x2
-      });
+      await __miasPinOrThrow(_0x2dd367, _0x383146, _0x28e1fe, 0x2, undefined);
       await react(_0x2dd367, _0x488dd5, '📌');
       await sendReply(_0x2dd367, _0x488dd5, "📌 *Message unpinned!*");
     } catch (_0x550ed6) {
