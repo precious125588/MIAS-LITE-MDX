@@ -3075,6 +3075,10 @@ function _shutdown(_0x3aa95e, _exitCodeOverride) {
       console['error']('[shutdown-save]', _0x8db88d?.["message"]);
     }
     try {
+      // Hand the session over at once instead of making a standby copy wait for the lease to expire.
+      await Promise.race([globalThis["__miasSessionLease"]?.release(), new Promise(_r => setTimeout(_r, 2000))]);
+    } catch {}
+    try {
       await require("./sessionPersistence.cjs")['syncSessionDirToDb'](_0xf9fd94["basename"](AUTH_DIR), AUTH_DIR);
     } catch (_0x1ba3bd) {
       console["error"]("[shutdown-save] auth backup:", _0x1ba3bd?.["message"]);
@@ -7229,6 +7233,68 @@ function takeoverCooldownMs() {
   const wait = Math.min(TAKEOVER_MAX_MS, TAKEOVER_BASE_MS * 2 ** (list.length - 1));
   return Math.max(0, list[list.length - 1] + wait - Date.now());
 }
+// ── Session guard (one active instance per WhatsApp session) ───────────────
+// The first instance to start saves itself as the owner of this session in the
+// session database and keeps renewing that claim. Any other copy that starts
+// with the same session is refused: it never opens a WhatsApp connection, so it
+// cannot kick the owner and get the session logged out. It waits in standby and
+// takes over only when the owner stops. See lib/sessionLease.cjs.
+function startWithSessionGuard(_resume = false) {
+  let waitForSessionLease;
+  try {
+    ({ waitForSessionLease } = require("./lib/sessionLease.cjs"));
+  } catch (_e) {
+    console["error"]("[session-lease] guard unavailable, connecting without it:", _e?.["message"] || _e);
+    return connectAfterTakeoverCooldown();
+  }
+  let _standbyNoted = false;
+  waitForSessionLease({
+    'authDir': AUTH_DIR,
+    'log': _m => console["log"](_m),
+    'onStandby': _info => {
+      if (_standbyNoted) return;
+      _standbyNoted = true;
+      try {
+        _writeBotStatus({
+          'state': "conflict",
+          'lastCloseCode': 0x1b8,
+          'lastCloseMsg': "Standby: this session is already running on " + (_info?.["host"] || "another instance") + ". This copy will not connect until that one stops. Remove the duplicate deployment."
+        });
+      } catch {}
+    },
+    'onLost': () => sessionLeaseLost()
+  }).then(({ lease: _lease, reason: _reason }) => {
+    globalThis["__miasSessionLease"] = _lease || null;
+    if (shuttingDown) return;
+    if (_lease) {
+      // We own the session: no other guarded copy can be using it.
+      if (_resume || _standbyNoted) {
+        reconnectPausedReason = null;
+        clearStaleConnectionPause();
+      }
+      connectToWA()["catch"](_err => console["error"]("[WA] connect failed:", _err?.["message"] || _err));
+      return;
+    }
+    if (_resume) reconnectPausedReason = null;
+    connectAfterTakeoverCooldown();
+  })["catch"](_err => {
+    console["error"]("[session-lease] guard failed, connecting without it:", _err?.["message"] || _err);
+    if (_resume) reconnectPausedReason = null;
+    connectAfterTakeoverCooldown();
+  });
+}
+function sessionLeaseLost() {
+  if (shuttingDown) return;
+  console["error"]("[session-lease] Another instance now owns this session. Closing this copy's WhatsApp connection so the two don't fight; it will take over again if the other one stops.");
+  reconnectPausedReason = "standby";
+  clearReconnectTimer();
+  try {
+    const _s = sockGlobal;
+    cleanupSocket(_s);
+    sockGlobal = null;
+  } catch {}
+  startWithSessionGuard(true);
+}
 function connectAfterTakeoverCooldown() {
   const waitMs = takeoverCooldownMs();
   if (!waitMs) return connectToWA();
@@ -7246,7 +7312,7 @@ function connectAfterTakeoverCooldown() {
   }, waitMs);
   return timer;
 }
-acquireRuntimeLock() ? (clearStaleConnectionPause(), connectAfterTakeoverCooldown()) : (process["exitCode"] = 0x4e, typeof _origProcessExit === "function" ? _origProcessExit(0x4e) : process["exit"](0x4e));
+acquireRuntimeLock() ? (clearStaleConnectionPause(), startWithSessionGuard()) : (process["exitCode"] = 0x4e, typeof _origProcessExit === "function" ? _origProcessExit(0x4e) : process["exit"](0x4e));
 process['on']("unhandledRejection", _0x128cc3 => console['error']("unhandledRejection:", _0x128cc3?.["message"] || _0x128cc3));
 process['on']('uncaughtException', _0x1eb65d => console["error"]("uncaughtException:", _0x1eb65d?.['message'] || _0x1eb65d));
 async function restoreSession(_sid = CONFIG["SESSION_ID"], _dir = AUTH_DIR) {
