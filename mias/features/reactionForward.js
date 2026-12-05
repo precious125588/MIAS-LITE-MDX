@@ -21,6 +21,8 @@
  * event can't be used for this.
  */
 import { createRequire } from "module";
+import fs from "fs";
+import path from "path";
 
 const CACHE_TTL_MS = 30 * 60 * 1000;
 const MAX_CACHE_SIZE = 1500;
@@ -29,6 +31,71 @@ const MAX_STATUS_CACHE_SIZE = 1500;
 const BOT_REACTION_TTL_MS = 30 * 1000;
 
 export const STATUS_SAVE_EMOJI = "💚";
+
+// ── Saved-status ledger (prevents duplicate saves, survives restarts) ─────────
+// WhatsApp replays recent events after a reconnect, a 💚 can be un-liked and liked
+// again, and the same status can arrive under more than one id. Each saved status
+// is remembered by its id AND by its media fingerprint for 48h.
+const SAVED_TTL_MS = 48 * 60 * 60 * 1000;
+const SAVED_MAX = 3000;
+const SAVED_FILE = process.env.MIAS_STATUS_SAVED_FILE
+  || path.join(process.cwd(), "database", "status_saved.json");
+const savedLedger = globalThis.__miasStatusSaved || (globalThis.__miasStatusSaved = loadLedger());
+let ledgerTimer = null;
+
+function loadLedger() {
+  const map = new Map();
+  try {
+    const raw = JSON.parse(fs.readFileSync(SAVED_FILE, "utf8"));
+    const now = Date.now();
+    for (const [k, t] of Object.entries(raw || {})) if (now - Number(t) < SAVED_TTL_MS) map.set(k, Number(t));
+  } catch {}
+  return map;
+}
+
+function persistLedger() {
+  if (ledgerTimer) return;
+  ledgerTimer = setTimeout(() => {
+    ledgerTimer = null;
+    try {
+      const now = Date.now();
+      for (const [k, t] of savedLedger) if (now - t >= SAVED_TTL_MS) savedLedger.delete(k);
+      while (savedLedger.size > SAVED_MAX) savedLedger.delete(savedLedger.keys().next().value);
+      fs.mkdirSync(path.dirname(SAVED_FILE), { recursive: true });
+      fs.writeFileSync(SAVED_FILE, JSON.stringify(Object.fromEntries(savedLedger)));
+    } catch {}
+  }, 1000);
+  ledgerTimer.unref?.();
+}
+
+/** Ledger keys for a status: its id plus a fingerprint of its media/text. */
+export function statusDedupKeys(statusId, content) {
+  const keys = [];
+  if (statusId) keys.push(`id:${statusId}`);
+  try {
+    const c = content || {};
+    const media = c.imageMessage || c.videoMessage || c.audioMessage || c.documentMessage || c.stickerMessage;
+    const sha = media?.fileSha256;
+    // Text statuses are matched by id only, so two people posting "Good morning" both save.
+    if (sha && sha.length) keys.push(`sha:${Buffer.from(sha).toString("base64")}`);
+  } catch {}
+  return keys;
+}
+
+/** Claims a status for saving. False when it was already saved (or is being saved). */
+export function claimStatusSave(keys, ledger = savedLedger) {
+  const now = Date.now();
+  if (!keys.length) return false;
+  if (keys.some((k) => { const t = ledger.get(k); return t && now - t < SAVED_TTL_MS; })) return false;
+  for (const k of keys) ledger.set(k, now);
+  if (ledger === savedLedger) persistLedger();
+  return true;
+}
+
+export function releaseStatusSave(keys, ledger = savedLedger) {
+  for (const k of keys) ledger.delete(k);
+  if (ledger === savedLedger) persistLedger();
+}
 
 const normEmoji = (text) => String(text || "").replace(/[\uFE0E\uFE0F]/g, "").trim();
 
@@ -349,14 +416,19 @@ export function installReactionForwarder(sock, options = {}) {
       console.warn("[status-save→bot DM] status not cached (bot never received it):", targetKey.id);
       return;
     }
-    if (!markHandled(`st|${targetKey.id}`)) return;
+    const content = unwrap(cached.message);
+    const dedupKeys = statusDedupKeys(targetKey.id, content);
+    if (!claimStatusSave(dedupKeys)) {
+      console.log("[status-save→bot DM] already saved, skipping duplicate:", targetKey.id);
+      return;
+    }
     try {
-      const payload = await buildCleanPayload(unwrap(cached.message));
+      const payload = await buildCleanPayload(content);
       if (payload) await sock.sendMessage(dest, payload);
       else await sock.sendMessage(dest, { forward: cached });
       console.log("[status-save→bot DM] status saved", payload?.image ? "image" : payload?.video ? "video" : payload?.audio ? "audio" : "text");
     } catch (error) {
-      handled.delete(`st|${targetKey.id}`);
+      releaseStatusSave(dedupKeys);
       console.error("[status-save→bot DM]", error?.message || error);
     }
   };
@@ -382,7 +454,11 @@ export function installReactionForwarder(sock, options = {}) {
         const targetKey = event?.key;
         if (!reaction?.key || !targetKey?.id) continue;
         const emoji = normEmoji(reaction.text);
-        if (!emoji) continue; // reaction removed
+        const statusLike = isStatusReactionTarget(targetKey, reaction.key, statusCache);
+        if (!emoji) {
+          if (statusLike && reaction.key.fromMe) console.log(`[status-save] status ${targetKey.id} un-liked (if the bot had already liked it, tapping 💚 removes the like)`);
+          continue; // reaction removed
+        }
 
         // Always consume the bot-reaction entry first so it can't linger.
         const sentByBot = consumeBotReaction(targetKey.id, emoji);
@@ -391,6 +467,7 @@ export function installReactionForwarder(sock, options = {}) {
         const isStatus = isStatusReactionTarget(targetKey, reaction.key, statusCache);
         if (isStatus) {
           // Only WhatsApp's default 💚 like saves a status.
+          console.log(`[status-save] owner reacted ${emoji} to status ${targetKey.id}` + (emoji === STATUS_SAVE_EMOJI ? "" : " (ignored: only 💚 saves)"));
           if (emoji === STATUS_SAVE_EMOJI) await saveStatus(targetKey);
           continue;
         }
