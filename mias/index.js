@@ -4967,7 +4967,7 @@ async function connectToWA(_0x4ec381 = ![]) {
                 const _0x1f1f94 = _stdJid || _rawPart;
                 const _0x1e21e3 = _stdJid ? _cleanNum(_stdJid) : (_573f01 && !_573f01.endsWith('@lid')) ? _cleanNum(_573f01) : (_rawPart && !_rawPart.endsWith('@lid')) ? _cleanNum(_rawPart) : '';
                 const _statusPushName = String(_0x1b3ecb?.pushName || _0x1b3ecb?.verifiedBizName || '').trim();
-                // Status card indexing stores only the media pointer (no download); it runs after view/react.
+                // Status card indexing stores only the media pointer (no download); it runs right away so .fetch works at once.
                 const _startStatusCard = () => {
                   try {
                     require("../lib/statusGroupCard.cjs").handleStatusMessage(_0x5ec14e, _0x1b3ecb, {
@@ -5114,6 +5114,7 @@ async function connectToWA(_0x4ec381 = ![]) {
                 };
                 const _canView = _0x3fb4e2?.['viewStatus'] && !_0x72b4b2 && !_0x8c1cca;
                 const _canReact = _0x3fb4e2?.['reactStatus'] && _0x1f1f94 && !_0x3e51a1 && !_0x8c1cca;
+                _startStatusCard();
                 if (_canView || _canReact) {
                   const _delaySec = _canView ? Math.max(0, Number(_0x3fb4e2?.['statusViewDelay']) || 0) : 0;
                   const _runFlow = async () => {
@@ -5144,8 +5145,8 @@ async function connectToWA(_0x4ec381 = ![]) {
                       try { _dropped.drop(); } catch {}
                     }
                     _q.items.push({
-                      run: () => _runFlow().catch(() => {}).finally(_startStatusCard),
-                      drop: _startStatusCard
+                      run: () => _runFlow().catch(() => {}),
+                      drop: () => {}
                     });
                     _pump();
                   };
@@ -5154,8 +5155,6 @@ async function connectToWA(_0x4ec381 = ![]) {
                   } else {
                     _enqueueStatus();
                   }
-                } else {
-                  _startStatusCard();
                 }
                 try {
                   const _0x104401 = _0x5ec14e["user"]?.['id'] ? toStandardJid(_0x5ec14e['user']['id']) : null;
@@ -22447,7 +22446,7 @@ cmd("fetch", {
   'category': 'TOOLS'
 }, async (_0x5317f0, _0x23a583, _0x56cfe6) => {
   try {
-    if (await require("../lib/statusGroupCard.cjs").handleFetchReply(_0x5317f0, _0x23a583, { download: downloadContentFromMessage })) return;
+    if (await require("../lib/statusGroupCard.cjs").handleFetchReply(_0x5317f0, _0x23a583, { download: downloadContentFromMessage, msgStore: _msgRetryStore })) return;
   } catch (e) {
     console.warn("[statusGroupCard] fetch reply error:", e?.message || e);
   }
