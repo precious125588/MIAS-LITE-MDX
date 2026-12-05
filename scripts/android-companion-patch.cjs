@@ -19,14 +19,8 @@
  *     with webInfo, which is the web-protocol identity WhatsApp accepts. The device
  *     is still registered as ANDROID_PHONE, so it shows as "Android" in Linked
  *     devices and receives view-once media.
- *  3. Every later login uses the SAME web identity it registered with (MACOS
- *     UserAgent + webInfo). Registering as a web client and then logging in with
- *     an ANDROID UserAgent over the web handshake is an identity mismatch:
- *     WhatsApp answers it with "Stream Errored (conflict)" and, after a few
- *     rounds, unlinks the device (401 device_removed). The device is still
- *     ANDROID_PHONE in DeviceProps, so it shows as Android and keeps receiving
- *     view-once media (same approach as Baileys PR #2393).
- *     WA_ANDROID_UA=android restores the old Android UserAgent on logins.
+ *  3. Normal logins keep the Android UserAgent. Set WA_ANDROID_UA=macos to log in
+ *     with the MACOS UserAgent instead if a server ever rejects it.
  *
  * Idempotent: every edit is guarded by a marker and re-running is a no-op.
  */
@@ -50,24 +44,23 @@ function edit(file, steps, log) {
   return { file, status: 'patched' };
 }
 
-// Baileys copies patched by the previous version of this script logged in with
-// the ANDROID UserAgent after registering as a web client. Switch them to the
-// consistent web identity in place (idempotent).
-const LEGACY_LOGIN_UA = "String(process.env.WA_ANDROID_UA || '').toLowerCase() === 'macos'";
-const CONSISTENT_LOGIN_UA = "String(process.env.WA_ANDROID_UA || '').toLowerCase() !== 'android'";
+// A short-lived version of this script made logins use the MACOS UserAgent.
+// Put any Baileys copy it patched back on the Android login identity (idempotent).
+const MACOS_LOGIN_UA = "String(process.env.WA_ANDROID_UA || '').toLowerCase() !== 'android'";
+const ANDROID_LOGIN_UA = "String(process.env.WA_ANDROID_UA || '').toLowerCase() === 'macos'";
 
-function migrateLoginIdentity(dir, log = console.log) {
+function restoreAndroidLogin(dir, log = console.log) {
   const file = path.join(dir, 'lib', 'Utils', 'validate-connection.js');
   if (!fs.existsSync(file)) return { file, status: 'missing' };
   const code = fs.readFileSync(file, 'utf8');
-  if (!code.includes(MARK) || !code.includes(LEGACY_LOGIN_UA)) return { file, status: 'already' };
-  fs.writeFileSync(file, code.split(LEGACY_LOGIN_UA).join(CONSISTENT_LOGIN_UA), 'utf8');
-  log('[android-companion] login identity switched to the registered web identity: ' + file);
+  if (!code.includes(MARK) || !code.includes(MACOS_LOGIN_UA)) return { file, status: 'already' };
+  fs.writeFileSync(file, code.split(MACOS_LOGIN_UA).join(ANDROID_LOGIN_UA), 'utf8');
+  log('[android-companion] logins restored to the Android identity: ' + file);
   return { file, status: 'patched' };
 }
 
 function patchBaileysDir(dir, log = console.log) {
-  const results = [migrateLoginIdentity(dir, log)];
+  const results = [restoreAndroidLogin(dir, log)];
 
   // 1) Companion platform id used by the pairing-code request and the QR link.
   results.push(edit(path.join(dir, 'lib', 'Utils', 'companion-reg-client-utils.js'), [[
@@ -92,7 +85,7 @@ function patchBaileysDir(dir, log = console.log) {
       'useragent-platform',
       /platform:\s*config\.browser\[1\]\.toLocaleLowerCase\(\)\.includes\('android'\)\s*\?\s*proto\.ClientPayload\.UserAgent\.Platform\.ANDROID\s*:\s*proto\.ClientPayload\.UserAgent\.Platform\.WEB,/,
       `platform: config.browser[1].toLocaleLowerCase().includes('android')
-            ? ((config.__miasRegistration || String(process.env.WA_ANDROID_UA || '').toLowerCase() !== 'android')
+            ? ((config.__miasRegistration || String(process.env.WA_ANDROID_UA || '').toLowerCase() === 'macos')
                 ? proto.ClientPayload.UserAgent.Platform.MACOS
                 : proto.ClientPayload.UserAgent.Platform.ANDROID)
             : proto.ClientPayload.UserAgent.Platform.WEB,`
@@ -100,7 +93,7 @@ function patchBaileysDir(dir, log = console.log) {
     [
       'webinfo',
       "if (!config.browser[1].toLocaleLowerCase().includes('android')) {\n        payload.webInfo = getWebInfo(config);",
-      "if (!config.browser[1].toLocaleLowerCase().includes('android') || config.__miasRegistration || String(process.env.WA_ANDROID_UA || '').toLowerCase() !== 'android') {\n        payload.webInfo = getWebInfo(config);"
+      "if (!config.browser[1].toLocaleLowerCase().includes('android') || config.__miasRegistration || String(process.env.WA_ANDROID_UA || '').toLowerCase() === 'macos') {\n        payload.webInfo = getWebInfo(config);"
     ],
     [
       'registration-flag',
@@ -204,7 +197,7 @@ function applyAndroidCompanionPatch(roots = [process.cwd()], log = console.log) 
   return summary;
 }
 
-module.exports = { applyAndroidCompanionPatch, patchBaileysDir, migrateLoginIdentity, patchOfflineDrain, MARK, DRAIN_MARK };
+module.exports = { applyAndroidCompanionPatch, patchBaileysDir, restoreAndroidLogin, patchOfflineDrain, MARK, DRAIN_MARK };
 
 if (require.main === module) {
   const summary = applyAndroidCompanionPatch([path.resolve(__dirname, '..'), process.cwd()]);
