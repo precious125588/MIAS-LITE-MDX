@@ -102,3 +102,28 @@ test('appStateKeyManager: safeChatModify fails honestly when the phone never sha
   assert.equal(attempts, 0);
   assert.deepEqual(fs.readdirSync(tmpAuth), []);
 });
+
+test('appStateKeyManager: star patch carries the sender for group messages from others', async () => {
+  const patches = [];
+  const { sock } = makeSock({
+    creds: { myAppStateKeyId: 'AAAAADfv' },
+    store: { AAAAADfv: { keyData: Buffer.alloc(32, 3) } },
+    async chatModify() { throw new Error('star must not use the 0-sender chatModify path'); }
+  });
+  sock.appPatch = async (p) => { patches.push(p); };
+  sock.__miasAppKeyVerified = true;
+  const group = '120363000000000000@g.us';
+  const res = await appStateMgr.safeChatModify(sock, { star: { messages: [{ id: 'ABC', fromMe: false, participant: '2349000000000:12@s.whatsapp.net' }], star: true } }, group);
+  assert.equal(res.ok, true);
+  assert.deepEqual(patches[0].index, ['star', group, 'ABC', '0', '2349000000000@s.whatsapp.net']);
+  assert.equal(patches[0].syncAction.starAction.starred, true);
+  assert.equal(patches[0].type, 'regular_low');
+});
+
+test('appStateKeyManager: unstar in a DM / own message uses sender 0', () => {
+  const dm = appStateMgr.buildStarPatches({ star: { messages: [{ id: 'X1', fromMe: true }], star: false } }, '2349000000000@s.whatsapp.net');
+  assert.deepEqual(dm[0].index, ['star', '2349000000000@s.whatsapp.net', 'X1', '1', '0']);
+  assert.equal(dm[0].syncAction.starAction.starred, false);
+  const own = appStateMgr.buildStarPatches({ star: { messages: [{ id: 'X2', fromMe: true, participant: '2348000000000@s.whatsapp.net' }], star: true } }, '120363000000000000@g.us');
+  assert.equal(own[0].index[4], '0');
+});

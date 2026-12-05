@@ -12487,7 +12487,7 @@ const MENU_CATEGORIES = [{
 }, {
   'name': "WHATSAPP",
   'emoji': '📱',
-  'cmds': ["scstatus", "setstatus", "unsend", "forward", "block", 'unblock', "blockall", 'post', "channelstatus", "clear", "pinchat", 'unpinchat', "pin", "unpin", "archive", "unarchive", "del", "channel", "channelinfo", "channelreact", 'channelreactlink', "channelstats", "channelupdate", "chinfo", "chnInfo", "chnreact", 'creact', "creactchannel", 'cupdate', "reactchannel"]
+  'cmds': ["scstatus", "setstatus", "unsend", "forward", "block", 'unblock', "blockall", 'post', "channelstatus", "clear", "pinchat", 'unpinchat', "pin", "unpin", "star", "unstar", "archive", "unarchive", "del", "channel", "channelinfo", "channelreact", 'channelreactlink', "channelstats", "channelupdate", "chinfo", "chnInfo", "chnreact", 'creact', "creactchannel", 'cupdate', "reactchannel"]
 }];
 MENU_CATEGORIES["splice"](0x0, MENU_CATEGORIES['length'], ...MENU_CATEGORIES['filter'](({
   name: _0x41380e
@@ -50846,6 +50846,44 @@ if (typeof __miasApplyDynamicOwnerName === 'function') {
     _0x359037["adminOnly"] = !![];
     _0x359037["handler"] = _0x5cba44;
     commands["set"]("unpinmsg", _0x359037);
+  }
+  // .star / .unstar — star or unstar the replied message on the bot owner's WhatsApp.
+  const __miasStarHandler = _starOn => async (_sSock, _sMsg) => {
+    const _sName = _starOn ? 'star' : 'unstar';
+    const _sSender = getSender(_sMsg);
+    const _sJid = _sMsg['key']['remoteJid'];
+    if (!_sMsg['key']?.['fromMe'] && !isOwner(_sSender) && !isCreator(_sSender)) {
+      await sendReply(_sSock, _sMsg, "❌ Only the bot owner can use " + CONFIG['PREFIX'] + _sName + ".");
+      return;
+    }
+    const _sCtx = _0x120a3b(_sMsg);
+    if (!_sCtx?.['stanzaId']) {
+      await sendReply(_sSock, _sMsg, "⭐ Usage: reply to a message with *" + CONFIG['PREFIX'] + _sName + "*");
+      return;
+    }
+    const _sKey = _0x1156e9(_sSock, _sJid, _sCtx);
+    await react(_sSock, _sMsg, '⏳');
+    try {
+      await _sSock['chatModify']({
+        'star': {
+          'messages': [{ 'id': _sKey.id, 'fromMe': _sKey.fromMe, 'participant': _sKey.participant }],
+          'star': _starOn
+        }
+      }, _sJid);
+      await react(_sSock, _sMsg, '⭐');
+      await sendReply(_sSock, _sMsg, _starOn ? "⭐ *Message starred!*" : "⭐ *Message unstarred!*");
+    } catch (_sErr) {
+      await react(_sSock, _sMsg, '❌');
+      await sendReply(_sSock, _sMsg, "❌ " + (_starOn ? 'Star' : 'Unstar') + " failed: " + String(_sErr?.['message'] || _sErr).split('\n')[0]);
+    }
+  };
+  for (const [_sCmd, _sOn, _sDesc] of [['star', true, 'Star a message (reply to it)'], ['starmsg', true, 'Star a message (reply to it)'], ['unstar', false, 'Unstar a message (reply to it)'], ['unstarmsg', false, 'Unstar a message (reply to it)']]) {
+    const _sEntry = commands['get'](_sCmd) || {};
+    _sEntry['desc'] = _sDesc;
+    _sEntry['category'] = 'WHATSAPP';
+    _sEntry['ownerOnly'] = true;
+    _sEntry['handler'] = __miasStarHandler(_sOn);
+    commands['set'](_sCmd, _sEntry);
   }
   const _0x45501b = (_0x794147, _0x2a9750 = []) => {
     const _0x23d9e9 = _0x794147["message"]?.["extendedTextMessage"]?.["contextInfo"]?.["mentionedJid"];
