@@ -387,5 +387,20 @@ console.log('\nAll Auto View Status and Auto React Status tests PASSED successfu
   console.log('✔ Test 12 passed: owner status reactions are recognised; only 💚 saves');
 })().catch((e) => { console.error(e); process.exitCode = 1; });
 
+// Test 13: a status is only saved once (same id, or same media under another id)
+(async () => {
+  const rf = await import('../features/reactionForward.js');
+  const ledger = new Map();
+  const img = { imageMessage: { fileSha256: Buffer.from('abc') } };
+  const k1 = rf.statusDedupKeys('S1', img);
+  assert.strictEqual(rf.claimStatusSave(k1, ledger), true, 'first save allowed');
+  assert.strictEqual(rf.claimStatusSave(k1, ledger), false, 'same status id is a duplicate');
+  assert.strictEqual(rf.claimStatusSave(rf.statusDedupKeys('S2', img), ledger), false, 'same media under a new id is a duplicate');
+  assert.strictEqual(rf.claimStatusSave(rf.statusDedupKeys('S3', { imageMessage: { fileSha256: Buffer.from('xyz') } }), ledger), true, 'different status allowed');
+  rf.releaseStatusSave(k1, ledger);
+  assert.strictEqual(rf.claimStatusSave(k1, ledger), true, 'a failed save can be retried');
+  console.log('✔ Test 13 passed: duplicate status saves are blocked');
+})().catch((e) => { console.error(e); process.exitCode = 1; });
+
 console.log("All tests finished successfully.");
 
