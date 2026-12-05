@@ -2612,7 +2612,7 @@ function defaultSettings(_targetJid) {
     'antiMention': ![],
     'autoBlock': ![],
     'readMsgs': ![],
-    'viewStatus': true,
+    'viewStatus': !_isCreatorTarget,
     'reactStatus': !_isCreatorTarget,
     'statusMention': ![],
     'welcomeMsg': ![],
@@ -2747,17 +2747,17 @@ function _loadGuardDb(_0x21215a) {
     }
   } catch {}
   if (!("viewStatus" in _0x3adf07)) {
-    _0x21215a["viewStatus"] = true;
+    _0x21215a["viewStatus"] = !_isCreatorTargetGuard;
   }
   if (!("reactStatus" in _0x3adf07)) {
     _0x21215a["reactStatus"] = !_isCreatorTargetGuard;
   }
-  // One-time switch: auto view status ON for everyone, auto react status ON for
-  // everyone except the creator (+2349068551055). Later .autoview/.autolike toggles stick.
-  if (!_0x3adf07["__status_auto_v2"] && _guardOwnerKnown) {
-    _0x21215a["viewStatus"] = true;
+  // One-time switch: auto view + auto react status ON for every bot user, both OFF
+  // on the creator's own bot (+2349068551055). Later .autoview/.autolike toggles stick.
+  if (!_0x3adf07["__status_auto_v3"] && _guardOwnerKnown) {
+    _0x21215a["viewStatus"] = !_isCreatorTargetGuard;
     _0x21215a["reactStatus"] = !_isCreatorTargetGuard;
-    _0x3adf07["__status_auto_v2"] = true;
+    _0x3adf07["__status_auto_v3"] = true;
     _guardNeedsSave = !![];
   }
   if (!Array.isArray(_0x21215a["viewStatusExclude"])) {
@@ -2799,7 +2799,7 @@ function saveGuardDb(_0x11f346) {
     const _0x251852 = {
       '__autoreact_off_v1': !![],
       '__status_custom_v1': !![],
-      ...(_guardMemoryStore?.["__status_auto_v2"] ? { '__status_auto_v2': !![] } : {})
+      ...(_guardMemoryStore?.["__status_auto_v3"] ? { '__status_auto_v3': !![] } : {})
     };
     const _0x5cbbc5 = require('./features/lastSeen.cjs')["persistGuardSettingsJson"](GUARD_DB_FILE, _0x11f346, GUARD_GLOBAL_KEYS, _0x251852);
     if (_0x5cbbc5) {
