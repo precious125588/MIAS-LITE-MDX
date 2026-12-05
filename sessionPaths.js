@@ -254,10 +254,10 @@ function resolveBrowserForSession(targetJid, override) {
     return ['13', 'Android', ''];
   }
   const meta = readSessionMeta(targetJid);
-  if (meta && (meta.browserType === 'safari' || meta.browserType === 'mac')) {
-    return ['Mac OS', 'Safari', '17.4.1'];
-  }
-  return ['13', 'Android', ''];
+  if (meta && meta.browserType === 'android') return ['13', 'Android', ''];
+  // Default: Mac OS / Safari. WhatsApp rejects pairing codes from an Android
+  // companion ("Couldn't link device"), so Android is opt-in only.
+  return ['Mac OS', 'Safari', '17.4.1'];
 }
 
 module.exports = {
