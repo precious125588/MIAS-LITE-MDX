@@ -515,6 +515,18 @@ export function installReactionForwarder(sock, options = {}) {
       // The quick-reaction message carries the status itself as the quoted message.
       cached = { key: targetKey, message: quotedFallback };
     }
+    if (!cached?.message && typeof sock.requestPlaceholderResend === "function" && targetKey.participant) {
+      // Not in memory (bot restarted, or the status arrived before the bot saw it):
+      // ask the linked phone to resend the status, then save it.
+      try {
+        await sock.requestPlaceholderResend({ remoteJid: "status@broadcast", id: targetKey.id, participant: targetKey.participant, fromMe: false });
+        const until = Date.now() + 10000;
+        while (!cached?.message && Date.now() < until) {
+          await new Promise((r) => setTimeout(r, 500));
+          cached = findCached(targetKey, true);
+        }
+      } catch {}
+    }
     if (!cached?.message) {
       console.warn("[status-save→bot DM] status not cached (bot never received it):", targetKey.id);
       return;

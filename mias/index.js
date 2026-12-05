@@ -11456,7 +11456,6 @@ for (const _disabledCleanupName of [
   "replyentry", "viewentry", "linkme", "selfpair", "ownpair",
   "hd", "hdvideo", "hd-video", "tthd", "4k", "4kvideo", "uhd", "remini4k", "upscale",
   "amute", "unamute", "aunmute", "fixcheck", "v30", "v31", "buildinfo",
-  "archive", "archiver", "archivechat", "unarchive", "unarchiver", "unarchivechat",
   "fire", "ffstalk", "stalkff", "stalk-ff", "freefireid", "dcstalkff", "ffstalkdc", "dcffstalk"
 ]) {
   DISABLED_COMMANDS.add(_disabledCleanupName);
@@ -14135,7 +14134,8 @@ cmd(["listcmd"], {
 const {
   forwardRawArg,
   resolveWhatsAppDestination,
-  groupVcfFileName
+  groupVcfFileName,
+  channelDisplayName
 } = require("../lib/forwardDestination.cjs");
 const {
   sendChatMediaOrText,
@@ -14241,6 +14241,12 @@ cmd(["forward", "fwd"], {
           if (_0x40912b.endsWith('@g.us')) {
             const meta = await _0x4bb398["groupMetadata"](_0x40912b).catch(() => null);
             if (meta?.subject) return meta.subject.toUpperCase();
+          }
+          if (_0x40912b.endsWith('@newsletter')) {
+            const chName = await channelDisplayName(_0x4bb398, _0x40912b).catch(() => null);
+            if (chName) return chName.toUpperCase();
+            if (_0x199bf4 && !/^channel\s+\d+$/i.test(String(_0x199bf4))) return String(_0x199bf4).toUpperCase();
+            return "CHANNEL";
           }
           const _0x308571 = await _0x4bb398["getName"](_0x40912b);
           if (_0x308571 && !_0x308571["includes"]('@') && !/^\d+$/["test"](_0x308571)) {

@@ -162,6 +162,31 @@ export function isMenuEntryVisible(name, entry, context = {}) {
   if (context.safeMode && context.risky?.has(name)) return false;
   return true;
 }
+// Aliases registered as extra names for the same command (same entry object, or a
+// copy with the same handler and description) are hidden from every menu; they
+// still run when typed. The first registered name is the one the menu shows.
+function menuSharedEntryAliases(commands, aliases = new Map()) {
+  const out = new Map();
+  const byEntry = new Map();
+  const byHandler = new Map();
+  for (const [rawName, entry] of commands) {
+    if (!entry || typeof entry !== 'object') continue;
+    const name = String(rawName).toLowerCase();
+    if (entry.canonical || entry.isAlias || aliases.has(name) || MENU_ALIAS_MAP.has(name)) continue;
+    const primaryByEntry = byEntry.get(entry);
+    if (primaryByEntry) { out.set(name, primaryByEntry); continue; }
+    byEntry.set(entry, name);
+    if (typeof entry.handler !== 'function') continue;
+    const desc = String(entry.desc || '').trim();
+    if (!desc) continue;
+    let descs = byHandler.get(entry.handler);
+    if (!descs) { descs = new Map(); byHandler.set(entry.handler, descs); }
+    const primaryByHandler = descs.get(desc);
+    if (primaryByHandler) { out.set(name, primaryByHandler); continue; }
+    descs.set(desc, name);
+  }
+  return out;
+}
 export function canonicalMenuEntries(commands, aliases = new Map(), categories = [], context = {}) {
   const shared = new Map();
   for (const cat of categories) {
@@ -176,9 +201,10 @@ export function canonicalMenuEntries(commands, aliases = new Map(), categories =
   }
   const unique = new Map();
   const hidden = menuHiddenCanonicals(commands, aliases);
+  const sharedAliasOf = menuSharedEntryAliases(commands, aliases);
   for (const [name, entry] of commands) {
     if (!isMenuEntryVisible(name, entry, context)) continue;
-    const canonical = String(entry.canonical || aliases.get(name) || MENU_ALIAS_MAP.get(name) || name).toLowerCase();
+    const canonical = String(entry.canonical || aliases.get(name) || MENU_ALIAS_MAP.get(name) || sharedAliasOf.get(name) || name).toLowerCase();
     if (hidden.has(canonical) && !['tg-sticker', 'time'].includes(canonical)) continue;
     // A deleted canonical must not be advertised by a dangling alias.
     const primary = commands.get(canonical);
