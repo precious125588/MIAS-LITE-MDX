@@ -44,7 +44,12 @@ try { CVS = require('./lib/creatorVideoStore.cjs'); } catch (e) {
   // console.log silenced
 }
 let StatusEditQueue = null;
-try { StatusEditQueue = require('./lib/statusEditQueue.cjs').StatusEditQueue; } catch {}
+let isPlaceholderItem = () => false;
+try {
+  const SEQ = require('./lib/statusEditQueue.cjs');
+  StatusEditQueue = SEQ.StatusEditQueue;
+  if (typeof SEQ.isPlaceholderItem === 'function') isPlaceholderItem = SEQ.isPlaceholderItem;
+} catch {}
 let CVD = null;
 try { CVD = require('./lib/tiktokDiskDelivery.cjs'); } catch (e) {
   // console.log silenced
@@ -737,6 +742,7 @@ function routeZip(cat) {
   const out = [];
   for (const f of cat.files || []) out.push(...loadLinkFile(f));
   return out.filter(i => {
+    if (isPlaceholderItem(i)) return false;
     if (avoidedByCat(i, cat)) return false;
     if (TIKTOK_SEARCH_CATS.has(cat.key)) return true;
     return categoryCreators(cat).length ? true : matchesCat(i, cat);
@@ -1146,6 +1152,7 @@ function makeDeliveryPlan(fresh, initialSeen = []) {
     buckets.get(s).push(it);
   }
   const usedKeys = new Set(initialSeen);
+  const requestKeys = new Set();
   const usedSrc = new Set();
   const failedSrc = new Set();
   const usedCreators = new Set();
@@ -1169,8 +1176,29 @@ function makeDeliveryPlan(fresh, initialSeen = []) {
       }
       return null;
     },
-    delivered(c) { usedKeys.add(c.key); usedSrc.add(c.src); if (c.creator) usedCreators.add(c.creator); },
-    failed(c) { usedKeys.add(c.key); failedSrc.add(c.src); },
+    // Backup candidates can be added mid-request so a failed download is replaced
+    // instead of ending the request with only one edit.
+    add(items) {
+      let added = 0;
+      for (const it of items || []) {
+        if (!it) continue;
+        const k = contentKeyOf(it);
+        // Keys tried in this request are final. A key the user saw in an earlier
+        // request may come back when the backup pool was reset for that user.
+        if (requestKeys.has(k)) continue;
+        usedKeys.delete(k);
+        let dup = false;
+        for (const list of buckets.values()) if (list.some((x) => contentKeyOf(x) === k)) { dup = true; break; }
+        if (dup) continue;
+        const s = it.src || 'other';
+        if (!buckets.has(s)) buckets.set(s, []);
+        buckets.get(s).push(it);
+        added++;
+      }
+      return added;
+    },
+    delivered(c) { usedKeys.add(c.key); requestKeys.add(c.key); usedSrc.add(c.src); if (c.creator) usedCreators.add(c.creator); },
+    failed(c) { usedKeys.add(c.key); requestKeys.add(c.key); failedSrc.add(c.src); },
   };
 }
 
@@ -1472,59 +1500,127 @@ module.exports = {
       }
     }
 
-    async function runEditCmdOnce(catKey, sock, msg, jid, user, cat) {
-      await doReact(sock, msg, '🌀', P);
-      // Requests consume the already-prefetched persistent queue. Network lookups
-      // run only in background workers, never in this command handler.
-      if (_statusQueue && _statusQueue.count(catKey) < 2 && _statusQueue.locks?.has(catKey)) {
-        await Promise.race([
-          _statusQueue.locks.get(catKey).catch(() => {}),
-          new Promise((resolve) => setTimeout(resolve, 8000)),
-        ]);
-      }
+    // Two edits per request. The persistent queue keeps two ready; when one of them
+    // fails to download/send, backups are pulled (more queue items, repository links,
+    // last-good cache, then one fresh background refill) until two are delivered or
+    // the attempt budget is used up.
+    const EDITS_PER_REQUEST = 2;
+    const MAX_DELIVERY_ATTEMPTS = 8;
+    const QUEUE_WAIT_MS = 8000;
+    const LATE_REFILL_WAIT_MS = 20000;
+
+    function waitFor(promise, ms) {
+      if (!promise) return Promise.resolve();
+      let timer = null;
+      return Promise.race([
+        Promise.resolve(promise).catch(() => {}),
+        new Promise((resolve) => { timer = setTimeout(resolve, ms); }),
+      ]).finally(() => clearTimeout(timer));
+    }
+
+    function queueFilter(catKey, cat) {
       const recentDelivered = getRecentDelivered(catKey);
-      const leases = _statusQueue ? _statusQueue.reserve(catKey, 2, (item) => {
+      return (item) => {
         const k = contentKeyOf(item);
         if (recentDelivered.includes(k)) return false;
         if (isPhotoSlider(item)) return false;
+        if (isPlaceholderItem(item)) return false;
         if (avoidedByCat(item, cat)) return false;
+        if (isDeadLink(item.url)) return false;
         const digg = parseStatNum(item.digg_count || item.digg || 0);
         if (digg > 0 && digg < 1000) return false;
         if (TIKTOK_SEARCH_CATS.has(catKey) && digg < 1000) return false;
         return true;
-      }) : [];
-      if (!leases.length) {
-        await doReact(sock, msg, '❌', P);
-        clearReactDelayed(sock, msg, 3000, P);
-        return P.sendReply(sock, msg, `❌ ${cat.label} edits are being refreshed in the background. Please try again shortly.`);
+      };
+    }
+
+    function reserveFromQueue(catKey, cat, n, userSeen, excludeKeys) {
+      if (!_statusQueue || n <= 0) return [];
+      const leases = _statusQueue.reserve(catKey, n, queueFilter(catKey, cat));
+      const out = [];
+      for (const lease of leases) {
+        const item = { ...lease, _queueToken: lease.token };
+        const k = contentKeyOf(item);
+        if (userSeen.has(k) || excludeKeys.has(k)) {
+          // Not consumed: put it back so another user can still receive it.
+          _statusQueue.release(lease.token);
+        } else {
+          out.push(item);
+        }
+      }
+      return out;
+    }
+
+    function backupCandidates(catKey, cat, user, n, excludeKeys) {
+      if (n <= 0) return [];
+      const pool = [...routeZip(cat), ...loadLastGood(catKey)].filter((i) =>
+        i && i.url && !isPlaceholderItem(i) && !avoidedByCat(i, cat) && !isDeadLink(i.url) && !excludeKeys.has(contentKeyOf(i)));
+      // Prefer ids never delivered globally; fall back to the per-user unseen pool.
+      const fresh = _statusQueue ? pool.filter((i) => !_statusQueue.isUsed(i)) : pool;
+      let picked = pickUnseen(user, catKey, fresh, n);
+      if (picked.length < n) {
+        const have = new Set(picked.map(contentKeyOf));
+        const more = pickUnseen(user, catKey, pool.filter((i) => !have.has(contentKeyOf(i))), n - picked.length);
+        picked = picked.concat(more);
+      }
+      return picked;
+    }
+
+    async function runEditCmdOnce(catKey, sock, msg, jid, user, cat) {
+      await doReact(sock, msg, '🌀', P);
+      // Make sure two edits are ready: start a refill if the queue is short and wait briefly.
+      if (_statusQueue && _queueRefillFn && _statusQueue.count(catKey) < EDITS_PER_REQUEST) {
+        const pending = _statusQueue.locks?.get(catKey) || _statusQueue.refill(catKey, _queueRefillFn);
+        await waitFor(pending, QUEUE_WAIT_MS);
       }
 
       const seen = loadSeen();
       const userSeen = new Set(((seen[user] || {})[catKey]) || []);
-      const reserved = [];
-      for (const lease of leases) {
-        const item = { ...lease, _queueToken: lease.token };
-        if (!userSeen.has(contentKeyOf(item))) {
-          reserved.push(item);
-        } else {
-          _statusQueue?.settle(lease.token, true);
-        }
-      }
-      if (reserved.length < 2) {
-        const pool = [...routeZip(cat), ...loadLastGood(catKey)].filter(i => !avoidedByCat(i, cat));
-        const extra = pickUnseen(user, catKey, pool, 2 - reserved.length);
-        reserved.push(...extra);
+      const considered = new Set();
+      const leased = [];
+      const track = (items) => {
+        for (const it of items) { considered.add(contentKeyOf(it)); if (it._queueToken) leased.push(it); }
+        return items;
+      };
+
+      const initial = track(reserveFromQueue(catKey, cat, EDITS_PER_REQUEST, userSeen, considered));
+      if (initial.length < EDITS_PER_REQUEST) {
+        initial.push(...track(backupCandidates(catKey, cat, user, EDITS_PER_REQUEST - initial.length, considered)));
       }
       if (_statusQueue && _queueRefillFn) void _statusQueue.refill(catKey, _queueRefillFn);
-      const plan = makeDeliveryPlan(reserved, userSeen);
+
+      // Items picked for this request were already filtered for this user (the backup
+      // pool resets once a user has seen everything), so they must not be dropped here.
+      const initialKeys = new Set(initial.map(contentKeyOf));
+      const plan = makeDeliveryPlan(initial, [...userSeen].filter((k) => !initialKeys.has(k)));
       const sent = [];
       const attempted = new Set();
       let fourKError = null;
-      while (sent.length < 2) {
-        const c = plan.next();
-        if (!c) break;
+      let attempts = 0;
+      let lateRefillDone = false;
+
+      const topUp = async () => {
+        const need = EDITS_PER_REQUEST - sent.length;
+        let added = plan.add(track(reserveFromQueue(catKey, cat, need, userSeen, considered)));
+        if (!added) added = plan.add(track(backupCandidates(catKey, cat, user, need + 1, considered)));
+        if (!added && !lateRefillDone && _statusQueue && _queueRefillFn) {
+          lateRefillDone = true;
+          await waitFor(_statusQueue.locks?.get(catKey) || _statusQueue.refill(catKey, _queueRefillFn), LATE_REFILL_WAIT_MS);
+          added = plan.add(track(reserveFromQueue(catKey, cat, need, userSeen, considered)));
+        }
+        return added;
+      };
+
+      while (sent.length < EDITS_PER_REQUEST && attempts < MAX_DELIVERY_ATTEMPTS) {
+        let c = plan.next();
+        if (!c) {
+          if (!(await topUp())) break;
+          c = plan.next();
+          if (!c) break;
+        }
         if (attempted.has(c.key)) continue;
         attempted.add(c.key);
+        attempts++;
         let caption = String(c.item.caption || c.item.title || (cat.label + ' edit'))
           .replace(/\s+/g, ' ').trim().slice(0, 120) || (cat.label + ' edit');
         if (catKey === 'freefire' || (cat && cat.key === 'freefire')) {
@@ -1536,13 +1632,20 @@ module.exports = {
         if (ok) {
           plan.delivered(c);
           sent.push(c.key);
-          _statusQueue?.settle(c.item._queueToken, true);
+          if (c.item._queueToken) _statusQueue?.settle(c.item._queueToken, true);
+          else _statusQueue?.markUsed(c.item);
         } else {
           if (res && res.error) fourKError = res.error;
           plan.failed(c);
           markDeadLink(c.item.url);
-          _statusQueue?.settle(c.item._queueToken, false);
+          if (c.item._queueToken) _statusQueue?.settle(c.item._queueToken, false);
+          else _statusQueue?.markFailed(c.item);
         }
+      }
+
+      // Leases that were never attempted (attempt budget reached) go back to the queue.
+      for (const it of leased) {
+        if (!attempted.has(contentKeyOf(it))) _statusQueue?.release(it._queueToken);
       }
       if (sent.length) {
         markSeen(user, catKey, sent);
@@ -1554,7 +1657,7 @@ module.exports = {
         console.log(`${username} with the ${cmd} ${vidWord}`);
         await doReact(sock, msg, '✅', P);
         clearReactDelayed(sock, msg, 2500, P);
-        if (sent.length < 2 && !fourKError) await P.sendReply(sock, msg, '⚠️ Only one edit could be delivered this time (some sources were down).');
+        if (sent.length < EDITS_PER_REQUEST && !fourKError) await P.sendReply(sock, msg, '⚠️ Only one edit could be delivered this time (some sources were down).');
         if (fourKError) await P.sendReply(sock, msg, fourKError);
       } else {
         await doReact(sock, msg, '❌', P);

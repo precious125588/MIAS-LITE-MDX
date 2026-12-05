@@ -5,6 +5,11 @@ const path = require('node:path');
 
 const DEFAULT_CAPACITY = 2;
 const REJECTED_HISTORY_LIMIT = 5000;
+// A single failed download is usually a temporary source outage, not a dead video.
+// Failed ids cool down for an hour and are only rejected for good after repeated failures.
+const FAILURE_COOLDOWN_MS = 60 * 60 * 1000;
+const MAX_FAILURES = 3;
+const FAILURE_HISTORY_LIMIT = 5000;
 
 function videoId(item) {
   const text = String(item && (item.url || item.cid) || '');
@@ -12,10 +17,22 @@ function videoId(item) {
   return match ? match[1] : '';
 }
 
+// Example/placeholder links such as .../video/7312345678901234567 never resolve,
+// so they would burn one of the two delivery slots on every request. Real TikTok
+// ids are time-based and never contain a run of 8 consecutive ascending digits.
+const ASCENDING_DIGITS = '01234567890123456789012345678901234567890';
+function isPlaceholderId(id) {
+  const s = String(id || '');
+  if (!/^\d{15,}$/.test(s)) return false;
+  for (let i = 0; i + 8 <= s.length; i++) if (ASCENDING_DIGITS.includes(s.slice(i, i + 8))) return true;
+  return /(\d)\1{7,}/.test(s);
+}
+function isPlaceholderItem(item) { return isPlaceholderId(videoId(item)); }
+
 function compactItem(item) {
   if (!item || typeof item !== 'object') return null;
   const id = videoId(item);
-  if (!id || !/^https?:\/\//i.test(String(item.url || ''))) return null;
+  if (!id || isPlaceholderId(id) || !/^https?:\/\//i.test(String(item.url || ''))) return null;
   return {
     id,
     url: String(item.url),
@@ -38,6 +55,7 @@ class StatusEditQueue {
     this.inflight = new Map();
     this.used = new Set();
     this.rejected = new Set();
+    this.failures = new Map(); // id -> { count, at }
     this.locks = new Map();
     this.timer = null;
     this.stopped = false;
@@ -49,6 +67,10 @@ class StatusEditQueue {
       const saved = JSON.parse(fs.readFileSync(this.filePath, 'utf8'));
       this.used = new Set((Array.isArray(saved.used) ? saved.used : []).filter(x => /^\d{6,}$/.test(String(x))));
       this.rejected = new Set((Array.isArray(saved.rejected) ? saved.rejected : []).filter(x => /^\d{6,}$/.test(String(x))).slice(-REJECTED_HISTORY_LIMIT));
+      const savedFailures = saved.failures && typeof saved.failures === 'object' ? saved.failures : {};
+      for (const [id, f] of Object.entries(savedFailures)) {
+        if (/^\d{6,}$/.test(id) && f && Number(f.count) > 0) this.failures.set(id, { count: Number(f.count), at: Number(f.at) || 0 });
+      }
       const savedQueues = saved.queues && typeof saved.queues === 'object' ? saved.queues : {};
       for (const [key, list] of Object.entries(savedQueues)) {
         if (!this.categories.has(key) || !Array.isArray(list)) continue;
@@ -71,6 +93,7 @@ class StatusEditQueue {
       inflight: [...this.inflight.values()],
       used: [...this.used],
       rejected: [...this.rejected].slice(-REJECTED_HISTORY_LIMIT),
+      failures: Object.fromEntries([...this.failures].slice(-FAILURE_HISTORY_LIMIT)),
     };
     try {
       fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
@@ -88,6 +111,7 @@ class StatusEditQueue {
     if (!this.categories.has(category)) return false;
     const compact = compactItem(item);
     if (!compact || this.used.has(compact.id) || this.rejected.has(compact.id)) return false;
+    if (this.isCoolingDown(compact.id)) return false;
     if (this.queues.get(category).some(x => x.id === compact.id)) return false;
     if ([...this.inflight.values()].some(x => x.item.id === compact.id)) return false;
     for (const [otherKey, list] of this.queues) {
@@ -97,6 +121,64 @@ class StatusEditQueue {
     if (list.length >= this.capacity) return false;
     list.push(compact);
     if (save) this.persist();
+    return true;
+  }
+
+  isCoolingDown(id) {
+    const f = this.failures.get(String(id || ''));
+    if (!f) return false;
+    if (Date.now() - f.at > FAILURE_COOLDOWN_MS) return false;
+    return true;
+  }
+
+  recordFailure(id) {
+    id = String(id || '');
+    if (!/^\d{6,}$/.test(id)) return;
+    const prev = this.failures.get(id);
+    const count = (prev ? prev.count : 0) + 1;
+    this.failures.delete(id);
+    this.failures.set(id, { count, at: Date.now() });
+    if (count >= MAX_FAILURES) { this.rejected.add(id); this.failures.delete(id); }
+    while (this.failures.size > FAILURE_HISTORY_LIMIT) this.failures.delete(this.failures.keys().next().value);
+  }
+
+  // Delivery that happened outside the queue (backup candidates) is still recorded
+  // globally so the same TikTok id is not queued and served again.
+  markUsed(item) {
+    const id = videoId(item);
+    if (!id) return false;
+    this.used.add(id);
+    this.failures.delete(id);
+    for (const list of this.queues.values()) {
+      const idx = list.findIndex(x => x.id === id);
+      if (idx >= 0) list.splice(idx, 1);
+    }
+    this.persist();
+    return true;
+  }
+
+  markFailed(item) {
+    const id = videoId(item);
+    if (!id) return false;
+    this.recordFailure(id);
+    this.persist();
+    return true;
+  }
+
+  isUsed(item) {
+    const id = videoId(item);
+    return !!id && (this.used.has(id) || this.rejected.has(id) || this.isCoolingDown(id));
+  }
+
+  // Returns a lease to the front of its queue without consuming it, e.g. when the
+  // requesting user has already seen that edit; another user can still get it.
+  release(token) {
+    const lease = this.inflight.get(token);
+    if (!lease) return false;
+    this.inflight.delete(token);
+    const list = this.queues.get(lease.category);
+    if (list && !list.some(x => x.id === lease.item.id)) list.unshift(lease.item);
+    this.persist();
     return true;
   }
 
@@ -135,8 +217,8 @@ class StatusEditQueue {
     const lease = this.inflight.get(token);
     if (!lease) return false;
     this.inflight.delete(token);
-    if (delivered) this.used.add(lease.item.id);
-    else this.rejected.add(lease.item.id);
+    if (delivered) { this.used.add(lease.item.id); this.failures.delete(lease.item.id); }
+    else this.recordFailure(lease.item.id);
     this.persist();
     return true;
   }
@@ -197,4 +279,4 @@ class StatusEditQueue {
   }
 }
 
-module.exports = { StatusEditQueue, videoId, compactItem, DEFAULT_CAPACITY };
+module.exports = { StatusEditQueue, videoId, compactItem, isPlaceholderId, isPlaceholderItem, DEFAULT_CAPACITY };
