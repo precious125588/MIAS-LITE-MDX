@@ -67,7 +67,7 @@ test('Baileys patch: pairing code accepted, device registers as ANDROID_PHONE', 
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'baileys-'));
   const copy = path.join(tmp, 'baileys');
   fs.cpSync(installed, copy, { recursive: true, dereference: true });
-  fs.symlinkSync(path.join(root, 'node_modules'), path.join(copy, 'node_modules'), 'dir');
+  if (!fs.existsSync(path.join(copy, 'node_modules'))) fs.symlinkSync(path.join(root, 'node_modules'), path.join(copy, 'node_modules'), 'dir');
   const res = patchBaileysDir(copy, () => {});
   assert.ok(res.every((r) => r.status === 'patched' || r.status === 'already'), JSON.stringify(res));
   assert.ok(patchBaileysDir(copy, () => {}).every((r) => r.status === 'already'));
@@ -111,4 +111,37 @@ test('new Android SESSION_ID replaces an older browser link for the same number'
 
   // Restart with the same Android session ID: no further replacement.
   assert.equal(initializeSessionDirectory(dir, { canonicalJid: jid, credsObj: fresh }).initialized, false);
+});
+
+test('offline backlog is drained: batches are requested until the end marker', { skip: !installed && 'baileys not installed' }, async () => {
+  const { patchOfflineDrain } = require(path.join(root, 'scripts', 'android-companion-patch.cjs'));
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'baileys-drain-'));
+  const copy = path.join(tmp, 'baileys');
+  fs.cpSync(installed, copy, { recursive: true, dereference: true });
+  assert.equal(patchOfflineDrain(copy, () => {}).status, 'patched');
+  assert.equal(patchOfflineDrain(copy, () => {}).status, 'already');
+
+  // Run the patched handlers against a fake socket.
+  const src = fs.readFileSync(path.join(copy, 'lib', 'Socket', 'socket.js'), 'utf8');
+  const a = src.indexOf('/* __MIAS_OFFLINE_DRAIN__ */');
+  const b = src.indexOf("ws.on('CB:ib,,edge_routing'");
+  const c = src.indexOf("ws.on('CB:ib,,offline', (node) => {");
+  const d = src.indexOf('const child', c);
+  const body = (src.slice(a, b) + src.slice(c, d) + '});').replace(/\bclosed\b/g, 'state.closed');
+  const handlers = {};
+  let sent = 0;
+  const state = { closed: false };
+  const timers = [];
+  const fakeSetInterval = (fn) => { timers.push(fn); return timers.length; };
+  new Function('ws', 'sendNode', 'logger', 'state', 'setInterval', 'clearInterval', body)(
+    { on: (k, f) => { handlers[k] = f; } }, async () => { sent++; }, { info() {} }, state,
+    fakeSetInterval, (id) => { if (id) timers[id - 1] = () => {}; }
+  );
+  await handlers['CB:ib,,offline_preview']({});
+  assert.equal(sent, 1);
+  timers.forEach((t) => t()); timers.forEach((t) => t());
+  assert.equal(sent, 3, 'keeps asking while the backlog is not finished');
+  handlers['CB:ib,,offline']({});
+  timers.forEach((t) => t());
+  assert.equal(sent, 3, 'stops once the offline end marker arrives');
 });

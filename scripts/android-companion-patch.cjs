@@ -90,6 +90,68 @@ function patchBaileysDir(dir, log = console.log) {
   return results;
 }
 
+// Baileys asks for ONE offline batch (100 stanzas) and never again. With a bigger
+// backlog (common after re-pairing, a restart or many statuses) the server holds
+// every later message, live ones included, so the bot looks connected but barely
+// replies. Keep asking every 3 s until the "offline" end marker arrives.
+// Upstream: Baileys issues #2954 / #2960, PR #2926. Applies to every browser.
+const DRAIN_MARK = '__MIAS_OFFLINE_DRAIN__';
+
+function patchOfflineDrain(dir, log = console.log) {
+  const file = path.join(dir, 'lib', 'Socket', 'socket.js');
+  if (!fs.existsSync(file)) return { file, status: 'missing' };
+  let code = fs.readFileSync(file, 'utf8');
+  if (code.includes(DRAIN_MARK)) return { file, status: 'already' };
+  const steps = [
+    [
+      'offline-preview',
+      /ws\.on\('CB:ib,,offline_preview', async \(node\) => \{\s*logger\.info\('offline preview received', JSON\.stringify\(node\)\);\s*await sendNode\(\{\s*tag: 'ib',\s*attrs: \{\},\s*content: \[\{ tag: 'offline_batch', attrs: \{ count: '100' \} \}\]\s*\}\);\s*\}\);/,
+      `/* ${DRAIN_MARK} */
+    let miasOfflineTimer;
+    let miasOfflineDone = false;
+    ws.on('CB:ib,,offline_preview', async (node) => {
+        logger.info('offline preview received', JSON.stringify(node));
+        miasOfflineDone = false;
+        clearInterval(miasOfflineTimer);
+        const askBatch = () => sendNode({
+            tag: 'ib',
+            attrs: {},
+            content: [{ tag: 'offline_batch', attrs: { count: '100' } }]
+        });
+        await askBatch();
+        if (miasOfflineDone || closed) return;
+        let miasTries = 0;
+        miasOfflineTimer = setInterval(() => {
+            if (miasOfflineDone || closed || ++miasTries > 200) {
+                clearInterval(miasOfflineTimer);
+                return;
+            }
+            askBatch().catch(() => { });
+        }, 3000);
+    });`
+    ],
+    [
+      'offline-done',
+      "ws.on('CB:ib,,offline', (node) => {",
+      "ws.on('CB:ib,,offline', (node) => {\n        miasOfflineDone = true;\n        clearInterval(miasOfflineTimer);"
+    ],
+    [
+      'end-clear',
+      'clearInterval(keepAliveReq);',
+      'clearInterval(keepAliveReq);\n        try { clearInterval(miasOfflineTimer); } catch { }'
+    ]
+  ];
+  for (const [name, from, to] of steps) {
+    if (typeof from === 'string' ? !code.includes(from) : !from.test(code)) {
+      log(`[offline-drain] pattern "${name}" not found in ${file}; left unpatched`);
+      return { file, status: 'pattern_missing', step: name };
+    }
+    code = code.replace(from, to);
+  }
+  fs.writeFileSync(file, code, 'utf8');
+  return { file, status: 'patched' };
+}
+
 function candidateDirs(roots) {
   const out = [];
   for (const root of roots) {
@@ -112,7 +174,7 @@ function applyAndroidCompanionPatch(roots = [process.cwd()], log = console.log) 
   const dirs = candidateDirs(roots);
   const summary = [];
   for (const dir of dirs) {
-    const res = patchBaileysDir(dir, log);
+    const res = [...patchBaileysDir(dir, log), patchOfflineDrain(dir, log)];
     const ok = res.every((r) => r.status === 'patched' || r.status === 'already');
     summary.push({ dir, ok, res });
     log(`[android-companion] ${ok ? 'ready' : 'INCOMPLETE'}: ${dir}`);
@@ -120,7 +182,7 @@ function applyAndroidCompanionPatch(roots = [process.cwd()], log = console.log) 
   return summary;
 }
 
-module.exports = { applyAndroidCompanionPatch, patchBaileysDir, MARK };
+module.exports = { applyAndroidCompanionPatch, patchBaileysDir, patchOfflineDrain, MARK, DRAIN_MARK };
 
 if (require.main === module) {
   const summary = applyAndroidCompanionPatch([path.resolve(__dirname, '..'), process.cwd()]);
