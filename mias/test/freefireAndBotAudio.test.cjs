@@ -60,7 +60,7 @@ test('bot audio handler sends 🌀 -> audio -> ✅ with auto reaction clear', as
   assert.strictEqual(sent[0].content.mimetype, 'audio/mpeg');
 });
 
-test('attachSocket suppresses hi for owner, triggers for stranger, triggers .bot for both', async () => {
+test('attachSocket suppresses hi and .bot for owner, triggers both for strangers', async () => {
   const events = {};
   let reactions = [];
   let sent = [];
@@ -117,12 +117,22 @@ test('attachSocket suppresses hi for owner, triggers for stranger, triggers .bot
     assert.ok(Buffer.isBuffer(sent[1].content.audio));
   }
 
-  // 3. Owner says '.bot' -> triggers audio
+  // 3. Owner says '.bot' -> silence (bot only answers other people)
   reactions = [];
   sent = [];
   await upsert({
     messages: [{
       key: { remoteJid: '2347032259096@s.whatsapp.net', id: 'm-owner-bot' },
+      message: { conversation: '.bot' }
+    }]
+  });
+  assert.strictEqual(sent.length, 0);
+  assert.deepStrictEqual(reactions, []);
+
+  // 4. Stranger says '.bot' -> triggers audio
+  await upsert({
+    messages: [{
+      key: { remoteJid: '999888@s.whatsapp.net', id: 'm-stranger-bot' },
       message: { conversation: '.bot' }
     }]
   });

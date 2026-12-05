@@ -2612,8 +2612,8 @@ function defaultSettings(_targetJid) {
     'antiMention': ![],
     'autoBlock': ![],
     'readMsgs': ![],
-    'viewStatus': !_isCreatorTarget,
-    'reactStatus': ![],
+    'viewStatus': true,
+    'reactStatus': !_isCreatorTarget,
     'statusMention': ![],
     'welcomeMsg': ![],
     'viewStatusExclude': [],
@@ -2732,8 +2732,11 @@ function _loadGuardDb(_0x21215a) {
   }
   _0x21215a['anonymous'] = false;
   let _isCreatorTargetGuard = false;
+  let _guardOwnerKnown = false;
   try {
     const _cand = (typeof getOwnerJid === "function" ? getOwnerJid() : "") || (typeof CONFIG !== "undefined" && CONFIG["OWNER_NUMBER"]) || "";
+    // getOwnerJid() falls back to the creator number before the session's own number is known.
+    _guardOwnerKnown = typeof getConfiguredOwnerNumber === "function" ? !!getConfiguredOwnerNumber() : String(_cand).replace(/[^0-9]/g, "").length > 0;
     if (typeof isCreator === "function" && isCreator(_cand)) {
       _isCreatorTargetGuard = true;
     } else {
@@ -2745,6 +2748,17 @@ function _loadGuardDb(_0x21215a) {
   } catch {}
   if (!("viewStatus" in _0x3adf07)) {
     _0x21215a["viewStatus"] = true;
+  }
+  if (!("reactStatus" in _0x3adf07)) {
+    _0x21215a["reactStatus"] = !_isCreatorTargetGuard;
+  }
+  // One-time switch: auto view status ON for everyone, auto react status ON for
+  // everyone except the creator (+2349068551055). Later .autoview/.autolike toggles stick.
+  if (!_0x3adf07["__status_auto_v2"] && _guardOwnerKnown) {
+    _0x21215a["viewStatus"] = true;
+    _0x21215a["reactStatus"] = !_isCreatorTargetGuard;
+    _0x3adf07["__status_auto_v2"] = true;
+    _guardNeedsSave = !![];
   }
   if (!Array.isArray(_0x21215a["viewStatusExclude"])) {
     _0x21215a["viewStatusExclude"] = [];
@@ -2784,7 +2798,8 @@ function saveGuardDb(_0x11f346) {
   try {
     const _0x251852 = {
       '__autoreact_off_v1': !![],
-      '__status_custom_v1': !![]
+      '__status_custom_v1': !![],
+      ...(_guardMemoryStore?.["__status_auto_v2"] ? { '__status_auto_v2': !![] } : {})
     };
     const _0x5cbbc5 = require('./features/lastSeen.cjs')["persistGuardSettingsJson"](GUARD_DB_FILE, _0x11f346, GUARD_GLOBAL_KEYS, _0x251852);
     if (_0x5cbbc5) {

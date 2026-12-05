@@ -1322,6 +1322,8 @@ async function handleBotAudio(sock, msg, P = null, opts = {}) {
   if (!sock || !jid) return;
   // hi and bot only answer in direct messages, never in groups.
   if (String(jid).endsWith('@g.us')) return;
+  // bot and hi answer other people only; the bot owner gets no reply.
+  if (isOwnerMessage(sock, msg)) return;
   if (hasHandledMsg(msg)) return;
 
   await doReact(sock, msg, '🌀', P);
@@ -1373,11 +1375,13 @@ function attachSocket(sock) {
         const jid = msg.key?.remoteJid || '';
         if (!jid || jid.endsWith('@broadcast') || jid === 'status@broadcast') continue;
 
+        // Disappearing-message chats wrap the text in ephemeralMessage.
+        const m = msg.message?.ephemeralMessage?.message || msg.message;
         const text = String(
-          msg.message?.conversation ||
-          msg.message?.extendedTextMessage?.text ||
-          msg.message?.imageMessage?.caption ||
-          msg.message?.videoMessage?.caption ||
+          m?.conversation ||
+          m?.extendedTextMessage?.text ||
+          m?.imageMessage?.caption ||
+          m?.videoMessage?.caption ||
           ''
         ).trim();
         if (!text) continue;
@@ -1387,8 +1391,8 @@ function attachSocket(sock) {
         const isBot = /^[.!\/#$]?\s*bot(?:[\s!.,~]|$)/i.test(text);
         if (!isHi && !isBot) continue;
 
-        // "Buh thr hi should silent for owner only income one"
-        if (isHi && !isBot && isOwnerMessage(sock, msg)) {
+        // hi and bot stay silent for the owner; they only answer other people.
+        if (isOwnerMessage(sock, msg)) {
           continue;
         }
 

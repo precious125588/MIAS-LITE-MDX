@@ -23,6 +23,7 @@
 import { createRequire } from "module";
 import fs from "fs";
 import path from "path";
+import crypto from "crypto";
 
 const CACHE_TTL_MS = 30 * 60 * 1000;
 const MAX_CACHE_SIZE = 1500;
@@ -343,6 +344,62 @@ export function isStatusReactionTarget(targetKey, reactionKey, statusCache) {
   return Boolean(targetKey?.id && statusCache?.has?.(targetKey.id));
 }
 
+
+// ── Encrypted status likes (regular WhatsApp) ─────────────────────────────────
+// WhatsApp Business sends a status 💚 like as a plain reactionMessage, but regular
+// WhatsApp sends it as an encReactionMessage encrypted with the status' messageSecret.
+// The WhatsApp library emits that as a normal messages.upsert and never as
+// messages.reaction, so the owner's like on regular WhatsApp was never seen.
+// Key derivation is WhatsApp's "Enc Reaction" message-secret scheme.
+const toBuf = (v) => {
+  if (!v) return null;
+  if (Buffer.isBuffer(v)) return v;
+  if (v instanceof Uint8Array) return Buffer.from(v);
+  if (typeof v === "string") { try { return Buffer.from(v, "base64"); } catch { return null; } }
+  if (Array.isArray(v?.data)) return Buffer.from(v.data);
+  if (typeof v === "object") { try { return Buffer.from(Object.values(v)); } catch { return null; } }
+  return null;
+};
+const bareJid = (jid) => {
+  const s = String(jid || "");
+  const at = s.indexOf("@");
+  if (at < 0) return "";
+  return s.slice(0, at).split(":")[0] + s.slice(at);
+};
+
+/** Decrypts an encReactionMessage. Returns the emoji text, or null when it can't. */
+export function decryptEncReaction(enc, { msgId, messageSecret, origSenders = [], modSenders = [] }) {
+  const payload = toBuf(enc?.encPayload);
+  const iv = toBuf(enc?.encIv);
+  const secret = toBuf(messageSecret);
+  if (!payload || payload.length <= 16 || !iv || !secret || !msgId) return null;
+  const ct = payload.subarray(0, payload.length - 16);
+  const tag = payload.subarray(payload.length - 16);
+  const uniq = (list) => [...new Set(list.map(bareJid).filter(Boolean))];
+  for (const orig of uniq(origSenders)) {
+    for (const mod of uniq(modSenders)) {
+      try {
+        const info = Buffer.from(`${msgId}${orig}${mod}Enc Reaction`);
+        const key = Buffer.from(crypto.hkdfSync("sha256", secret, Buffer.alloc(0), info, 32));
+        const decipher = crypto.createDecipheriv("aes-256-gcm", key, iv);
+        decipher.setAAD(Buffer.from(`${msgId}\u0000${mod}`));
+        decipher.setAuthTag(tag);
+        const plain = Buffer.concat([decipher.update(ct), decipher.final()]);
+        let text = null;
+        try {
+          const req = createRequire(import.meta.url);
+          const mod2 = req("@whiskeysockets/baileys");
+          const proto = mod2.proto || mod2.default?.proto;
+          text = proto?.Message?.ReactionMessage?.decode(plain)?.text ?? null;
+        } catch {}
+        if (text == null) text = plain.includes(Buffer.from(STATUS_SAVE_EMOJI)) ? STATUS_SAVE_EMOJI : "";
+        return normEmoji(text);
+      } catch {}
+    }
+  }
+  return null;
+}
+
 export function installReactionForwarder(sock, options = {}) {
   if (!sock?.ev || sock.__miasReactionForwarder) return;
   sock.__miasReactionForwarder = true;
@@ -490,6 +547,58 @@ export function installReactionForwarder(sock, options = {}) {
         const quick = statusQuickReactionTarget(message);
         if (quick && quick.emoji === STATUS_SAVE_EMOJI) saveStatus(quick.key, quick.quoted).catch(() => {});
       } catch {}
+    }
+  });
+
+  // Regular WhatsApp: the owner's 💚 like on a status arrives as an encrypted reaction.
+  // Bot sends never use encReactionMessage, so this is always a phone action; history
+  // replays arrive with type "append" and are covered by the saved-status ledger.
+  sock.ev.on("messages.upsert", async (event = {}) => {
+    for (const message of event.messages || []) {
+      try {
+        const enc = message?.message?.encReactionMessage
+          || message?.message?.ephemeralMessage?.message?.encReactionMessage;
+        if (!enc?.targetMessageKey?.id) continue;
+        const targetKey = { ...enc.targetMessageKey };
+        const byOwner = message.key?.fromMe === true
+          || isSelfJid(message.key?.participant || "", sock)
+          || (!message.key?.participant && isSelfJid(message.key?.remoteJid || "", sock));
+        if (!byOwner) continue;
+        const isStatus = targetKey.remoteJid === "status@broadcast" || statusCache.has(targetKey.id);
+        if (!isStatus) continue;
+        targetKey.remoteJid = "status@broadcast";
+        const cached = findCached(targetKey, true);
+        const ctxInfo = cached?.message?.messageContextInfo
+          || cached?.message?.ephemeralMessage?.message?.messageContextInfo
+          || cached?.message?.viewOnceMessageV2?.message?.messageContextInfo;
+        const k = cached?.key || {};
+        const origSenders = [targetKey.participant, k.participant, k.participantPn, k.participantLid, k.participantAlt, k.remoteJidAlt];
+        const modSenders = [
+          message.key?.participant, sock.user?.id, sock.user?.lid, sock.user?.lidUserJid,
+          sock.authState?.creds?.me?.id, sock.authState?.creds?.me?.lid,
+        ];
+        if (!targetKey.participant) targetKey.participant = k.participant || "";
+        let emoji = null;
+        if (ctxInfo?.messageSecret) {
+          emoji = decryptEncReaction(enc, { msgId: targetKey.id, messageSecret: ctxInfo.messageSecret, origSenders, modSenders });
+        }
+        if (emoji === "") {
+          // Un-like. When the bot had already liked it, the owner's tap is the 💚.
+          if (botLikedStatus(targetKey.id)) await saveStatus(targetKey);
+          continue;
+        }
+        if (emoji == null) {
+          // No secret to decrypt with. The only reaction WhatsApp sends on a status is the
+          // 💚 like (quick emoji replies are normal messages), so save it.
+          console.log(`[status-save] owner liked status ${targetKey.id} (encrypted like, regular WhatsApp)`);
+          await saveStatus(targetKey);
+          continue;
+        }
+        console.log(`[status-save] owner reacted ${emoji} to status ${targetKey.id} (regular WhatsApp)` + (emoji === STATUS_SAVE_EMOJI ? "" : " (ignored: only 💚 saves)"));
+        if (emoji === STATUS_SAVE_EMOJI) await saveStatus(targetKey);
+      } catch (error) {
+        console.error("[status-save] encrypted like:", error?.message || error);
+      }
     }
   });
 
