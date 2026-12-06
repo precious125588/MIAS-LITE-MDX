@@ -204,7 +204,7 @@ import { installPairCommands } from './features/pairCommands.js';
 import { installRentBotCommands } from './features/rentBotCommands.js';
 import { installSetsudoCommand, installSudoCommand, sudoPending as _0x3341c1 } from './features/sudoCommands.js';
 import { createCmdGrantStore, installCmdGrantCommands } from './features/cmdGrants.js';
-import { runTikTokBulk, formatBulkSummary, bulkModeId } from './features/ttBulk.js';
+import { runTikTokBulk, formatBulkSummary, bulkModeId, tiktokLinkKey } from './features/ttBulk.js';
 import { prepareTikTokVideo, createTikTokSliderVideo, TT_VIDEO_ENCODE } from './features/ttVideo.js';
 import { installPlayCards, installPlayAudio, installPlayPickers, installPlaySearchPicker, installPlayOutputPicker, installPlayWrappers } from './features/playCommands.js';
 import { installSpotifyCommands } from './features/spotifyCommands.js';
@@ -914,12 +914,22 @@ try {
   console["error"]("jidDecode shim install failed:", _0x3b5395?.["message"]);
 }
 const _LIVE_WA_FALLBACK_VERSION = [0x2, 0xbb8, 0x3eb79db5];
+// STARTUP FIX: the live version lookup (web.whatsapp.com/sw.js) had no timeout. On panels
+// with slow or blocked outbound HTTP it hung for minutes before connecting, so the bot
+// looked deployed but ignored every command. Cap it at 8s and reuse a good answer for 6h.
+let __miasWaVersionCache = null;
 const fetchLatestBaileysVersion = async (..._0x35d40e) => {
+  if (__miasWaVersionCache && Date.now() - __miasWaVersionCache.at < 6 * 3600 * 1000) {
+    return __miasWaVersionCache.value;
+  }
   const _0x10d6a7 = typeof fetchLatestWaWebVersionRaw === "function" ? fetchLatestWaWebVersionRaw : typeof fetchLatestBaileysVersionRaw === "function" ? fetchLatestBaileysVersionRaw : null;
   try {
     if (_0x10d6a7) {
-      const _0x44a855 = await _0x10d6a7(..._0x35d40e);
+      const _vOpts = { ...(_0x35d40e[0] && typeof _0x35d40e[0] === "object" ? _0x35d40e[0] : {}) };
+      try { if (!_vOpts.signal && typeof AbortSignal?.timeout === "function") _vOpts.signal = AbortSignal.timeout(8000); } catch {}
+      const _0x44a855 = await globalThis.__miasDeadline(_0x10d6a7(_vOpts), 9000, "WA version lookup");
       if (_0x44a855 && !_0x44a855["error"] && _0x44a855["isLatest"] !== ![] && Array["isArray"](_0x44a855["version"]) && _0x44a855["version"]["length"] === 0x3 && _0x44a855["version"]["every"](_0x3adf52 => Number["isInteger"](_0x3adf52) && _0x3adf52 > 0x0)) {
+        __miasWaVersionCache = { at: Date.now(), value: _0x44a855 };
         return _0x44a855;
       }
     }
@@ -7771,12 +7781,17 @@ function __quotedTextOf(_0x5588bf) {
   const _0x4abe11 = getContextInfo(_0x5588bf)?.["quotedMessage"];
   return _0x4abe11 ? __miasMessageContent["extractTextFromMessage"](_0x4abe11) : '';
 }
-function __withQuotedUrl(_0x2158a6, _0x50ab8f = [], _0x26c2f5 = null) {
+function __withQuotedUrl(_0x2158a6, _0x50ab8f = [], _0x26c2f5 = null, _allLinks = false) {
   const _0x3bc456 = Array["isArray"](_0x50ab8f) ? _0x50ab8f : [];
   if (_0x3bc456["some"](_0x14aca2 => /^https?:\/\//i["test"](String(_0x14aca2)))) {
     return _0x3bc456;
   }
   const _0x276115 = String(__quotedTextOf(_0x2158a6))["match"](/https?:\/\/[^\s<>"']+/gi) || [];
+  if (_allLinks) {
+    // Bulk commands: a quoted list of links keeps every link (comma-joined ones are split by the caller).
+    const _picked = _0x26c2f5 ? _0x276115["filter"](_u => _0x26c2f5["test"](_u)) : _0x276115;
+    return _picked["length"] ? [..._picked, ..._0x3bc456] : [];
+  }
   const _0x5ccef5 = _0x26c2f5 ? _0x276115["find"](_0xd42339 => _0x26c2f5["test"](_0xd42339)) : _0x276115[0x0];
   return _0x5ccef5 ? [_0x5ccef5, ..._0x3bc456] : [];
 }
@@ -27381,7 +27396,7 @@ cmd(["tiktok", 'tt', "ttdl"], {
   'category': 'DOWNLOAD'
 }, async (_0x532305, _0x38f4a3, _0x495e56) => {
   await forceReaction(_0x532305, _0x38f4a3, '⏳');
-  _0x495e56 = __withQuotedUrl(_0x38f4a3, _0x495e56, /tiktok\.com|vm\.tik/i);
+  _0x495e56 = __withQuotedUrl(_0x38f4a3, _0x495e56, /tiktok\.com|vm\.tik/i, true);
   const _0x271a85 = _0x495e56['findIndex'](_0x56d5fb => /^(audio|sticker|stickerize|stik)$/i["test"](String(_0x56d5fb)) || parseTikTokMode(_0x56d5fb)?.["kind"] === "sticker" || /^\d\.\d$/["test"](String(_0x56d5fb)) && !!parseTikTokMode(_0x56d5fb));
   const _0x3d57e8 = _0x271a85 >= 0x0 ? String(_0x495e56[_0x271a85])["toLowerCase"]() : '';
   if (_0x271a85 >= 0x0) {
@@ -27399,13 +27414,18 @@ cmd(["tiktok", 'tt', "ttdl"], {
   const _0x380ab8 = ["/tiktoklite", "/get-tiktok", "/share", '/@'];
   const _0x471bba = _0x175beb["filter"](_0x1e63e9 => !_0x380ab8["some"](_0x2a0c45 => String(_0x1e63e9)["toLowerCase"]()['includes'](_0x2a0c45)));
   const _0x52e912 = _0x3c883d["split"](/[,\s]+/)["filter"](_0x3e117d => _0x3e117d["length"] > 0xa && (_0x3e117d["includes"]('tiktok') || _0x3e117d["includes"]("vm.tik") || _0x3e117d["includes"]('vt.tiktok')) && !/\/tiktoklite|\/get-tiktok/i["test"](_0x3e117d));
-  const _0x278acf = [...new Set([..._0x471bba, ..._0x52e912])];
+  // Every link as sent (duplicates kept) so the bulk runner can skip and count repeats.
+  const _ttRaw = [..._0x471bba];
+  for (const _tok of _0x52e912) {
+    if (!_ttRaw["some"](_u => tiktokLinkKey(_u) === tiktokLinkKey(_tok))) _ttRaw["push"](_tok);
+  }
+  const _0x278acf = [...new Set(_ttRaw)];
   if (_0x278acf["length"] > 0x0) {
     _0x495e56 = _0x278acf["slice"]();
   }
-  if (_0x278acf["length"] > 0x1) {
+  if (_ttRaw["length"] > 0x1) {
     const _0xcfda43 = await runTikTokBulk({
-      'urls': _0x278acf,
+      'urls': _ttRaw,
       'modeId': bulkModeId(_0x3d57e8),
       'deps': {
         'fetchToDisk': (_0x509394, _0x4f12cf) => require("./lib/ttDelivery.cjs")["fetchTikTokToDisk"](require("./lib/mediaPipeline.cjs"), _0x509394, _0x4f12cf)

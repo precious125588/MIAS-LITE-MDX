@@ -29,9 +29,32 @@ export async function downloadTikTokMedia(url, modeId, deps = {}) {
   return { file, mode };
 }
 
+// Same-video key for a link: host lowercased, no query/hash/trailing slash, and the
+// numeric id for /video/<id> or /photo/<id> links (so ?is_from_webapp=1 copies match).
+export function tiktokLinkKey(url) {
+  const raw = String(url || "").trim().replace(/[),.;!?'"\]]+$/, "");
+  const id = raw.match(/\/(?:video|photo)\/(\d{8,})/i);
+  if (id) return `id:${id[1]}`;
+  try {
+    const u = new URL(raw);
+    return `${u.hostname.toLowerCase().replace(/^www\./, "")}${u.pathname.replace(/\/+$/, "")}`;
+  } catch {
+    return raw.toLowerCase().split(/[?#]/)[0].replace(/\/+$/, "");
+  }
+}
+
 // Processes each link in order. `send` receives { file, mode, index, total, url }.
+// Repeated links are downloaded once and counted in `duplicates`.
 export async function runTikTokBulk({ urls, modeId, send, deps = {} }) {
-  const unique = [...new Set(urls)];
+  const seen = new Set();
+  const unique = [];
+  for (const url of urls || []) {
+    const key = tiktokLinkKey(url);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    unique.push(String(url).trim().replace(/[),.;!?'"\]]+$/, ""));
+  }
+  const duplicates = (urls || []).filter(Boolean).length - unique.length;
   const list = unique.slice(0, BULK_MAX_LINKS);
   const skipped = unique.length - list.length;
   const failures = [];
@@ -54,11 +77,12 @@ export async function runTikTokBulk({ urls, modeId, send, deps = {} }) {
     if (i < list.length - 1) await new Promise((resolve) => setTimeout(resolve, 1200));
   }
 
-  return { sent, failed: failures.length, failures, skipped, total: list.length };
+  return { sent, failed: failures.length, failures, skipped, duplicates, total: list.length };
 }
 
 export function formatBulkSummary(result) {
-  const lines = [`🎵 *Batch done!*  ✅ ${result.sent} sent  ❌ ${result.failed} failed`];
+  const dup = Number(result.duplicates) || 0;
+  const lines = [`🎵 *Batch done!*  ✅ ${result.sent} sent  ❌ ${result.failed} failed${dup > 0 ? `  ♻️ ${dup} duplicate${dup === 1 ? "" : "s"} skipped` : ""}`];
   for (const f of result.failures.slice(0, 10)) lines.push(`#${f.index}: ${f.reason}`);
   if (result.skipped > 0) {
     lines.push(`Only the first ${BULK_MAX_LINKS} links were processed (${result.skipped} skipped).`);
