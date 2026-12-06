@@ -50712,8 +50712,6 @@ globalThis.__miasChatSyncFailText = __miasChatSyncFailText;
       return;
     }
     await react(_0x3c5295, _0x1b0667, '⏳');
-    // Learn the bot's own number/@lid from this message so its own chat is pinned under the right id.
-    try { require('../lib/appStateKeyManager.cjs').learnSelfChat(_0x3c5295, _0x1b0667?.key); } catch {}
     const _0x2fbde7 = await _0xa70dd4(_0x3c5295, {
       'pin': !![]
     }, _0x244aec);
@@ -50771,8 +50769,6 @@ globalThis.__miasChatSyncFailText = __miasChatSyncFailText;
       return;
     }
     await react(_0x4fbe42, _0x1578ad, '⏳');
-    // Learn the bot's own number/@lid from this message so its own chat is pinned under the right id.
-    try { require('../lib/appStateKeyManager.cjs').learnSelfChat(_0x4fbe42, _0x1578ad?.key); } catch {}
     const _0xe42623 = await _0xa70dd4(_0x4fbe42, {
       'pin': ![]
     }, _0x539d63);
