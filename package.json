@@ -85,6 +85,7 @@
     "qs": "^6.17.1",
     "sharp": "^0.35.5",
     "translate-google-api": "^1.0.4",
+    "typescript": "^5.9.3",
     "utf-8-validate": "^6.0.6",
     "uuid": "^14.0.3",
     "wa-sticker-formatter": "^4.4.4",
