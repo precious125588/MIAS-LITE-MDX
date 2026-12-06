@@ -1404,6 +1404,7 @@ makeWASocket = function __wrappedMakeWASocket(_0x277d1d) {
     globalThis["sock"] = _0x3636e4;
     // Auto bio is switched off: the bot no longer rewrites the WhatsApp About on its own.
     // .setbio still sets it on demand.
+    try { require('./lib/zipTools.cjs').attach(_0x3636e4, globalThis.__miasZipDeps ? globalThis.__miasZipDeps() : null); } catch {}
     typeof globalThis["__miasInstallConnectSync"] === "function" && globalThis["__miasInstallConnectSync"](_0x3636e4);
   } catch {}
   try {
@@ -12495,7 +12496,7 @@ const MENU_CATEGORIES = [{
 }, {
   'name': 'DOWNLOAD',
   'emoji': '📥',
-  'cmds': ['ytmp3', "ytmp4", "tiktok", "twitter", "spotify", 'facebook', "instagram", 'igstory', "ighighlights", "play", "video", "snapchat", "capcut", "threads", "savetube", "trending", "pinterest", "mediafire", 'soundcloud', "apk", 'reddit', 'pdf', 'aio', "unzip", "doods", 'web2zip', "sfile", "douyin", 'rednote', "snack", "terabox", "tgs", "gitclone", 'playlist', "gdrive2", "gofile2", "pastebin"]
+  'cmds': ['ytmp3', "ytmp4", "tiktok", "twitter", "spotify", 'facebook', "instagram", 'igstory', "ighighlights", "play", "video", "snapchat", "capcut", "threads", "savetube", "trending", "pinterest", "mediafire", 'soundcloud', "apk", 'reddit', 'pdf', 'aio', "unzip", "zip", "doods", 'web2zip', "sfile", "douyin", 'rednote', "snack", "terabox", "tgs", "gitclone", 'playlist', "gdrive2", "gofile2", "pastebin"]
 }, {
   'name': "FUN",
   'emoji': '🎉',
@@ -36740,108 +36741,35 @@ cmd(["mediafire", "mediafire2", "mediafiredl", "mfdl", "mfdl2"], {
     }
   }
 });
+function __miasZipDeps() {
+  return {
+    'download': (_node, _kind) => downloadContentFromMessage(_node, _kind),
+    'sendReply': (_s, _m, _t) => sendReply(_s, _m, _t),
+    'react': (_s, _m, _e) => Promise.resolve(react(_s, _m, _e)).catch(() => {}),
+    get 'prefix'() { return CONFIG["PREFIX"] || '.'; }
+  };
+}
+globalThis.__miasZipDeps = __miasZipDeps;
 cmd(["unzip", 'extract', "zipextract", "fileextract"], {
-  'desc': 'Extract\x20files\x20from\x20a\x20ZIP\x20archive\x20—\x20reply\x20to\x20a\x20zip\x20doc\x20with\x20.unzip',
+  'desc': 'Unzip a ZIP file — reply to a .zip with .unzip',
   'category': "DOWNLOAD"
-}, async (_0x4e0599, _0x59150b, _0x23c73d) => {
-  const _0x24cd52 = _0x59150b["key"]["remoteJid"];
-  const _0x3c68cf = _0x59150b["message"]?.["extendedTextMessage"]?.["contextInfo"]?.["quotedMessage"];
-  const _0x2a3e55 = _0x59150b["message"]?.['documentMessage'] || _0x3c68cf?.["documentMessage"];
-  if (!_0x2a3e55) {
-    await sendReply(_0x4e0599, _0x59150b, "📦 *Zip Extractor*\n\n_Reply to a ZIP file with *" + CONFIG['PREFIX'] + 'unzip*_\x0a\x0a*Supported:*\x20.zip\x20archives\x0a*Limit:*\x2050\x20MB\x20per\x20file');
-    return;
-  }
-  const _0x1016eb = _0x2a3e55["fileName"] || "archive";
-  const _0x4648da = _0x1016eb['split']('.')["pop"]()["toLowerCase"]();
-  if (!['zip']["includes"](_0x4648da)) {
-    await sendReply(_0x4e0599, _0x59150b, "❌ Only ZIP archives are supported right now.");
-    return;
-  }
-  await react(_0x4e0599, _0x59150b, '📦');
-  const _0xc5d20a = await _0x4e0599["sendMessage"](_0x24cd52, {
-    'text': "📦 Unpacking *" + _0x1016eb + '*...'
-  }, {
-    'quoted': _0x59150b
-  });
+}, async (_zs, _zm) => {
   try {
-    const _0x30bc68 = await downloadContentFromMessage(_0x2a3e55, "document");
-    let _0x17ddca = Buffer['from']([]);
-    for await (const _0x2ab92e of _0x30bc68) {
-      _0x17ddca = Buffer["concat"]([_0x17ddca, _0x2ab92e]);
-    }
-    let _0x4a21a2 = [];
-    try {
-      const {
-        unzipSync: _0x364bcd
-      } = require("fflate");
-      const _0x4eafa8 = _0x364bcd(_0x17ddca);
-      _0x4a21a2 = Object["keys"](_0x4eafa8)["filter"](_0x4afd01 => !_0x4afd01["endsWith"]('/'))["map"](_0x78ece1 => {
-        const _0x9a8a25 = Buffer["from"](_0x4eafa8[_0x78ece1]);
-        return {
-          'entryName': _0x78ece1,
-          'getData': () => _0x9a8a25
-        };
-      })['filter'](_0x52674b => _0x52674b["getData"]()['length'] > 0x0);
-    } catch {
-      try {
-        const _0x57ec6c = require('adm-zip');
-        const _0x2ab656 = new _0x57ec6c(_0x17ddca);
-        _0x4a21a2 = _0x2ab656["getEntries"]()["filter"](_0x14bbb4 => !_0x14bbb4["isDirectory"] && _0x14bbb4['getData']()["length"] > 0x0);
-      } catch {
-        await editMessage(_0x4e0599, _0x24cd52, null, "❌ Could not parse ZIP. Make sure it is a valid .zip file.");
-        return;
-      }
-    }
-    if (!_0x4a21a2["length"]) {
-      await editMessage(_0x4e0599, _0x24cd52, null, "📦 *" + _0x1016eb + "* is empty or has no extractable files.");
-      return;
-    }
-    const _0x338191 = Math["min"](_0x4a21a2["length"], 0x14);
-    await editMessage(_0x4e0599, _0x24cd52, null, "📦 *" + _0x1016eb + "*\n\n🗂️ Found *" + _0x4a21a2["length"] + "* file" + (_0x4a21a2["length"] > 0x1 ? 's' : '') + " — sending " + _0x338191 + "...");
-    let _0xab051d = 0x0;
-    for (let _0x2aa1be = 0x0; _0x2aa1be < _0x338191; _0x2aa1be++) {
-      const _0x3e2c24 = _0x4a21a2[_0x2aa1be];
-      try {
-        const _0x43da46 = _0x3e2c24["getData"]();
-        if (_0x43da46["length"] > 0x32 * 0x400 * 0x400) {
-          await _0x4e0599["sendMessage"](_0x24cd52, {
-            'text': "⚠️ *" + _0x3e2c24["entryName"] + "* — too large (" + (_0x43da46['length'] / 0x400 / 0x400)["toFixed"](0x1) + '\x20MB),\x20skipped.'
-          }, {
-            'quoted': _0x59150b
-          });
-          continue;
-        }
-        const _0x274740 = {
-          'jpg': "image/jpeg",
-          'jpeg': "image/jpeg",
-          'png': 'image/png',
-          'gif': "image/gif",
-          'mp4': "video/mp4",
-          'mp3': 'audio/mpeg',
-          'pdf': "application/pdf",
-          'txt': "text/plain"
-        };
-        const _0x5f55ff = _0x3e2c24['entryName']['split']('.')['pop']()["toLowerCase"]();
-        const _0xb2424b = _0x274740[_0x5f55ff] || "application/octet-stream";
-        await _0x4e0599["sendMessage"](_0x24cd52, {
-          'document': _0x43da46,
-          'mimetype': _0xb2424b,
-          'fileName': _0x3e2c24["entryName"]["split"]('/')["pop"]() || _0x3e2c24['entryName'],
-          'caption': '📄\x20*' + _0x3e2c24["entryName"] + "*\n📦 From: _" + _0x1016eb + "_\n🔢 File " + (_0x2aa1be + 0x1) + '/' + _0x338191
-        }, {
-          'quoted': _0x59150b
-        });
-        _0xab051d++;
-        if (_0x2aa1be < _0x338191 - 0x1) {
-          await new Promise(_0x1a1cca => setTimeout(_0x1a1cca, 0x1f4));
-        }
-      } catch {}
-    }
-    await editMessage(_0x4e0599, _0x24cd52, null, "✅ Extracted *" + _0xab051d + "* of " + _0x4a21a2["length"] + " file" + (_0x4a21a2["length"] > 0x1 ? 's' : '') + " from *" + _0x1016eb + '*' + (_0x4a21a2["length"] > 0x14 ? "\n_First 20 only — archive has " + _0x4a21a2["length"] + " total_" : ''));
-    await react(_0x4e0599, _0x59150b, '✅');
-  } catch (_0x54ffce) {
-    await editMessage(_0x4e0599, _0x24cd52, null, "❌ Extraction failed: " + _0x54ffce["message"]);
-    await react(_0x4e0599, _0x59150b, '❌');
+    await require('./lib/zipTools.cjs').handleUnzip(_zs, _zm, __miasZipDeps());
+  } catch (_ze) {
+    await sendReply(_zs, _zm, "❌ Unzip failed: " + String(_ze?.message || _ze).slice(0, 200));
+    await react(_zs, _zm, '❌');
+  }
+});
+cmd(["zip", "zipfile", "zipfiles"], {
+  'desc': 'Zip files — reply to a file with .zip, or .zip to pick several (1,2,3 / 1-4 / all)',
+  'category': "DOWNLOAD"
+}, async (_zs, _zm, _za) => {
+  try {
+    await require('./lib/zipTools.cjs').handleZip(_zs, _zm, _za, __miasZipDeps());
+  } catch (_ze) {
+    await sendReply(_zs, _zm, "❌ Zip failed: " + String(_ze?.message || _ze).slice(0, 200));
+    await react(_zs, _zm, '❌');
   }
 });
 cmd(['copilot', "msai", "bing"], {
