@@ -10551,7 +10551,7 @@ function __queueViewOnce(_0x6e1a06, _0x3925e7, _0x413c5f) {
     'pending': [],
     'keys': new Set()
   }, __voQueues["set"](_0x6e1a06, _0x1fde34));
-  const _0x14c84a = (_0x3925e7["key"]?.['remoteJid'] || '') + '|' + (_0x3925e7["key"]?.["participant"] || '') + '|' + (_0x3925e7["key"]?.['id'] || '');
+  const _0x14c84a = __voCaptureKey(_0x3925e7);
   if (_0x1fde34["keys"]["has"](_0x14c84a)) {
     return;
   }
@@ -10620,6 +10620,40 @@ async function __voTrackSend(_0x49583c) {
   } catch {}
   return _0x9434e7;
 }
+// Anti-ViewOnce is one global switch kept on the owner's settings. The settings card,
+// the numeric menu and .antivo can each write to a different owner key (the configured
+// owner number or the bot's own number), so every write is copied to all of them.
+function __voOwnerSettingsList() {
+  const _jids = new Set();
+  try {
+    const _oj = typeof getOwnerJid === "function" ? getOwnerJid() : '';
+    if (_oj) _jids.add(_oj);
+  } catch {}
+  _jids.add((CONFIG["OWNER_NUMBER"] || '')["replace"](/[^0-9]/g, '') + "@s.whatsapp.net");
+  const _out = [];
+  for (const _j of _jids) {
+    try {
+      const _s = typeof getSettings === "function" ? getSettings(_j) : null;
+      if (_s && !_out.includes(_s)) _out.push(_s);
+    } catch {}
+  }
+  return _out;
+}
+function __voSyncOwnerSettings(_src) {
+  if (!_src || typeof _src !== "object") return;
+  for (const _s of __voOwnerSettingsList()) {
+    if (_s === _src) continue;
+    _s["antiViewOnce"] = !!_src["antiViewOnce"];
+    if (_src["antiViewOnceMode"]) _s["antiViewOnceMode"] = _src["antiViewOnceMode"];
+    if (_src["avoReactEmoji"] !== undefined) _s["avoReactEmoji"] = _src["avoReactEmoji"];
+  }
+}
+// Message ids already revealed, or already reported as failed, so a resend or a copy
+// that comes back under another chat id (@lid / @s.whatsapp.net) is not sent twice.
+function __voCaptureKey(_m) {
+  const _id = _m?.["key"]?.['id'];
+  return _id ? String(_id) : (_m?.["key"]?.['remoteJid'] || '') + '|' + (_m?.["key"]?.["participant"] || '');
+}
 async function handleViewOnce(_0x5b7e75, _0x3fdc92, _0x5d36c6 = null) {
   let _0x4701a0 = '';
   let _0x463779 = ![];
@@ -10628,6 +10662,7 @@ async function handleViewOnce(_0x5b7e75, _0x3fdc92, _0x5d36c6 = null) {
     'pending': new Set(),
     'done': new Set()
   };
+  const _failedNotices = globalThis["__voFailedNotices"] ||= new Set();
   try {
     if (!_0x3fdc92 || (!_0x3fdc92['message'] && !_0x5d36c6) || _0x3fdc92["__voHandled"]) {
       return;
@@ -10637,16 +10672,18 @@ async function handleViewOnce(_0x5b7e75, _0x3fdc92, _0x5d36c6 = null) {
     }
     const _0xc7badd = _0x3fdc92['key']?.['remoteJid'] || '';
     const _0xeed238 = (typeof getOwnerJid === "function" ? getOwnerJid() : '') || (CONFIG["OWNER_NUMBER"] || '')["replace"](/[^0-9]/g, '') + "@s.whatsapp.net";
-    const _0x5ee739 = typeof getSettings === 'function' ? getSettings(_0xeed238) : {};
+    // The switch and the mode come from the owner's settings only, so turning it off in
+    // the settings menu turns it off everywhere (a per-chat copy used to keep it running).
+    const _ownerList = __voOwnerSettingsList();
+    const _0x5ee739 = _ownerList.find(_s => _s?.["antiViewOnce"]) || _ownerList[0] || {};
     const _0x2a902d = _0xc7badd && typeof getSettings === "function" ? getSettings(_0xc7badd) : {};
-    const _0x3a9633 = !!(_0x5ee739?.['antiViewOnce'] || _0x2a902d?.["antiViewOnce"]);
-    if (!_0x3a9633) {
+    if (!_0x5ee739?.['antiViewOnce']) {
       return;
     }
 
     // Xylo scope filtering: all, group/only_group, pm/only_inbox
     const _isGroup = Boolean(_0xc7badd && _0xc7badd.endsWith('@g.us'));
-    const _rawScope = String(_0x5ee739?.antiViewOnceScope || _0x2a902d?.antiViewOnceScope || 'all').toLowerCase();
+    const _rawScope = String(_0x5ee739?.antiViewOnceScope || 'all').toLowerCase();
     if ((_rawScope === 'pm' || _rawScope === 'only_inbox') && _isGroup) {
       return;
     }
@@ -10654,7 +10691,7 @@ async function handleViewOnce(_0x5b7e75, _0x3fdc92, _0x5d36c6 = null) {
       return;
     }
 
-    _0x4701a0 = _0xc7badd + '|' + (_0x3fdc92["key"]?.["participant"] || '') + '|' + (_0x3fdc92["key"]?.['id'] || '');
+    _0x4701a0 = __voCaptureKey(_0x3fdc92);
     if (_0x5e45a5['done']['has'](_0x4701a0) || _0x5e45a5["pending"]["has"](_0x4701a0) || (globalThis["__voCapturedIds"] && globalThis["__voCapturedIds"].has(_0x4701a0))) {
       return;
     }
@@ -10662,50 +10699,51 @@ async function handleViewOnce(_0x5b7e75, _0x3fdc92, _0x5d36c6 = null) {
     _0x370b2b = !![];
     globalThis["__voCapturedIds"] ||= new Set();
 
-    let _0x54b187 = _0x5d36c6 || _0x3fdc92['message'];
-    for (let _0x4307fd = 0x0; _0x4307fd < 0x5; _0x4307fd++) {
-      const _0x19cc49 = _0x54b187?.["viewOnceMessage"]?.['message']
-        || _0x54b187?.["viewOnceMessageV2"]?.['message']
-        || _0x54b187?.["viewOnceMessageV2Extension"]?.["message"]
-        || _0x54b187?.["ephemeralMessage"]?.["message"]
-        || _0x54b187?.["documentWithCaptionMessage"]?.['message'];
-      if (!_0x19cc49 || _0x19cc49 === _0x54b187) {
-        break;
+    // Same media lookup as .vv / .vv2 / the reaction saver: the message itself, merged
+    // with the copy saved when it arrived (WhatsApp strips the key once it is opened).
+    const _voLib = require('../lib/viewOnceCommand.cjs');
+    const _voKey = {
+      remoteJid: _0xc7badd,
+      id: _0x3fdc92['key']?.['id'] || '',
+      fromMe: Boolean(_0x3fdc92['key']?.['fromMe']),
+      ...(_0x3fdc92['key']?.['participant'] ? { participant: _0x3fdc92['key']['participant'] } : {})
+    };
+    const _voSource = _0x5d36c6 || _0x3fdc92['message'];
+    let _media = _voLib.resolveViewOnceMedia(_voSource);
+    const _stored = _voKey.id ? _voLib.lookupStoredViewOnceMedia(_voKey.id, _0xc7badd) : null;
+    if (_stored && _stored.content) {
+      if (!_media || !_media.content) {
+        _media = _stored;
+      } else {
+        _media.content = {
+          ..._stored.content,
+          ..._media.content,
+          directPath: _stored.content.directPath || _media.content.directPath,
+          url: _stored.content.url || _media.content.url,
+          mediaKey: _voLib.normalizeMediaKey(_stored.content.mediaKey || _media.content.mediaKey),
+          fileEncSha256: _stored.content.fileEncSha256 || _media.content.fileEncSha256,
+          fileSha256: _stored.content.fileSha256 || _media.content.fileSha256,
+          fileLength: _stored.content.fileLength || _media.content.fileLength
+        };
       }
-      _0x54b187 = _0x19cc49;
     }
-    if (!_0x54b187) {
+    if (!_media || !_media.content) {
       return;
     }
-
-    let _1d8361 = _0x54b187["imageMessage"];
-    let _25f612 = _0x54b187["videoMessage"] || _0x54b187["ptvMessage"];
-    let _5c64f1 = _0x54b187['audioMessage'];
-    let _docMsg = _0x54b187['documentMessage'];
-
-    // If mediaKey was stripped on open, lookup stored arrival copy
-    if ((_1d8361 && !_1d8361.mediaKey) || (_25f612 && !_25f612.mediaKey) || (_5c64f1 && !_5c64f1.mediaKey) || (_docMsg && !_docMsg.mediaKey)) {
-      try {
-        const _viewOnceCmd = require('../lib/viewOnceCommand.cjs');
-        const _stored = _viewOnceCmd.lookupStoredViewOnceMedia(_0x3fdc92["key"]?.['id'], _0xc7badd);
-        if (_stored && _stored.content && _stored.content.mediaKey) {
-          if (_stored.type === 'image') _1d8361 = _stored.content;
-          else if (_stored.type === 'video' || _stored.type === 'ptv') _25f612 = _stored.content;
-          else if (_stored.type === 'audio') _5c64f1 = _stored.content;
-          else if (_stored.type === 'document') _docMsg = _stored.content;
-        }
-      } catch {}
-    }
-
-    if (!_1d8361 && !_25f612 && !_5c64f1 && !_docMsg) {
-      return;
+    // A linked device often gets the view-once without its key: ask the phone to resend
+    // it and wait for the copy, exactly like .vv does.
+    if (!_voLib.hasUsableMedia(_media.content)) {
+      const _resent = await _voLib.waitForResentViewOnce(_0x5b7e75, _voKey, 12000).catch(() => null);
+      if (_resent && _resent.content) {
+        _media = { ..._media, ..._resent, content: { ..._media.content, ..._resent.content } };
+      }
     }
 
     // MODE GATEWAY INTEGRATION
     const _workMode = String(_0x5ee739?.["workMode"] || 'public').toLowerCase();
     const _chatWorkMode = String(_0x2a902d?.["workMode"] || (_0x2a902d?.["privateMode"] ? 'private' : 'public')).toLowerCase();
     const _isPrivateMode = Boolean(_0x5ee739?.["privateMode"] || _0x5ee739?.["forcePrivate"] || _workMode === "private" || _chatWorkMode === "private" || (typeof isBotPrivateModeActive === "function" && isBotPrivateModeActive()));
-    const _rawDestMode = String((_0x2a902d?.["antiViewOnce"] ? _0x2a902d["antiViewOnceMode"] : _0x5ee739?.['antiViewOnceMode']) || "private").toLowerCase().trim();
+    const _rawDestMode = String(_0x5ee739?.['antiViewOnceMode'] || "private").toLowerCase().trim();
 
     // Mode gateway routing:
     // If bot is in private mode, NEVER post to public groups or non-owner chats! Always route to ownerJid.
@@ -10719,6 +10757,9 @@ async function handleViewOnce(_0x5b7e75, _0x3fdc92, _0x5d36c6 = null) {
     } else if (_workMode === 'inbox' && _isGroup) {
       _3cf660 = false;
     } else if ((_chatWorkMode === 'only_group' && !_isGroup) || (_chatWorkMode === 'inbox' && _isGroup)) {
+      _3cf660 = false;
+    }
+    if (_0xc7badd === "status@broadcast") {
       _3cf660 = false;
     }
     const _341ae5 = _3cf660 ? _0xc7badd : _0xeed238;
@@ -10747,147 +10788,92 @@ async function handleViewOnce(_0x5b7e75, _0x3fdc92, _0x5d36c6 = null) {
       pushNameCache["set"](_0x2924df, _0x38dd65);
     }
     const _0x43d36a = _0xc7badd["endsWith"]("@g.us") ? "Group" : _0xc7badd === "status@broadcast" ? 'Status' : "Private Chat";
-    const _0x48a770 = _1d8361?.["caption"] || _25f612?.["caption"] || _docMsg?.["caption"] || '';
+    const _0x48a770 = _media.caption || _media.content?.caption || '';
     const _0x57da13 = "*Anti-ViewOnce Captured*\n\n*Sender:* @" + (_0x2924df || 'unknown') + ' (' + _0x1dffe1 + ")\n\n*Chat:* " + _0x43d36a + (_0x48a770 ? "\n\n*Caption:* " + _0x48a770 : '');
+    const _0x1c69bb = _media.type || 'media';
 
+    // Download with the same four strategies .vv uses (stream, re-upload, refresh, stored).
     let _0x3de737 = null;
-    let _0x1c69bb = '';
-    let _relaySuccess = false;
-
-    // Multi-strategy download helper (Prince + Xylo)
-    const _0x594c9b = async (_0x408a3f, _0x4ca33a) => {
-      let _0x44998a;
-      for (let _0x3c5dbe = 0x0; _0x3c5dbe < 0x2; _0x3c5dbe++) {
-        try {
-          let _buf = null;
-          try {
-            _buf = await downloadStoredMediaBuffer(_0x408a3f, _0x4ca33a, 15000);
-          } catch (dlErr) {
-            _0x44998a = dlErr;
-            const _dlMediaFn = Baileys?.downloadMediaMessage || _0x5b7e75?.downloadMediaMessage;
-            if (typeof _dlMediaFn === 'function') {
-              let _dlTimer;
-              try {
-                _buf = await Promise.race([
-                  _dlMediaFn({ key: _0x3fdc92.key, message: { [_0x4ca33a + "Message"]: _0x408a3f } }, 'buffer', {}, {
-                    reuploadRequest: typeof _0x5b7e75?.updateMediaMessage === 'function' ? _0x5b7e75.updateMediaMessage.bind(_0x5b7e75) : undefined,
-                    logger
-                  }),
-                  new Promise((_r, _j) => { _dlTimer = setTimeout(() => _j(new Error('Media re-upload timed out')), 12000); })
-                ]);
-              } catch {} finally {
-                clearTimeout(_dlTimer);
-              }
-            }
-          }
-          if (_buf?.length) {
-            return _buf;
-          }
-          throw _0x44998a || new Error("Empty media download");
-        } catch (_0x32fc33) {
-          _0x44998a = _0x32fc33;
-          if (_0x3c5dbe < 0x1 && typeof _0x5b7e75["updateMediaMessage"] === "function") {
-            let _0xa2115;
-            try {
-              const _0x32fa27 = await Promise["race"]([_0x5b7e75["updateMediaMessage"](_0x3fdc92), new Promise((_0x50c4be, _0x7d5a2c) => {
-                _0xa2115 = setTimeout(() => _0x7d5a2c(new Error("Media refresh timed out")), 0x1388);
-              })]);
-              const _0x5eaa46 = __extractViewOncePayload(_0x32fa27?.["message"] || _0x3fdc92["message"]);
-              _0x408a3f = _0x5eaa46?.[_0x4ca33a + "Message"] || _0x408a3f;
-            } catch {} finally {
-              clearTimeout(_0xa2115);
-            }
-          }
-        }
-      }
-      throw _0x44998a;
-    };
-
-    if (_1d8361) {
-      _0x1c69bb = "image";
-      _0x3de737 = await _0x594c9b(_1d8361, 'image').catch(() => null);
-    } else if (_25f612) {
-      _0x1c69bb = "video";
-      _0x3de737 = await _0x594c9b(_25f612, "video").catch(() => null);
-    } else if (_5c64f1) {
-      _0x1c69bb = "audio";
-      _0x3de737 = await _0x594c9b(_5c64f1, "audio").catch(() => null);
-    } else if (_docMsg) {
-      _0x1c69bb = "document";
-      _0x3de737 = await _0x594c9b(_docMsg, "document").catch(() => null);
+    let _dlError = null;
+    try {
+      _0x3de737 = await _voLib.downloadViewOnceMedia({
+        quotedKey: _voKey,
+        media: _media,
+        downloadFn: typeof downloadContentFromMessage === "function" ? downloadContentFromMessage : undefined,
+        updateMediaFn: typeof _0x5b7e75?.updateMediaMessage === "function" ? _0x5b7e75.updateMediaMessage.bind(_0x5b7e75) : undefined,
+        sock: _0x5b7e75,
+        downloadMediaFn: Baileys?.downloadMediaMessage || Baileys?.default?.downloadMediaMessage,
+        deps: {}
+      });
+    } catch (_e) {
+      _dlError = _e;
+      _0x3de737 = null;
     }
 
-    // Levanter Relay Fallback: If buffer download failed, attempt rebroadcast without viewOnce
-    const _relayNode = _1d8361 || _25f612 || _5c64f1 || _docMsg;
-    if ((!_0x3de737 || !_0x3de737.length) && typeof _0x5b7e75?.relayMessage === 'function' && _0x54b187 && _relayNode?.mediaKey && (_relayNode?.directPath || _relayNode?.url)) {
-      try {
-        // structuredClone keeps media keys and hashes as bytes (JSON turns them into objects WhatsApp rejects).
-        const _cloned = (() => { try { return structuredClone(_0x54b187); } catch { return JSON.parse(JSON.stringify(_0x54b187)); } })();
-        for (const _k of ['imageMessage', 'videoMessage', 'audioMessage', 'ptvMessage', 'documentMessage']) {
-          if (_cloned[_k]) {
-            _cloned[_k].viewOnce = false;
-          }
-        }
-        const _relayTag = (typeof generateMessageIDV2 === 'function' ? generateMessageIDV2() : null) || ('3EB0' + require('crypto').randomBytes(9).toString('hex').toUpperCase());
-        await _0x5b7e75.relayMessage(_341ae5, _cloned, { messageId: _relayTag });
-        _relaySuccess = true;
-      } catch (rErr) {
-        console.log('[antivo] Levanter relay fallback failed:', rErr?.message || rErr);
+    // Relay fallback (same as .vv): resend the original media without the view-once flag.
+    let _relaySuccess = false;
+    if (!_0x3de737 || !_0x3de737.length) {
+      const _relaySource = { [_media.messageType || (_0x1c69bb + "Message")]: _media.content };
+      _relaySuccess = await _voLib.relayLevanterViewOnce(_0x5b7e75, _341ae5, _relaySource, _0x3fdc92).catch(() => false);
+      if (_relaySuccess) {
+        await __voTrackSend(_0x5b7e75["sendMessage"](_341ae5, {
+          'text': _0x57da13,
+          'mentions': _0x22f786 ? [_0x22f786] : []
+        })).catch(() => {});
       }
     }
 
     if (!_relaySuccess && (!_0x3de737 || !_0x3de737["length"])) {
-      await _0x5b7e75["sendMessage"](_0xeed238, {
-        'text': "⚠️ Anti-ViewOnce couldn't capture the " + _0x1c69bb + " from " + _0x1dffe1 + " in " + _0x43d36a + ". WhatsApp didn't return the media."
-      }).catch(() => {});
+      // One failure note per message, even if a resend brings it back.
+      if (!_failedNotices.has(_0x4701a0)) {
+        _failedNotices.add(_0x4701a0);
+        if (_failedNotices.size > 0x3e8) _failedNotices.delete(_failedNotices.values().next().value);
+        const _why = _voLib.describeDownloadFailure(_dlError?.message || "WhatsApp didn't return the media.", _voKey, _0x5b7e75).split('\n').slice(1).join('\n');
+        await _0x5b7e75["sendMessage"](_0xeed238, {
+          'text': "⚠️ Anti-ViewOnce couldn't capture the " + _0x1c69bb + " from " + _0x1dffe1 + " (" + _0x43d36a + ").\n" + _why
+        }).catch(() => {});
+      }
+      console.log('[antivo] capture failed for', _0x4701a0, '-', _dlError?.message || 'no media');
       return;
     }
 
     const _0x3aa4f7 = _0x22f786 ? [_0x22f786] : [];
+    const _quoteOpt = {
+      'quoted': _3cf660 ? _0x3fdc92 : undefined
+    };
     if (_0x3de737 && _0x3de737.length) {
       if (_0x1c69bb === "image") {
         await __voTrackSend(_0x5b7e75["sendMessage"](_341ae5, {
           'image': _0x3de737,
           'caption': _0x57da13,
           'mentions': _0x3aa4f7
-        }, {
-          'quoted': _3cf660 ? _0x3fdc92 : undefined
-        }));
+        }, _quoteOpt));
       } else if (_0x1c69bb === 'video') {
         await __voTrackSend(_0x5b7e75["sendMessage"](_341ae5, {
           'video': _0x3de737,
+          'mimetype': 'video/mp4',
           'caption': _0x57da13,
           'mentions': _0x3aa4f7
-        }, {
-          'quoted': _3cf660 ? _0x3fdc92 : undefined
-        }));
+        }, _quoteOpt));
       } else if (_0x1c69bb === 'audio') {
         await __voTrackSend(_0x5b7e75["sendMessage"](_341ae5, {
           'audio': _0x3de737,
-          'mimetype': _5c64f1?.["mimetype"] || "audio/mp4",
-          'ptt': !!_5c64f1?.["ptt"],
+          'mimetype': _media.mimetype || "audio/mp4",
+          'ptt': !!_media.ptt,
           'mentions': _0x3aa4f7
-        }, {
-          'quoted': _3cf660 ? _0x3fdc92 : undefined
-        }));
-        if (_0x57da13) {
-          await __voTrackSend(_0x5b7e75["sendMessage"](_341ae5, {
-            'text': _0x57da13,
-            'mentions': _0x3aa4f7
-          }, {
-            'quoted': _3cf660 ? _0x3fdc92 : undefined
-          }));
-        }
-      } else if (_0x1c69bb === 'document') {
+        }, _quoteOpt));
+        await __voTrackSend(_0x5b7e75["sendMessage"](_341ae5, {
+          'text': _0x57da13,
+          'mentions': _0x3aa4f7
+        }, _quoteOpt)).catch(() => {});
+      } else {
         await __voTrackSend(_0x5b7e75["sendMessage"](_341ae5, {
           'document': _0x3de737,
-          'mimetype': _docMsg?.["mimetype"] || "application/octet-stream",
-          'fileName': _docMsg?.["fileName"] || "viewonce_document",
+          'mimetype': _media.mimetype || "application/octet-stream",
+          'fileName': _media.fileName || "viewonce_document",
           'caption': _0x57da13,
           'mentions': _0x3aa4f7
-        }, {
-          'quoted': _3cf660 ? _0x3fdc92 : undefined
-        }));
+        }, _quoteOpt));
       }
     }
 
@@ -10909,10 +10895,13 @@ async function handleViewOnce(_0x5b7e75, _0x3fdc92, _0x5d36c6 = null) {
   } catch (_0x2125c6) {
     console["error"]("[Anti-ViewOnce Error]", _0x2125c6?.["message"] || _0x2125c6);
     try {
-      const _0x4ba4ee = (typeof getOwnerJid === "function" ? getOwnerJid() : '') || (CONFIG["OWNER_NUMBER"] || '')["replace"](/[^0-9]/g, '') + "@s.whatsapp.net";
-      await _0x5b7e75['sendMessage'](_0x4ba4ee, {
-        'text': "⚠️ Anti-ViewOnce couldn't capture that view-once media.\nReason: " + String(_0x2125c6?.["message"] || _0x2125c6)["slice"](0x0, 0xc8)
-      });
+      if (_0x4701a0 && !_failedNotices.has(_0x4701a0)) {
+        _failedNotices.add(_0x4701a0);
+        const _0x4ba4ee = (typeof getOwnerJid === "function" ? getOwnerJid() : '') || (CONFIG["OWNER_NUMBER"] || '')["replace"](/[^0-9]/g, '') + "@s.whatsapp.net";
+        await _0x5b7e75['sendMessage'](_0x4ba4ee, {
+          'text': "⚠️ Anti-ViewOnce couldn't capture that view-once media.\nReason: " + String(_0x2125c6?.["message"] || _0x2125c6)["slice"](0x0, 0xc8)
+        });
+      }
     } catch {}
   } finally {
     if (_0x370b2b) {
@@ -13458,26 +13447,32 @@ const SETTINGS_MAP = globalThis["SETTINGS_MAP"] = {
   },
   '39.1': _0x5bb8ea => {
     _0x5bb8ea["antiViewOnce"] = !![];
+    __voSyncOwnerSettings(_0x5bb8ea);
     return "✅ Anti-ViewOnce: ENABLED";
   },
   '39.2': _0xabff18 => {
     _0xabff18["antiViewOnce"] = ![];
+    __voSyncOwnerSettings(_0xabff18);
     return "❌ Anti-ViewOnce: DISABLED";
   },
   '39.3': _0x5a5425 => {
     _0x5a5425['antiViewOnceMode'] = "chat";
+    __voSyncOwnerSettings(_0x5a5425);
     return "✅ Anti-ViewOnce Mode: CHAT (sends revealed media directly in chat)";
   },
   '39.4': _0x33bb78 => {
     _0x33bb78["antiViewOnceMode"] = "private";
+    __voSyncOwnerSettings(_0x33bb78);
     return "✅ Anti-ViewOnce Mode: PRIVATE (sends revealed media to owner DM)";
   },
   '40.1': _0x2ab3c4 => {
     _0x2ab3c4["antiViewOnceMode"] = "chat";
+    __voSyncOwnerSettings(_0x2ab3c4);
     return "✅ Anti-ViewOnce Mode: CHAT (sends revealed media directly in chat)";
   },
   '40.2': _0x24e296 => {
     _0x24e296["antiViewOnceMode"] = 'private';
+    __voSyncOwnerSettings(_0x24e296);
     return "✅ Anti-ViewOnce Mode: PRIVATE (sends revealed media to owner DM)";
   },
   '41.1': _0x390a9e => {
@@ -14009,6 +14004,7 @@ cmd(["antivo", 'antiviewonce', 'antiviewoncetoggle', "stealthvo"], {
   if (["chat", "group", 'public']["includes"](_0x3b1367) || _0x3b1367 === "mode" && ["chat", "group", "public"]["includes"](_0x335eec)) {
     _0x4d8884["antiViewOnceMode"] = "chat";
     _0x4d8884['antiViewOnce'] = !![];
+    __voSyncOwnerSettings(_0x4d8884);
     saveNow();
     await _sendPlainReply(_0xab51ed, _0x246015, "👁️ *Anti-ViewOnce Mode: CHAT* ✅\n\nView-once media will now be automatically detected and sent back into the *same chat* as normal media.\n\nStatus: *ON ✅* | Mode: *CHAT 💬*");
     return;
@@ -14016,6 +14012,7 @@ cmd(["antivo", 'antiviewonce', 'antiviewoncetoggle', "stealthvo"], {
   if (["private", 'dm', 'owner']["includes"](_0x3b1367) || _0x3b1367 === "mode" && ["private", 'dm', "owner"]["includes"](_0x335eec)) {
     _0x4d8884['antiViewOnceMode'] = "private";
     _0x4d8884["antiViewOnce"] = !![];
+    __voSyncOwnerSettings(_0x4d8884);
     saveNow();
     await _sendPlainReply(_0xab51ed, _0x246015, "👁️ *Anti-ViewOnce Mode: PRIVATE* ✅\n\nView-once media will now be automatically detected and forwarded privately to *your DM*.\n\nStatus: *ON ✅* | Mode: *PRIVATE 🔒*");
     return;
@@ -14038,7 +14035,8 @@ cmd(["antivo", 'antiviewonce', 'antiviewoncetoggle', "stealthvo"], {
       }
     }
   }
-  saveNow();
+  __voSyncOwnerSettings(_0x4d8884);
+    saveNow();
   const _0x4b974e = (_0x4d8884['antiViewOnceMode'] || "private")["toLowerCase"]();
   const _0x1aa1a2 = _0x4b974e === "chat";
   await _sendPlainReply(_0xab51ed, _0x246015, '👁️\x20*Anti-ViewOnce:\x20' + (_0x4d8884["antiViewOnce"] ? "✅ ENABLED" : '❌\x20DISABLED') + "*\n\n📦 *Current Mode:* " + (_0x1aa1a2 ? '💬\x20CHAT\x20(Send\x20as\x20normal\x20media\x20in\x20chat)' : "🔒 PRIVATE (Send to owner DM)") + '\x0a\x0a' + (_0x4d8884["antiViewOnce"] ? "When someone sends a view-once photo, video, or voice note:\n" + (_0x1aa1a2 ? "• 📸 Bot reveals media directly in the chat as normal media" : "• 📩 Bot silently captures and sends media to your private DM") : "View-once messages will not be captured.") + '\x0a\x0a*Commands:*\x0a•\x20`' + CONFIG["PREFIX"] + "antivo on` — Enable Anti-ViewOnce\n• `" + CONFIG["PREFIX"] + "antivo off` — Disable Anti-ViewOnce\n• `" + CONFIG["PREFIX"] + 'antivo\x20chat`\x20—\x20Set\x20mode\x20to\x20Chat\x0a•\x20`' + CONFIG['PREFIX'] + 'antivo\x20private`\x20—\x20Set\x20mode\x20to\x20Private\x20DM\x0a•\x20Or\x20toggle\x20in\x20`' + CONFIG["PREFIX"] + "setting` (Sections 39 & 40)");
