@@ -598,7 +598,54 @@ function isonPresence(sock, jids, waitMs) {
     }
   })
 }
-async function isonCheck(sock, jid, { single }) {
+/** Best known WhatsApp name (pushname / saved contact) for a number, or '' when none is known. */
+async function isonNameOf(sock, num, lid, ctx = {}) {
+  const ok = (v) => {
+    const t = String(v || '').trim()
+    return t && !/^\+?[\d\s()-]+$/.test(t) && !/^(?:no\s+name|unknown|undefined|null|member)$/i.test(t) ? t : ''
+  }
+  const lidNum = String(lid || '').split('@')[0].split(':')[0].replace(/\D/g, '')
+  const keys = [num, lidNum].filter(Boolean)
+  const g = globalThis
+  // Messages from this person in the current chat carry their pushname directly.
+  const msg = ctx.message
+  if (msg && !msg.fromMe) {
+    const sNum = String(msg.sender || '').split('@')[0].split(':')[0].replace(/\D/g, '')
+    if (sNum && keys.includes(sNum)) { const n = ok(msg.pushName); if (n) return n }
+  }
+  for (const store of [g.__SAVED_NAME_CACHE__, g.__PUSH_NAME_CACHE__, g.__CONTACTS_STORE__]) {
+    if (!store?.get) continue
+    for (const k of keys) {
+      const v = store.get(k)
+      const n = ok(typeof v === 'object' ? (v?.name || v?.notify || v?.verifiedName) : v)
+      if (n) return n
+    }
+  }
+  try { const n = ok(await require('../lib/').getName?.(null, `${num}@s.whatsapp.net`)); if (n) return n } catch {}
+  for (const j of [`${num}@s.whatsapp.net`, lid].filter(Boolean)) {
+    try {
+      const c = sock?.contacts?.[j] || (await sock?.contactStore?.getContact?.(j))
+      const n = ok(c?.name || c?.notify || c?.verifiedName)
+      if (n) return n
+    } catch {}
+  }
+  if (msg?.isGroup && msg.jid) {
+    try {
+      const meta = g.__GROUP_META_CACHE__?.get?.(msg.jid) || (await sock.groupMetadata(msg.jid))
+      const part = (meta?.participants || []).find((x) => [x?.id, x?.pn, x?.lid, x?.jid].some((id) => keys.includes(String(id || '').split('@')[0].split(':')[0].replace(/\D/g, ''))))
+      const n = ok(part?.notify || part?.verifiedName || part?.name)
+      if (n) return n
+    } catch {}
+  }
+  try {
+    const biz = await sock?.getBusinessProfile?.(`${num}@s.whatsapp.net`)
+    const n = ok(biz?.name || biz?.verifiedName)
+    if (n) return n
+  } catch {}
+  return ''
+}
+async function isonCheck(sock, jid, { single, message: ctxMessage } = {}) {
+  const ctx = { message: ctxMessage }
   const pn = await isonPnOf(sock, jid)
   const num = pn.split('@')[0].replace(/\D/g, '')
   if (num.length < 7) return single ? [`⚠️ Couldn't read that number.`] : [`⚠️ ${pn.split('@')[0]} — invalid`]
@@ -619,8 +666,7 @@ async function isonCheck(sock, jid, { single }) {
   if (!lastSeen && rec.lastSeen) lastSeen = rec.lastSeen
   const leftAt = rec.leftAt || null
   const stored = isonStoredLastSeen(sock, pnJid)
-  let name = ''
-  try { name = String((await require('../lib/').getName?.(null, pnJid)) || '').trim() } catch {}
+  const name = await isonNameOf(sock, num, lid, ctx)
   const head = name && name.replace(/\D/g, '') !== num ? `👤 *${name}* · +${num}` : `👤 *+${num}*`
   let status
   let when
@@ -666,7 +712,7 @@ bot(
     if (!targets.length) return await message.send('Usage: .ison @user | reply | <number>')
     const single = targets.length === 1
     const lines = []
-    const results = await Promise.all(targets.map((t) => isonCheck(sock, t, { single }).catch(() => [`⚠️ ${String(t).split('@')[0]} — check failed`])))
+    const results = await Promise.all(targets.map((t) => isonCheck(sock, t, { single, message }).catch(() => [`⚠️ ${String(t).split('@')[0]} — check failed`])))
     for (const r of results) lines.push(...r)
     const mentions = targets.filter((t) => /@(s\.whatsapp\.net|lid)$/.test(String(t)))
     return await message.send({ text: lines.slice(0, 3).join('\n'), mentions }, { quoted: message.data })
