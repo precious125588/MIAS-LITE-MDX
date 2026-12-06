@@ -488,34 +488,188 @@ bot(
   }
 )
 
-// 18. Ison
+// 18. Ison — online / last seen / when they went offline, in 3 lines max
+const ISON_TZ = process.env.TZ || process.env.TIMEZONE || 'Africa/Lagos'
+function isonClock(ms) {
+  try {
+    return new Date(ms).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', timeZone: ISON_TZ })
+  } catch {
+    return new Date(ms).toISOString().slice(11, 16)
+  }
+}
+function isonDay(ms) {
+  const fmt = (t) => {
+    try { return new Date(t).toLocaleDateString('en-CA', { timeZone: ISON_TZ }) } catch { return new Date(t).toISOString().slice(0, 10) }
+  }
+  const d = fmt(ms)
+  if (d === fmt(Date.now())) return 'today'
+  if (d === fmt(Date.now() - 86400000)) return 'yesterday'
+  try { return new Date(ms).toLocaleDateString('en-US', { day: 'numeric', month: 'short', timeZone: ISON_TZ }) } catch { return d }
+}
+function isonAgo(ms) {
+  const diff = Math.max(0, Date.now() - ms)
+  const m = Math.floor(diff / 60000)
+  if (m < 1) return 'just now'
+  if (m < 60) return `${m}m ago`
+  const h = Math.floor(m / 60)
+  if (h < 24) return `${h}h ${m % 60}m ago`
+  const d = Math.floor(h / 24)
+  return `${d}d ${h % 24}h ago`
+}
+const ONLINE_STATES = new Set(['available', 'composing', 'recording'])
+/** Remembers when each subscribed contact was last seen online, so ".ison" can say when they left. */
+function isonTrack(sock) {
+  if (!sock?.ev || sock.__isonTracker) return sock?.__isonSeen || new Map()
+  const seen = sock.__isonSeen || new Map()
+  sock.__isonSeen = seen
+  sock.__isonTracker = (ev = {}) => {
+    try {
+      for (const [jid, p] of Object.entries(ev?.presences || {})) {
+        const key = String(jid).split(':')[0].split('@')[0]
+        const prev = seen.get(key) || {}
+        const state = String(p?.lastKnownPresence || '')
+        const rec = { ...prev, state, at: Date.now() }
+        if (ONLINE_STATES.has(state)) rec.onlineAt = Date.now()
+        else if (ONLINE_STATES.has(prev.state)) rec.leftAt = Date.now()
+        if (p?.lastSeen) rec.lastSeen = Number(p.lastSeen) < 1e12 ? Number(p.lastSeen) * 1000 : Number(p.lastSeen)
+        seen.set(key, rec)
+      }
+    } catch {}
+  }
+  sock.ev.on('presence.update', sock.__isonTracker)
+  return seen
+}
+async function isonPnOf(sock, jid) {
+  const s = String(jid || '')
+  if (!s.endsWith('@lid')) return s.split(':')[0].replace(/:\d+@/, '@')
+  try {
+    const pn = await sock?.signalRepository?.lidMapping?.getPNForLID?.(s)
+    if (pn) return String(pn).replace(/:\d+@/, '@')
+  } catch {}
+  return s
+}
+async function isonLidOf(sock, pnJid) {
+  try {
+    const lid = await sock?.signalRepository?.lidMapping?.getLIDForPN?.(pnJid)
+    if (lid) return String(lid).replace(/:\d+@/, '@')
+  } catch {}
+  return ''
+}
+function isonStoredLastSeen(sock, pnJid) {
+  try {
+    const get = globalThis.__miasGetSettings
+    if (typeof get !== 'function') return null
+    const owners = [process.env.OWNER_NUMBER, globalThis.CONFIG?.OWNER_NUMBER, String(sock?.user?.id || '').split(':')[0].split('@')[0]]
+      .map((n) => String(n || '').replace(/\D/g, '')).filter(Boolean)
+    for (const n of owners) {
+      const rec = get(`${n}@s.whatsapp.net`)?.lastSeenRecords?.[pnJid.toLowerCase()]
+      const ts = Number(rec?.timestamp ?? rec)
+      if (Number.isFinite(ts) && ts > 0) return ts
+    }
+  } catch {}
+  return null
+}
+/** Asks WhatsApp for the contact's presence and waits briefly for the answer. */
+function isonPresence(sock, jids, waitMs) {
+  return new Promise((resolve) => {
+    const users = new Set(jids.filter(Boolean).map((j) => String(j).split('@')[0]))
+    let done = false
+    let latest = null
+    const finish = () => {
+      if (done) return
+      done = true
+      clearTimeout(timer)
+      try { sock.ev.off('presence.update', onUpdate) } catch {}
+      resolve(latest)
+    }
+    const onUpdate = (ev = {}) => {
+      for (const [jid, p] of Object.entries(ev?.presences || {})) {
+        if (!users.has(String(jid).split(':')[0].split('@')[0])) continue
+        latest = { ...(latest || {}), ...p }
+        // "available"/"unavailable" is the answer; typing alone may still be followed by it.
+        if (p?.lastKnownPresence && p.lastKnownPresence !== 'paused') return finish()
+      }
+    }
+    const timer = setTimeout(finish, waitMs)
+    try { sock.ev.on('presence.update', onUpdate) } catch { return finish() }
+    for (const j of jids) {
+      if (!j) continue
+      Promise.resolve(sock.presenceSubscribe?.(j)).catch(() => {})
+    }
+  })
+}
+async function isonCheck(sock, jid, { single }) {
+  const pn = await isonPnOf(sock, jid)
+  const num = pn.split('@')[0].replace(/\D/g, '')
+  if (num.length < 7) return single ? [`⚠️ Couldn't read that number.`] : [`⚠️ ${pn.split('@')[0]} — invalid`]
+  const pnJid = `${num}@s.whatsapp.net`
+  let exists = true
+  try {
+    const res = await sock.onWhatsApp(pnJid)
+    const hit = Array.isArray(res) ? res[0] : res
+    exists = !!hit?.exists
+  } catch {}
+  if (!exists) return [`❌ +${num} is not on WhatsApp`]
+  const seen = isonTrack(sock)
+  const lid = String(jid).endsWith('@lid') ? String(jid).replace(/:\d+@/, '@') : await isonLidOf(sock, pnJid)
+  const p = await isonPresence(sock, [pnJid, lid], single ? 7000 : 4500)
+  const rec = seen.get(num) || (lid ? seen.get(lid.split('@')[0]) : null) || {}
+  const state = String(p?.lastKnownPresence || '')
+  let lastSeen = p?.lastSeen ? (Number(p.lastSeen) < 1e12 ? Number(p.lastSeen) * 1000 : Number(p.lastSeen)) : null
+  if (!lastSeen && rec.lastSeen) lastSeen = rec.lastSeen
+  const leftAt = rec.leftAt || null
+  const stored = isonStoredLastSeen(sock, pnJid)
+  let name = ''
+  try { name = String((await require('../lib/').getName?.(null, pnJid)) || '').trim() } catch {}
+  const head = name && name.replace(/\D/g, '') !== num ? `👤 *${name}* · +${num}` : `👤 *+${num}*`
+  let status
+  let when
+  if (state === 'composing') { status = '🟢 *Online* · typing…'; when = `Since ${isonClock(rec.onlineAt || Date.now())}` }
+  else if (state === 'recording') { status = '🟢 *Online* · recording…'; when = `Since ${isonClock(rec.onlineAt || Date.now())}` }
+  else if (state === 'available') { status = '🟢 *Online now*'; when = rec.onlineAt && Date.now() - rec.onlineAt > 60000 ? `Online since ${isonClock(rec.onlineAt)}` : `Checked ${isonClock(Date.now())}` }
+  else {
+    const left = lastSeen || leftAt || stored
+    if (left) {
+      status = state ? '🔴 *Offline*' : '⚪ *Offline / hidden*'
+      const verb = lastSeen ? 'Last seen' : 'Left online'
+      when = `${verb} ${isonDay(left)} ${isonClock(left)} (${isonAgo(left)})`
+    } else if (state) {
+      status = '🔴 *Offline*'
+      when = 'Last seen hidden by their privacy'
+    } else {
+      status = '🔒 *Status hidden*'
+      when = 'They hide online / last seen'
+    }
+  }
+  if (single) return [head, status, when]
+  return [`${status.split(' ')[0]} +${num} — ${when.replace(/^Checked .*/, 'online now')}`]
+}
 bot(
   {
     pattern: 'ison ?(.*)',
-    desc: 'Check if number(s) are registered on WhatsApp',
+    desc: 'Is someone online? Shows online now, last seen or when they left (reply, @mention or number)',
     type: 'whatsapp',
   },
   async (message, match) => {
-    if (!match && !message.reply_message) return await message.send('Usage: .ison <number1, number2, ...>')
-    const input = match || message.reply_message?.text || ''
-    const numbers = input.split(/[, \n]+/).map(n => n.replace(/\D/g, '')).filter(Boolean)
-    if (!numbers.length) return await message.send('No valid numbers provided.')
-    let out = '*WhatsApp Status Check:*\n\n'
-    for (const num of numbers.slice(0, 20)) {
-      const jid = `${num}@s.whatsapp.net`
-      try {
-        const checkFn = typeof message.onWhatsapp === 'function'
-          ? message.onWhatsapp.bind(message)
-          : (typeof message.onWhatsApp === 'function' ? message.onWhatsApp.bind(message) : (message.client?.onWhatsApp ? message.client.onWhatsApp.bind(message.client) : null))
-        if (!checkFn) throw new Error('WhatsApp check not supported')
-        const res = await checkFn(jid)
-        const hit = Array.isArray(res) ? res[0] : res
-        out += hit?.exists ? `✅ +${num} — *Online/Active*\n` : `❌ +${num} — *Not Registered*\n`
-      } catch {
-        out += `⚠️ +${num} — *Check Error*\n`
-      }
+    const sock = message.client
+    let targets = []
+    if (Array.isArray(message.mention) && message.mention.length) targets = message.mention.slice()
+    const nums = String(match || '').split(/[,\n]+/).map((n) => n.replace(/\D/g, '')).filter((n) => n.length >= 7)
+    for (const n of nums) targets.push(`${n}@s.whatsapp.net`)
+    if (!targets.length && message.reply_message?.jid) targets.push(message.reply_message.jid)
+    if (!targets.length && !message.isGroup && message.jid && !message.fromMe) targets.push(message.jid)
+    if (!targets.length && !message.isGroup && message.jid && message.fromMe) {
+      const me = String(sock?.user?.id || '').split(':')[0].split('@')[0]
+      if (!String(message.jid).startsWith(me)) targets.push(message.jid)
     }
-    return await message.send(out.trim())
+    targets = [...new Set(targets)].slice(0, 3)
+    if (!targets.length) return await message.send('Usage: .ison @user | reply | <number>')
+    const single = targets.length === 1
+    const lines = []
+    const results = await Promise.all(targets.map((t) => isonCheck(sock, t, { single }).catch(() => [`⚠️ ${String(t).split('@')[0]} — check failed`])))
+    for (const r of results) lines.push(...r)
+    const mentions = targets.filter((t) => /@(s\.whatsapp\.net|lid)$/.test(String(t)))
+    return await message.send({ text: lines.slice(0, 3).join('\n'), mentions }, { quoted: message.data })
   }
 )
 

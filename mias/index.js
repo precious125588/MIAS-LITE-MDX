@@ -12578,7 +12578,7 @@ const MENU_CATEGORIES = [{
 }, {
   'name': "WHATSAPP",
   'emoji': '📱',
-  'cmds': ["scstatus", "setstatus", "unsend", "forward", "block", 'unblock', "blockall", 'post', "channelstatus", "clear", "pinchat", 'unpinchat', "pin", "unpin", "star", "unstar", "archive", "unarchive", "del", "channel", "channelinfo", "channelreact", 'channelreactlink', "channelstats", "channelupdate", "chinfo", "chnInfo", "chnreact", 'creact', "creactchannel", 'cupdate', "reactchannel"]
+  'cmds': ["scstatus", "setstatus", "unsend", "forward", "block", 'unblock', "blockall", 'post', "channelstatus", "clear", "pinchat", 'unpinchat', "mute", "unmutechat", "pin", "unpin", "star", "unstar", "archive", "unarchive", "del", "channel", "channelinfo", "channelreact", 'channelreactlink', "channelstats", "channelupdate", "chinfo", "chnInfo", "chnreact", 'creact', "creactchannel", 'cupdate', "reactchannel"]
 }];
 MENU_CATEGORIES["splice"](0x0, MENU_CATEGORIES['length'], ...MENU_CATEGORIES['filter'](({
   name: _0x41380e
@@ -30191,13 +30191,26 @@ cmd("jail", {
   await sendReply(_0x2fb5af, _0x32e6de, "🔒 Jailed @" + _0xac03e3 + '\x20—\x20their\x20messages\x20will\x20be\x20auto-deleted.', [_0x35f1c8]);
 });
 cmd(["unmute", "unjail"], {
-  'desc': "Release a jailed group member",
+  'desc': "Release a jailed group member (.unmute @user), or unmute this chat (.unmute with no target)",
   'category': "GROUP",
   'ownerOnly': !![]
 }, async (_0x4c36f0, _0x557d96, _0x47f950) => {
-  if (!requireGroup(_0x557d96)) {
-    await sendReply(_0x4c36f0, _0x557d96, "❌ Group only.");
+  const _uIsJailCmd = /^\W?\s*unjail\b/i.test(String(getBody(_0x557d96) || '').trim());
+  if (!isGroup(_0x557d96)) {
+    if (_uIsJailCmd) {
+      await sendReply(_0x4c36f0, _0x557d96, "❌ Group only.");
+      return;
+    }
+    await __runChatMute(_0x4c36f0, _0x557d96, _0x47f950, true);
     return;
+  }
+  if (!_uIsJailCmd) {
+    const _uctx = getContextInfo(_0x557d96);
+    const _upick = (_uctx?.mentionedJid || []).length || _uctx?.quotedMessage || String((_0x47f950 || []).join('')).replace(/\D/g, '').length >= 7;
+    if (!_upick) {
+      await __runChatMute(_0x4c36f0, _0x557d96, _0x47f950, true);
+      return;
+    }
   }
   const _0x4cc2b0 = _0x557d96['key']['remoteJid'];
   const {
@@ -64633,6 +64646,92 @@ cmd(['unpin', "unpinmsg", 'unpinchat'], {
     'unpin': !![],
     'prefix': CONFIG["PREFIX"] || '.'
   });
+});
+// ── Chat mute (.mute / .unmutechat) ─────────────────────────────────────────
+// Mutes chats on the bot's own WhatsApp: the current DM or group, or a person's DM
+// picked by reply, @mention or number. Default length is Always, like WhatsApp's own menu.
+const __MUTE_UNITS = { 'm': 60000, 'min': 60000, 'h': 3600000, 'hr': 3600000, 'd': 86400000, 'w': 604800000 };
+function __parseMuteLength(_args) {
+  const rest = [];
+  let ms = -1;
+  let label = 'Always';
+  for (const raw of (_args || [])) {
+    const a = String(raw || '').trim().toLowerCase();
+    if (!a) continue;
+    if (['always', 'forever', 'perm', 'permanent'].includes(a)) { ms = -1; label = 'Always'; continue; }
+    const mt = a.match(/^(\d{1,4})\s*(m|min|h|hr|d|w)$/);
+    if (mt && Number(mt[1]) > 0) {
+      ms = Number(mt[1]) * __MUTE_UNITS[mt[2]];
+      const unit = { 'm': 'min', 'min': 'min', 'h': 'hour', 'hr': 'hour', 'd': 'day', 'w': 'week' }[mt[2]];
+      label = mt[1] + ' ' + unit + (Number(mt[1]) > 1 ? 's' : '');
+      continue;
+    }
+    rest.push(raw);
+  }
+  return { ms, label, rest };
+}
+async function __resolveMuteChat(_sock, _msg, _rest) {
+  const _here = _msg?.key?.remoteJid || '';
+  const _ctx = getContextInfo(_msg);
+  const _hasPick = !!((_ctx?.mentionedJid || []).length || _ctx?.quotedMessage || String((_rest || []).join('')).replace(/\D/g, '').length >= 7);
+  if (isGroup(_msg) && !_hasPick) return { jid: _here, kind: 'group', mention: null };
+  if (!isGroup(_msg) && !_hasPick) return { jid: _here, kind: 'dm', mention: null };
+  const { targetJid, targetMentionJid, targetNum } = await _resolveMuteTarget(_sock, _msg, _rest);
+  if (!targetJid) return { jid: '', kind: '', mention: null };
+  const _jid = targetNum && String(targetNum).length >= 7 ? targetNum + '@s.whatsapp.net' : targetJid;
+  return { jid: _jid, kind: 'person', mention: targetMentionJid || _jid, num: targetNum };
+}
+async function __muteChatName(_sock, _target) {
+  if (_target.kind === 'group') {
+    try {
+      const _m = _groupMetaCache?.get(_target.jid) || (await _sock.groupMetadata(_target.jid).catch(() => null));
+      if (_m?.subject) return _m.subject;
+    } catch {}
+    return 'this group';
+  }
+  if (_target.kind === 'dm') return 'this chat';
+  return '@' + (_target.num || _cleanNum(_target.jid));
+}
+async function __runChatMute(_sock, _msg, _args, _unmute) {
+  const _here = _msg['key']['remoteJid'];
+  const { ms, label, rest } = __parseMuteLength(_args);
+  const _target = await __resolveMuteChat(_sock, _msg, _unmute ? (_args || []) : rest);
+  if (!_target.jid) {
+    await sendReply(_sock, _msg, (_unmute ? "Usage: " + CONFIG['PREFIX'] + "unmutechat [@user | reply | number]" : "Usage: " + CONFIG['PREFIX'] + "mute [@user | reply | number] [8h | 1w | always]") + "\nNo target mutes this chat.");
+    return;
+  }
+  const _mod = { 'mute': _unmute ? null : (ms === -1 ? -1 : Date.now() + ms) };
+  await react(_sock, _msg, '⏳')['catch'](() => {});
+  let _res;
+  try {
+    _res = await require("../lib/appStateKeyManager.cjs")['safeChatModify'](_sock, _mod, _target.jid);
+  } catch (_e) {
+    _res = { 'ok': false, 'error': _e?.['message'] || String(_e) };
+  }
+  const _name = await __muteChatName(_sock, _target);
+  const _mentions = _target.mention ? [_target.mention] : [];
+  if (_res && _res['ok']) {
+    await react(_sock, _msg, _unmute ? '🔔' : '🔇')['catch'](() => {});
+    await sendReply(_sock, _msg, _unmute ? "🔔 Unmuted " + _name + '.' : "🔇 Muted " + _name + " — " + label + '.', _mentions);
+    return;
+  }
+  await react(_sock, _msg, '❌')['catch'](() => {});
+  const _why = String(_res?.['error'] || 'unknown error').split('\n')[0].slice(0, 90);
+  await sendReply(_sock, _msg, "❌ " + (_unmute ? 'Unmute' : 'Mute') + " failed: " + _why + "\nOpen WhatsApp on your phone, then retry.");
+}
+cmd(['mute', 'mutechat'], {
+  'desc': "Mute a chat on the bot's WhatsApp — this DM/group, or reply/@user/number (8h, 1w, always; default always)",
+  'category': "WHATSAPP",
+  'ownerOnly': !![]
+}, async (_sock, _msg, _args) => {
+  await __runChatMute(_sock, _msg, _args, false);
+});
+cmd(['unmutechat'], {
+  'desc': "Unmute a chat on the bot's WhatsApp — this DM/group, or reply/@user/number",
+  'category': "WHATSAPP",
+  'ownerOnly': !![]
+}, async (_sock, _msg, _args) => {
+  await __runChatMute(_sock, _msg, _args, true);
 });
 cmd(['hd', "hdvideo", 'hd-video', "remini", 'upscale'], {
   'desc': "Enhance image/video quality — reply to a photo or video",
