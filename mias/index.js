@@ -51016,6 +51016,16 @@ globalThis.__miasChatSyncFailText = __miasChatSyncFailText;
     _sEntry['category'] = 'WHATSAPP';
     _sEntry['ownerOnly'] = true;
     _sEntry['handler'] = __miasStarHandler(_sOn);
+    // starmsg/unstarmsg keep working when typed, but only star/unstar are listed in the menu.
+    if (_sCmd === 'starmsg' || _sCmd === 'unstarmsg') {
+      const _sMain = _sOn ? 'star' : 'unstar';
+      _sEntry['canonical'] = _sMain;
+      _sEntry['hidden'] = true;
+      try { aliases['set'](_sCmd, _sMain); } catch (_) {}
+    } else {
+      _sEntry['canonical'] = _sCmd;
+      delete _sEntry['hidden'];
+    }
     commands['set'](_sCmd, _sEntry);
   }
   const _0x45501b = (_0x794147, _0x2a9750 = []) => {

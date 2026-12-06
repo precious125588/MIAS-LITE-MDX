@@ -8,12 +8,17 @@
 const ONLINE_BIO = 'MIAS IS ONLINE';
 const REFRESH_INTERVAL_MS = 30 * 60 * 1000;
 const attachedSockets = new WeakSet();
+let bioStore = null;
+try { bioStore = require('../../lib/bioStore.cjs'); } catch (_) {}
 
 function socketIsOpen(sock) {
   return Boolean(sock && !sock.__retired && sock.ws && sock.ws.readyState === 1);
 }
 
-function getEffectiveBio() {
+function getEffectiveBio(sock) {
+  // The bio set with .setbio is saved per bot number, so it survives restarts.
+  const saved = bioStore && sock ? bioStore.getCustomBio(sock) : '';
+  if (saved) return saved;
   if (typeof globalThis.__miasCustomBio === 'string' && globalThis.__miasCustomBio.trim()) {
     return globalThis.__miasCustomBio.trim();
   }
@@ -24,7 +29,7 @@ function updateBio(sock) {
   if (!socketIsOpen(sock) || typeof sock.updateProfileStatus !== 'function') return Promise.resolve(false);
   if (sock.__miasAutoBioUpdate) return sock.__miasAutoBioUpdate;
 
-  const currentBio = getEffectiveBio();
+  const currentBio = getEffectiveBio(sock);
   const update = Promise.resolve()
     .then(() => sock.updateProfileStatus(currentBio))
     .then(() => true)

@@ -9,6 +9,7 @@ const {
   handlePinChatCommand,
   handleUnpinChatCommand,
 } = require('../../lib/pinCommand.cjs');
+process.env.MIAS_BIO_FILE = process.env.MIAS_BIO_FILE || require('path').join(require('os').tmpdir(), 'mias-bio-xylo-' + process.pid + '.json');
 const { handleSetBio } = require('../../lib/bioCommand.cjs');
 
 function createMockSocket(options = {}) {
