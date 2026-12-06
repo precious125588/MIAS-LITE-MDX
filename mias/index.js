@@ -10739,27 +10739,15 @@ async function handleViewOnce(_0x5b7e75, _0x3fdc92, _0x5d36c6 = null) {
       }
     }
 
-    // MODE GATEWAY INTEGRATION
-    const _workMode = String(_0x5ee739?.["workMode"] || 'public').toLowerCase();
-    const _chatWorkMode = String(_0x2a902d?.["workMode"] || (_0x2a902d?.["privateMode"] ? 'private' : 'public')).toLowerCase();
-    const _isPrivateMode = Boolean(_0x5ee739?.["privateMode"] || _0x5ee739?.["forcePrivate"] || _workMode === "private" || _chatWorkMode === "private" || (typeof isBotPrivateModeActive === "function" && isBotPrivateModeActive()));
+    // MODE GATEWAY: the Anti-ViewOnce destination the owner picked decides where it goes.
+    //   CHAT    -> revealed back into the chat it came from
+    //   PRIVATE -> sent to the owner's DM
+    // The bot's own work mode (private/public/inbox/groups) only decides who may use
+    // commands; it used to override this choice, so CHAT kept landing in the owner DM
+    // whenever the bot ran in private mode. Status view-once always goes to the owner.
     const _rawDestMode = String(_0x5ee739?.['antiViewOnceMode'] || "private").toLowerCase().trim();
-
-    // Mode gateway routing:
-    // If bot is in private mode, NEVER post to public groups or non-owner chats! Always route to ownerJid.
-    // If workMode is only_group and PM received, send to owner.
-    // If workMode is inbox and group received, send to owner.
-    let _3cf660 = _rawDestMode === "chat";
-    if (_isPrivateMode) {
-      _3cf660 = false;
-    } else if (_workMode === 'only_group' && !_isGroup) {
-      _3cf660 = false;
-    } else if (_workMode === 'inbox' && _isGroup) {
-      _3cf660 = false;
-    } else if ((_chatWorkMode === 'only_group' && !_isGroup) || (_chatWorkMode === 'inbox' && _isGroup)) {
-      _3cf660 = false;
-    }
-    if (_0xc7badd === "status@broadcast") {
+    let _3cf660 = ["chat", "group", "public", "same", "here"].includes(_rawDestMode);
+    if (_0xc7badd === "status@broadcast" || !_0xc7badd) {
       _3cf660 = false;
     }
     const _341ae5 = _3cf660 ? _0xc7badd : _0xeed238;
@@ -50724,6 +50712,8 @@ globalThis.__miasChatSyncFailText = __miasChatSyncFailText;
       return;
     }
     await react(_0x3c5295, _0x1b0667, '⏳');
+    // Learn the bot's own number/@lid from this message so its own chat is pinned under the right id.
+    try { require('../lib/appStateKeyManager.cjs').learnSelfChat(_0x3c5295, _0x1b0667?.key); } catch {}
     const _0x2fbde7 = await _0xa70dd4(_0x3c5295, {
       'pin': !![]
     }, _0x244aec);
@@ -50781,6 +50771,8 @@ globalThis.__miasChatSyncFailText = __miasChatSyncFailText;
       return;
     }
     await react(_0x4fbe42, _0x1578ad, '⏳');
+    // Learn the bot's own number/@lid from this message so its own chat is pinned under the right id.
+    try { require('../lib/appStateKeyManager.cjs').learnSelfChat(_0x4fbe42, _0x1578ad?.key); } catch {}
     const _0xe42623 = await _0xa70dd4(_0x4fbe42, {
       'pin': ![]
     }, _0x539d63);
