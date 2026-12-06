@@ -186,3 +186,79 @@ test('archive end to end: the patch goes out on the phone\'s chat id with a matc
   assert.equal(calls[0].jid, LID);
   assert.equal(calls[0].mod.lastMessages[0].key.remoteJid, LID);
 });
+
+// ── Patches only count when WhatsApp accepts them ──
+function fakeBaileys() {
+  return {
+    extractSyncdPatches: async () => new Proxy({}, { get: () => ({ patches: [], hasMorePatches: false }) }),
+    newLTHashState: () => ({ version: 0, hash: Buffer.alloc(128), indexValueMap: {} }),
+    S_WHATSAPP_NET: 's.whatsapp.net',
+    proto: { SyncdPatch: { encode: (p) => ({ finish: () => Buffer.from(JSON.stringify(p.meta)) }) } },
+    async encodeSyncdPatch(pc, keyId, state) { return { patch: { meta: { pc, keyId } }, state: { ...state, version: state.version + 1 } }; },
+    chatModificationToAppPatch: (mod, jid) => ({ syncAction: mod.archive !== undefined ? { archiveChatAction: { archived: mod.archive } } : { pinAction: { pinned: !!mod.pin } }, index: [mod.archive !== undefined ? 'archive' : 'pin_v1', jid], type: 'regular_low', apiVersion: 3, operation: 0 }),
+  };
+}
+function patchSock(answers) {
+  const store = {};
+  const sent = [];
+  return {
+    sent,
+    authState: {
+      creds: { myAppStateKeyId: 'AAAAADfv' },
+      keys: {
+        async get(type, ids) { if (type === 'app-state-sync-key') return { AAAAADfv: { keyData: Buffer.alloc(32, 3) } }; return Object.fromEntries(ids.map(i => [i, store[i]])); },
+        async set(v) { Object.assign(store, v['app-state-sync-version'] || {}); },
+      },
+    },
+    store,
+    async query(node) {
+      const col = node.content[0].content[0];
+      if (!col.content) return { tag: 'iq', attrs: { type: 'result' }, content: [] }; // rebuild read
+      sent.push(JSON.parse(col.content[0].content.toString()));
+      const a = answers.shift() || 'ok';
+      if (a === 'ok') return { tag: 'iq', attrs: { type: 'result' }, content: [{ tag: 'sync', attrs: {}, content: [{ tag: 'collection', attrs: { name: col.attrs.name, version: '1' } }] }] };
+      return { tag: 'iq', attrs: { type: 'result' }, content: [{ tag: 'sync', attrs: {}, content: [{ tag: 'collection', attrs: { name: col.attrs.name, type: 'error' }, content: [{ tag: 'error', attrs: { code: String(a), text: 'nope' } }] }] }] };
+    },
+  };
+}
+
+test('archive: a change WhatsApp refuses is reported as a failure, not 📦', async () => {
+  const saved = globalThis.Baileys;
+  globalThis.Baileys = fakeBaileys();
+  try {
+    const sock = patchSock([400, 400, 400]);
+    sock.chatModifyOrig = async () => { throw new Error('raw path must not be used'); };
+    const res = await appStateMgr.safeChatModify(sock, { archive: true }, PN);
+    assert.equal(res.ok, false);
+    assert.match(res.error, /refused the change \(400/);
+  } finally { globalThis.Baileys = saved; }
+});
+
+test('archive: a 409 conflict re-reads the chat state and retries until accepted', async () => {
+  const saved = globalThis.Baileys;
+  globalThis.Baileys = fakeBaileys();
+  try {
+    const sock = patchSock([409, 'ok', 'ok']);
+    sock.chatModifyOrig = async () => { throw new Error('raw path must not be used'); };
+    const res = await appStateMgr.safeChatModify(sock, { archive: true, lastMessages: undefined }, PN);
+    assert.equal(res.ok, true, res.error);
+    assert.equal(sock.sent[1].pc.index[0], 'archive');
+    assert.ok(sock.sent[1].pc.syncAction.timestamp > 1700000000000);
+    assert.equal(sock.sent[2].pc.index[0], 'pin_v1', 'archived chats are unpinned like WhatsApp does');
+    assert.equal(sock.store.regular_low.version, 2);
+  } finally { globalThis.Baileys = saved; }
+});
+
+test('star: patch carries a timestamp and goes through the checked sender', async () => {
+  const saved = globalThis.Baileys;
+  globalThis.Baileys = fakeBaileys();
+  try {
+    const sock = patchSock(['ok']);
+    sock.chatModifyOrig = async () => { throw new Error('raw path must not be used'); };
+    const res = await appStateMgr.safeChatModify(sock, { star: { messages: [{ id: 'S9', fromMe: false }], star: true } }, PN);
+    assert.equal(res.ok, true, res.error);
+    assert.equal(sock.sent[0].pc.type, 'regular_high');
+    assert.deepEqual(sock.sent[0].pc.index, ['star', PN, 'S9', '0', '0']);
+    assert.ok(sock.sent[0].pc.syncAction.timestamp > 1700000000000);
+  } finally { globalThis.Baileys = saved; }
+});

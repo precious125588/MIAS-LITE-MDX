@@ -50674,7 +50674,7 @@ globalThis.__miasChatSyncFailText = __miasChatSyncFailText;
           _0x54cc5f = _0x25c963?.["message"] || String(_0x25c963);
         }
       }
-      if (/not synced from your phone/i.test(_0x54cc5f)) break;
+      if (/not synced from your phone|WhatsApp refused the change|newer chat changes/i.test(_0x54cc5f)) break;
       const _isRateLimit = /rate-overlimit|overlimit|429/i.test(_0x54cc5f);
       if (_isRateLimit) {
         await new Promise(_r => setTimeout(_r, Math.max(1500, baseDelay * 2) * (_0x4cff1b + 1)));
