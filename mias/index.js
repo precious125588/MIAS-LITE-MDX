@@ -51025,7 +51025,10 @@ globalThis.__miasChatSyncFailText = __miasChatSyncFailText;
     }
     const _0x3c5be8 = _0x794147["message"]?.["extendedTextMessage"]?.['contextInfo']?.["participant"];
     if (_0x3c5be8 && !String(_0x794147["key"]["remoteJid"] || '')['endsWith']("@g.us")) {
-      return toStandardJid(resolveLid(_0x3c5be8));
+      // In a personal chat a quoted message is from the other person or from you, both meaning
+      // this chat. Turning it into a number made a reply-to-yourself archive your own number,
+      // and lost the chat's last message so the phone ignored the change.
+      return _0x794147['key']['remoteJid'];
     }
     const _0x575e65 = Array["isArray"](_0x2a9750) ? _0x2a9750["join"]('\x20')["trim"]() : String(_0x2a9750 || '')["trim"]();
     const _0x4e2652 = _0x575e65["match"](/^\+?[\d][\d\s().-]*/);
@@ -51057,7 +51060,9 @@ globalThis.__miasChatSyncFailText = __miasChatSyncFailText;
     }, _0x490a52, {}, _0x309e22);
     if (_0x458799['ok']) {
       await react(_0x562f7d, _0x40a2d3, '📦');
-      await sendReply(_0x562f7d, _0x40a2d3, _0x490a52 === _0x40a2d3["key"]["remoteJid"] ? '📦\x20*Chat\x20archived!*' : "📦 *Archived " + _0x40608e + '!*');
+      // A text reply inside the chat just archived is a new message, and WhatsApp unarchives a
+      // chat as soon as a new message lands in it. The 📦 reaction is the confirmation there.
+      if (_0x490a52 !== _0x40a2d3["key"]["remoteJid"]) await sendReply(_0x562f7d, _0x40a2d3, "📦 *Archived " + _0x40608e + '!*');
     } else {
       await react(_0x562f7d, _0x40a2d3, '❌');
       await sendReply(_0x562f7d, _0x40a2d3, __miasChatSyncFailText('Archive', _0x458799['err']));

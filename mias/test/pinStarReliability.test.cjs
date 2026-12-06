@@ -118,3 +118,71 @@ test('star: a @lid chat is mapped back to the number when app state uses numbers
   };
   assert.equal(await appStateMgr.resolveAppStateJid(sock, '55555555555555@lid'), '2349000000000@s.whatsapp.net');
 });
+
+// ── Personal chats: archive / unarchive / star use the chat id the phone really uses ──
+const PN = '2349000000000@s.whatsapp.net';
+const LID = '55555555555555@lid';
+const mapSock = (extra = {}) => ({
+  signalRepository: { lidMapping: { async getPNForLID() { return '2349000000000:0@s.whatsapp.net'; }, async getLIDForPN() { return '55555555555555:0@lid'; } } },
+  ...extra,
+});
+
+test('personal chat: an old chat kept under the number stays on the number on a @lid account', async () => {
+  const sock = mapSock({ __miasAppStateChatsUseLid: true, __miasAppStateChatJids: new Set([PN, '111@lid']) });
+  assert.equal(await appStateMgr.resolveAppStateJid(sock, LID), PN);
+  assert.equal(await appStateMgr.resolveAppStateJid(sock, PN), PN);
+});
+
+test('personal chat: a chat the phone keeps under @lid is used even when typed as a number', async () => {
+  const sock = mapSock({ __miasAppStateChatsUseLid: false, __miasAppStateChatJids: new Set([LID]) });
+  assert.equal(await appStateMgr.resolveAppStateJid(sock, PN), LID);
+});
+
+test('personal chat: a never-seen chat follows the newest style', async () => {
+  assert.equal(await appStateMgr.resolveAppStateJid(mapSock({ __miasAppStateChatsUseLid: true, __miasAppStateChatJids: new Set() }), PN), LID);
+  assert.equal(await appStateMgr.resolveAppStateJid(mapSock({ __miasAppStateChatsUseLid: false }), LID), PN);
+});
+
+test('archive: last message key names the chat with the same id as the patch', () => {
+  const mod = { archive: true, lastMessages: [{ key: { remoteJid: LID, fromMe: true, id: 'CMD' }, messageTimestamp: 1700000000 }] };
+  appStateMgr.alignMessageRange(mod, LID, PN);
+  assert.equal(mod.lastMessages[0].key.remoteJid, PN);
+});
+
+test('archive/unarchive with no known last message still sends a range', () => {
+  const mod = { archive: false, lastMessages: undefined };
+  appStateMgr.alignMessageRange(mod, PN, PN);
+  assert.ok(mod.lastMessages && mod.lastMessages.lastMessageTimestamp > 1700000000);
+  const star = { star: { messages: [], star: true } };
+  appStateMgr.alignMessageRange(star, PN, PN);
+  assert.equal(star.lastMessages, undefined);
+});
+
+test('star: your own message in a personal chat covers both sender forms', () => {
+  const p = appStateMgr.buildStarPatches({ star: { messages: [{ id: 'D1', fromMe: true }], star: true } }, PN, { selfJid: '2348000000001:3@s.whatsapp.net' });
+  assert.deepEqual(p.map((x) => x.index), [['star', PN, 'D1', '1', '0'], ['star', PN, 'D1', '1', '2348000000001@s.whatsapp.net']]);
+  const theirs = appStateMgr.buildStarPatches({ star: { messages: [{ id: 'D2', fromMe: false, participant: PN }], star: true } }, PN, { selfJid: '2348000000001:3@s.whatsapp.net' });
+  assert.deepEqual(theirs.map((x) => x.index), [['star', PN, 'D2', '0', '0']]);
+});
+
+test('archive command: no text reply inside the chat it just archived', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'index.js'), 'utf8');
+  assert.doesNotMatch(src, /\*Chat\\x20archived!\*/);
+  assert.match(src, /if \(_0x490a52 !== _0x40a2d3\["key"\]\["remoteJid"\]\) await sendReply/);
+});
+
+test('archive end to end: the patch goes out on the phone\'s chat id with a matching range', async () => {
+  const calls = [];
+  const sock = mapSock({
+    __miasAppStateChatsUseLid: true,
+    __miasAppStateChatJids: new Set([LID]),
+    __miasAppKeyVerified: true,
+    __miasAppKeyVerifyTried: true,
+    authState: { creds: { myAppStateKeyId: 'AAAAADfv' }, keys: { async get() { return { AAAAADfv: { keyData: Buffer.alloc(32, 3) } }; } } },
+    async chatModifyOrig(mod, jid) { calls.push({ mod, jid }); },
+  });
+  const res = await appStateMgr.safeChatModify(sock, { archive: true, lastMessages: [{ key: { remoteJid: PN, fromMe: true, id: 'C' }, messageTimestamp: 1700000000 }] }, PN);
+  assert.equal(res.ok, true, res.error);
+  assert.equal(calls[0].jid, LID);
+  assert.equal(calls[0].mod.lastMessages[0].key.remoteJid, LID);
+});
