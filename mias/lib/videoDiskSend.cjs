@@ -129,6 +129,7 @@ function installVideoDiskSend(sock, { dir = null } = {}) {
       return rawSend(jid, content, options);
     }
 
+    try { fs.mkdirSync(os.tmpdir(), { recursive: true }); } catch {}
     const written = [];
     const payload = { ...content };
     if (isVideoNote(content)) {
@@ -251,6 +252,13 @@ function installVideoDiskSend(sock, { dir = null } = {}) {
       }
       return result;
     } catch (error) {
+      // Baileys encrypts into os.tmpdir() ('<tmp>/image<id>-enc'). If that folder
+      // vanished, recreate it and retry the send once.
+      if (error?.code === "ENOENT" && /-enc'?$|-enc\b/.test(String(error?.message || "")) && !options?.__miasTmpRetry) {
+        try { fs.mkdirSync(os.tmpdir(), { recursive: true }); } catch {}
+        console.warn(`[disk-send] temp folder was missing; recreated ${os.tmpdir()} and retrying`);
+        return sock.sendMessage(jid, content, { ...(options || {}), __miasTmpRetry: true });
+      }
       if (CLOSED_RE.test(String(error?.message || error)) && !options?.__miasLiveRetry) {
         const live = await liveSocketFor(sock);
         if (live) {
