@@ -30208,6 +30208,10 @@ cmd(["unmute", "unjail"], {
     const _uctx = getContextInfo(_0x557d96);
     const _upick = (_uctx?.mentionedJid || []).length || _uctx?.quotedMessage || String((_0x47f950 || []).join('')).replace(/\D/g, '').length >= 7;
     if (!_upick) {
+      if (!_0x557d96?.key?.fromMe && !isSudo(getSender(_0x557d96))) {
+        await sendReply(_0x4c36f0, _0x557d96, "❌ Only the bot owner can unmute this chat.");
+        return;
+      }
       await __runChatMute(_0x4c36f0, _0x557d96, _0x47f950, true);
       return;
     }
@@ -35076,7 +35080,7 @@ try {
 const _GROUP_ONLY_CATEGORY = "GROUP";
 try {
   for (const [name, entry] of commands["entries"]()) {
-    if (entry?.["category"] === _GROUP_ONLY_CATEGORY && !entry['__gcWrapped'] && !["gst", "gstatus", "groupstatus"]["includes"](String(name))) {
+    if (entry?.["category"] === _GROUP_ONLY_CATEGORY && !entry['__gcWrapped'] && !["gst", "gstatus", "groupstatus", "unmute", "unjail"]["includes"](String(name))) {
       const original = entry["handler"];
       entry["handler"] = async function _gcGuarded(_0x16b6b1, _0xca8f41, _0x2da217) {
         if (!(_0xca8f41["key"]['remoteJid'] || '')["endsWith"]("@g.us")) {
