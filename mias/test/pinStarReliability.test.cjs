@@ -262,3 +262,80 @@ test('star: patch carries a timestamp and goes through the checked sender', asyn
     assert.ok(sock.sent[0].pc.syncAction.timestamp > 1700000000000);
   } finally { globalThis.Baileys = saved; }
 });
+
+// ── A stale stored version must not cause an endless 409 ──
+function serverBaileys({ serverVersion, external = false, downloads }) {
+  const rec = (i) => ({ index: { blob: Buffer.from('idx' + i) }, value: { blob: Buffer.concat([Buffer.alloc(40, i), Buffer.alloc(32, i)]) }, keyId: { id: Buffer.from('AAAAADfv', 'base64') } });
+  return {
+    ...fakeBaileys(),
+    makeLtHashGenerator(st) {
+      const map = { ...(st.indexValueMap || {}) };
+      return {
+        mix({ indexMac, valueMac, operation }) { const k = Buffer.from(indexMac).toString('base64'); if (operation === 1) delete map[k]; else map[k] = { valueMac }; },
+        finish: () => ({ hash: st.hash, indexValueMap: map }),
+      };
+    },
+    async downloadExternalPatch() { downloads.n++; return { mutations: [{ operation: 0, record: rec(9) }] }; },
+    async extractSyncdPatches(result) {
+      const name = result.__name;
+      const asked = Number(result.__version);
+      const out = { patches: [], hasMorePatches: false };
+      if (asked === 0) out.snapshot = { version: { version: serverVersion - 1 }, records: [rec(1)], keyId: { id: Buffer.from('AAAAADfv', 'base64') }, mac: Buffer.alloc(32, 7) };
+      const patch = { version: { version: serverVersion }, keyId: { id: Buffer.from('AAAAADfv', 'base64') }, snapshotMac: Buffer.alloc(32, 8), mutations: [] };
+      if (external) patch.externalMutations = { directPath: '/x' }; else patch.mutations.push({ operation: 0, record: rec(2) });
+      out.patches.push(patch);
+      return { [name]: out };
+    },
+  };
+}
+function serverSock(serverVersion, storedVersion) {
+  const store = { regular_low: { version: storedVersion, hash: Buffer.alloc(128), indexValueMap: {} } };
+  const sent = [];
+  return {
+    sent, store,
+    authState: {
+      creds: { myAppStateKeyId: 'AAAAADfv' },
+      keys: {
+        async get(type, ids) { if (type === 'app-state-sync-key') return { AAAAADfv: { keyData: Buffer.alloc(32, 3) } }; return Object.fromEntries(ids.map(i => [i, store[i]])); },
+        async set(v) { Object.assign(store, v['app-state-sync-version'] || {}); },
+      },
+    },
+    async query(node) {
+      const col = node.content[0].content[0];
+      if (!col.content) return { __name: col.attrs.name, __version: col.attrs.version };
+      sent.push(col.attrs.version);
+      const ok = col.attrs.version === String(serverVersion);
+      return { tag: 'iq', attrs: { type: 'result' }, content: [{ tag: 'sync', attrs: {}, content: [{ tag: 'collection', attrs: ok ? { name: col.attrs.name } : { name: col.attrs.name, type: 'error' }, content: ok ? [] : [{ tag: 'error', attrs: { code: '409', text: 'conflict' } }] }] }] };
+    },
+  };
+}
+
+for (const stored of [3, 40]) {
+  test(`archive: a ${stored < 12 ? 'behind' : 'ahead'} stored version is replaced by the server's, no 409 loop`, async () => {
+    const saved = globalThis.Baileys;
+    const downloads = { n: 0 };
+    globalThis.Baileys = serverBaileys({ serverVersion: 12, downloads });
+    try {
+      const sock = serverSock(12, stored);
+      const patch = globalThis.Baileys.chatModificationToAppPatch({ archive: true }, PN);
+      const res = await appStateMgr.sendAppPatch(sock, patch, { keyTimeoutMs: 30, retryDelayMs: 0 });
+      assert.equal(res.ok, true);
+      assert.equal(sock.sent[sock.sent.length - 1], '12');
+      assert.equal(sock.store.regular_low.version, 13);
+    } finally { globalThis.Baileys = saved; }
+  });
+}
+
+test('app state rebuild downloads patches stored as external blobs', async () => {
+  const saved = globalThis.Baileys;
+  const downloads = { n: 0 };
+  globalThis.Baileys = serverBaileys({ serverVersion: 7, external: true, downloads });
+  try {
+    const sock = serverSock(7, 2);
+    const patch = globalThis.Baileys.chatModificationToAppPatch({ archive: false }, PN);
+    const res = await appStateMgr.sendAppPatch(sock, patch, { keyTimeoutMs: 30, retryDelayMs: 0 });
+    assert.equal(res.ok, true);
+    assert.ok(downloads.n >= 1, 'external mutations were downloaded');
+    assert.equal(sock.store.regular_low.version, 8);
+  } finally { globalThis.Baileys = saved; }
+});
