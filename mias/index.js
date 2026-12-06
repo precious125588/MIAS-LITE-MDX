@@ -50582,6 +50582,11 @@ globalThis.__miasChatSyncFailText = __miasChatSyncFailText;
     if ('pin' in _0x3858f6) {
       _0x3858f6.pin = Boolean(_0x3858f6.pin);
     }
+    // The command message came from this very chat: its id (@lid or number) is the one the
+    // phone files the chat under. Archiving the other form split the contact in two.
+    if (_0xd004be?.["key"]?.["remoteJid"] && String(_0xd004be["key"]["remoteJid"]).split(':')[0].split('@')[0] === String(_0x53c186 || '').split(':')[0].split('@')[0]) {
+      _0x3858f6 = { ..._0x3858f6, '__miasExactJid': true };
+    }
     const _0x328c2e = _0x45e708 ? [{
       ..._0x3858f6,
       'lastMessages': _0x45e708
@@ -64617,7 +64622,7 @@ cmd(["cleanlast", "clearlast"], {
 const {
   handlePinCommand: __handlePinCommand
 } = require("../lib/pinCommand.cjs");
-cmd(['pin', "pinmsg", "pinchat"], {
+cmd(['pin', "pinmsg"], {
   'desc': 'Pin\x20a\x20replied\x20message\x20in\x20chat\x20or\x20group\x20(24h/7d/30d)',
   'category': "group",
   'react': '📌'
@@ -64627,7 +64632,7 @@ cmd(['pin', "pinmsg", "pinchat"], {
     'prefix': CONFIG['PREFIX'] || '.'
   });
 });
-cmd(['unpin', "unpinmsg", 'unpinchat'], {
+cmd(['unpin', "unpinmsg"], {
   'desc': "Unpin the replied message or chat",
   'category': "group",
   'react': '📌'
@@ -64636,6 +64641,23 @@ cmd(['unpin', "unpinmsg", 'unpinchat'], {
     'unpin': !![],
     'prefix': CONFIG["PREFIX"] || '.'
   });
+});
+// .pinchat / .unpinchat are their own commands, so they work with any prefix. They used to be
+// aliases of .pin/.unpin that only switched to chat mode when the text started with ".pinchat",
+// so with another prefix .pinchat silently became a message pin.
+cmd(['pinchat'], {
+  'desc': 'Pin\x20this\x20chat\x20to\x20the\x20top\x20of\x20your\x20chat\x20list',
+  'category': "group",
+  'react': '📌'
+}, async (_pcSock, _pcMsg, _pcArgs) => {
+  await __handlePinCommand(_pcSock, _pcMsg, _pcArgs, { 'chat': true, 'unpin': false, 'prefix': CONFIG['PREFIX'] || '.' });
+});
+cmd(['unpinchat'], {
+  'desc': 'Unpin\x20this\x20chat\x20from\x20the\x20top\x20of\x20your\x20chat\x20list',
+  'category': "group",
+  'react': '📌'
+}, async (_upcSock, _upcMsg, _upcArgs) => {
+  await __handlePinCommand(_upcSock, _upcMsg, _upcArgs, { 'chat': true, 'unpin': true, 'prefix': CONFIG['PREFIX'] || '.' });
 });
 // ── Chat mute (.mute / .unmutechat) ─────────────────────────────────────────
 // Mutes chats on the bot's own WhatsApp: the current DM or group, or a person's DM

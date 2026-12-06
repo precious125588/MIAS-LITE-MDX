@@ -181,10 +181,53 @@ test('archive end to end: the patch goes out on the phone\'s chat id with a matc
     authState: { creds: { myAppStateKeyId: 'AAAAADfv' }, keys: { async get() { return { AAAAADfv: { keyData: Buffer.alloc(32, 3) } }; } } },
     async chatModifyOrig(mod, jid) { calls.push({ mod, jid }); },
   });
-  const res = await appStateMgr.safeChatModify(sock, { archive: true, lastMessages: [{ key: { remoteJid: PN, fromMe: true, id: 'C' }, messageTimestamp: 1700000000 }] }, PN);
+  // Typed as a number from another chat (no message from that chat): the phone's @lid id wins.
+  const res = await appStateMgr.safeChatModify(sock, { archive: true }, PN);
   assert.equal(res.ok, true, res.error);
   assert.equal(calls[0].jid, LID);
-  assert.equal(calls[0].mod.lastMessages[0].key.remoteJid, LID);
+});
+
+test('archive inside the chat: the chat\'s own id is kept, so the contact is not split in two', async () => {
+  const calls = [];
+  const sock = mapSock({
+    // App state "style" points the other way; it used to win and archived a second copy.
+    __miasAppStateChatsUseLid: true,
+    __miasAppStateChatJids: new Set([LID]),
+    __miasAppKeyVerified: true,
+    __miasAppKeyVerifyTried: true,
+    authState: { creds: { myAppStateKeyId: 'AAAAADfv' }, keys: { async get() { return { AAAAADfv: { keyData: Buffer.alloc(32, 3) } }; } } },
+    async chatModifyOrig(mod, jid) { calls.push({ mod, jid }); },
+  });
+  const res = await appStateMgr.safeChatModify(sock, { archive: true, lastMessages: [{ key: { remoteJid: PN, fromMe: true, id: 'C' }, messageTimestamp: 1700000000 }] }, PN);
+  assert.equal(res.ok, true, res.error);
+  assert.equal(calls[0].jid, PN);
+  assert.equal(calls[0].mod.lastMessages[0].key.remoteJid, PN);
+  assert.equal('__miasExactJid' in calls[0].mod, false);
+  // The explicit flag (used when the range has no message) does the same.
+  const res2 = await appStateMgr.safeChatModify(sock, { archive: true, __miasExactJid: true }, PN);
+  assert.equal(res2.ok, true, res2.error);
+  assert.equal(calls[1].jid, PN);
+  assert.equal('__miasExactJid' in calls[1].mod, false);
+});
+
+test('personal chat: the id the phone used most recently for a chat wins', async () => {
+  const sock = mapSock({ __miasAppStateChatsUseLid: true, __miasAppStateChatJids: new Set([LID]) });
+  appStateMgr.noteChatSeen(sock, PN, 1700000500);
+  assert.equal(await appStateMgr.resolveAppStateJid(sock, LID), PN);
+  appStateMgr.noteChatSeen(sock, LID, 1700000900);
+  assert.equal(await appStateMgr.resolveAppStateJid(sock, PN), LID);
+});
+
+test('chat ids are learned from messages and the synced chat list', async () => {
+  const handlers = {};
+  const sock = mapSock({ ev: { on(name, fn) { (handlers[name] = handlers[name] || []).push(fn); } } });
+  appStateMgr.watchChatForms(sock);
+  appStateMgr.watchChatForms(sock);
+  assert.equal(handlers['messages.upsert'].length, 1);
+  handlers['messaging-history.set'][0]({ chats: [{ id: LID, conversationTimestamp: 1700000000 }] });
+  assert.equal(await appStateMgr.resolveAppStateJid(sock, PN), LID);
+  handlers['messages.upsert'][0]({ messages: [{ key: { remoteJid: PN + '', id: 'X' }, messageTimestamp: 1700009999 }] });
+  assert.equal(await appStateMgr.resolveAppStateJid(sock, LID), PN);
 });
 
 // ── Patches only count when WhatsApp accepts them ──
