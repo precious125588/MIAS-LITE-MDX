@@ -103,7 +103,7 @@ global.wagc = global.link;
 // ── 5. Automation & Event Triggers ────────────────────────────────────────
 global.status = false;
 global.hituet = 0;
-global.autobio = true;
+global.autobio = false;
 global.autoread = false;
 global.autoviewstatus = true;
 global.autoswview = true;
