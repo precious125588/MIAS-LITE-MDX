@@ -4,6 +4,10 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
+// Point temp files at the roomiest disk before anything else starts, so the
+// bot, ffmpeg and yt-dlp inherit it. VPS panels often have a tiny /tmp.
+try { require('../mias/lib/tempDir.cjs').applyBestTempDir({ log: true }); } catch (_) {}
+
 // STRICT PRE-BOOT DEPENDENCY GATE
 // The bot MUST NEVER start or attempt connecting to WhatsApp if dependencies are missing or half-installed.
 const appRoot = path.resolve(__dirname, '..');

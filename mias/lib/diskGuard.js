@@ -8,6 +8,14 @@
 import fs from "fs";
 import os from "os";
 import path from "path";
+import { createRequire } from "module";
+
+const require = createRequire(import.meta.url);
+const { applyBestTempDir } = require("./tempDir.cjs");
+
+// Move temp files to the roomiest disk before any download runs. On VPS
+// panels /tmp is often tiny while the bot folder has plenty of space.
+try { applyBestTempDir({ log: true }); } catch {}
 
 const MB = 1024 * 1024;
 const DEFAULT_MAX_MEDIA_MB = 64;
@@ -18,6 +26,10 @@ export const TIKTOK_DOWNLOAD_MAX_BYTES = 300 * MB;
 // This does not raise the inline-video limit or other platforms' media caps.
 export const TIKTOK_DOCUMENT_MAX_BYTES = 1024 * MB;
 const DEFAULT_MIN_FREE_MB = 128;
+// Most downloads are far smaller than their cap (a TikTok video is usually
+// 5-60 MB, its cap is 300 MB). Reserve at most this much up front; the cap
+// itself is still enforced by each downloader's maxContentLength / maxBytes.
+const DEFAULT_RESERVE_MB = 100;
 const KNOWN_TEMP_PREFIXES = [
   "mias-video-",
   "mv23_",
@@ -94,17 +106,38 @@ export function cleanupKnownTempFiles({
   return removed;
 }
 
+export function getDownloadReserveBytes() {
+  return envBytes("DOWNLOAD_RESERVE_MB", DEFAULT_RESERVE_MB);
+}
+
 export function ensureDiskSpace(requiredBytes = getMediaLimitBytes(), {
-  directory = os.tmpdir(),
+  directory,
   minFreeBytes = envBytes("DOWNLOAD_MIN_FREE_MB", DEFAULT_MIN_FREE_MB),
+  reserveBytes = getDownloadReserveBytes(),
 } = {}) {
-  cleanupKnownTempFiles({ directory });
-  const space = getDiskSpace(directory);
+  const usingDefaultDir = !directory;
+  let dir = directory || os.tmpdir();
+  cleanupKnownTempFiles({ directory: dir });
+  let space = getDiskSpace(dir);
   if (!space) return null;
 
-  // Leave room for the inbound buffer and the outbound upload/encryption
-  // copy. This is deliberately conservative for small Railway/PaaS disks.
-  const needed = Math.max(0, Number(requiredBytes) || 0) + minFreeBytes;
+  // Leave room for the inbound file and the outbound upload/encryption copy,
+  // without demanding the full cap for files that are almost always smaller.
+  const wanted = Math.max(0, Number(requiredBytes) || 0);
+  const needed = Math.min(wanted, Math.max(0, reserveBytes)) + minFreeBytes;
+
+  if (space.freeBytes < needed && usingDefaultDir) {
+    // The current temp folder is full or tiny: switch to a roomier one.
+    try {
+      const picked = applyBestTempDir({ log: true });
+      if (picked.changed) {
+        dir = os.tmpdir();
+        cleanupKnownTempFiles({ directory: dir });
+        space = getDiskSpace(dir) || space;
+      }
+    } catch {}
+  }
+
   if (space.freeBytes < needed) {
     const error = new Error(
       `Not enough temporary storage (${Math.floor(space.freeBytes / MB)} MB free; ` +
@@ -127,6 +160,7 @@ export function isNoSpaceError(error) {
 export function cleanupAllTempDirs({ olderThanMs = 20 * 60 * 1000 } = {}) {
   const dirs = [
     os.tmpdir(),
+    "/tmp",
     path.join(process.cwd(), "pipeline-work", "tmp"),
     path.join(process.cwd(), "tmp"),
     path.join(process.cwd(), ".tmp"),
@@ -163,6 +197,7 @@ export default {
   getDiskSpace,
   cleanupKnownTempFiles,
   ensureDiskSpace,
+  getDownloadReserveBytes,
   isNoSpaceError,
   cleanupAllTempDirs,
   startPeriodicTempCleanup,

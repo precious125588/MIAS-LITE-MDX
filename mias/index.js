@@ -22835,8 +22835,8 @@ cmd("toimg", {
     for await (const _0x2a8a83 of _0x442f3a) {
       _0xe9c8d4 = Buffer["concat"]([_0xe9c8d4, _0x2a8a83]);
     }
-    const _0x23db0e = "/tmp/stk_" + Date['now']() + ".webp";
-    const _0x1144d8 = '/tmp/stk_' + Date["now"]() + ".png";
+    const _0x23db0e = _0xf9fd94["join"](_0x49291b["tmpdir"](), "stk_") + Date['now']() + ".webp";
+    const _0x1144d8 = _0xf9fd94["join"](_0x49291b["tmpdir"](), "stk_") + Date["now"]() + ".png";
     _0x2a74f2["writeFileSync"](_0x23db0e, _0xe9c8d4);
     const _0x3d44eb = require('./lib/asyncExec.cjs').execShellAsync;
     try {
@@ -22895,8 +22895,8 @@ cmd(["tomp3", 'toaudio'], {
       _0x387111 = Buffer['concat']([_0x387111, _0x1b10a0]);
     }
     const _0x239d0f = _0x2d8e99 ? "mp4" : 'ogg';
-    const _0x584a7f = '/tmp/conv_' + Date["now"]() + '.' + _0x239d0f;
-    const _0x94a47b = "/tmp/conv_" + Date['now']() + ".mp3";
+    const _0x584a7f = _0xf9fd94["join"](_0x49291b["tmpdir"](), "conv_") + Date["now"]() + '.' + _0x239d0f;
+    const _0x94a47b = _0xf9fd94["join"](_0x49291b["tmpdir"](), "conv_") + Date['now']() + ".mp3";
     _0x2a74f2["writeFileSync"](_0x584a7f, _0x387111);
     const _0x3f94c7 = require('./lib/asyncExec.cjs').execShellAsync;
     try {
@@ -22950,8 +22950,8 @@ cmd("toptt", {
     for await (const _0x4b18d3 of _0xf0122a) {
       _0x3a97f0 = Buffer["concat"]([_0x3a97f0, _0x4b18d3]);
     }
-    const _0xa163e5 = '/tmp/ptt_' + Date["now"]() + '.' + (_0x2ad91e ? "ogg" : "mp4");
-    const _0x9cfdc7 = "/tmp/ptt_" + Date['now']() + ".ogg";
+    const _0xa163e5 = _0xf9fd94["join"](_0x49291b["tmpdir"](), "ptt_") + Date["now"]() + '.' + (_0x2ad91e ? "ogg" : "mp4");
+    const _0x9cfdc7 = _0xf9fd94["join"](_0x49291b["tmpdir"](), "ptt_") + Date['now']() + ".ogg";
     _0x2a74f2["writeFileSync"](_0xa163e5, _0x3a97f0);
     const _0x30aa13 = require('./lib/asyncExec.cjs').execShellAsync;
     try {
@@ -23093,7 +23093,7 @@ cmd(["trim", "trimvid", 'videotrim', "cuttrim", "trimcut"], {
     const _0x4d8426 = require('./lib/asyncExec.cjs').execShellAsync;
     const _0x31176e = _0x206536 === "video" ? "mp4" : "ogg";
     const _0x1625e8 = Date['now']();
-    const _0x329a07 = "/tmp/trim_in_" + _0x1625e8 + '.' + _0x31176e;
+    const _0x329a07 = _0xf9fd94["join"](_0x49291b["tmpdir"](), "trim_in_") + _0x1625e8 + '.' + _0x31176e;
     _0x2a74f2["writeFileSync"](_0x329a07, _0x36accb);
     const _0x3a39e6 = (_0x36accb["length"] / 0x400 / 0x400)["toFixed"](0x1);
     await editMessage(_0x3bab43, _0x2ba19a, _0x781e9e, "✂️ Trimming " + _0x360325['length'] + '\x20clip' + (_0x360325["length"] > 0x1 ? 's' : '') + "... ⚡");
@@ -23103,7 +23103,7 @@ cmd(["trim", "trimvid", 'videotrim', "cuttrim", "trimcut"], {
         start: _0x5a9472,
         end: _0x3d9409
       } = _0x360325[_0x30c120];
-      const _0x5e68cd = "/tmp/trim_out_" + _0x1625e8 + '_' + _0x30c120 + '.' + _0x31176e;
+      const _0x5e68cd = _0xf9fd94["join"](_0x49291b["tmpdir"](), "trim_out_") + _0x1625e8 + '_' + _0x30c120 + '.' + _0x31176e;
       let _0x538f1b = ![];
       try {
         await _0x4d8426("ffmpeg -y -i " + _0x329a07 + '\x20-ss\x20' + _0x5a9472 + " -to " + _0x3d9409 + " -c copy -avoid_negative_ts make_zero " + _0x5e68cd, {
@@ -27355,8 +27355,8 @@ async function _addVideoWatermark(_0x222b1a, _0x1cef87) {
       execFile: _0x4db765
     } = await import("child_process");
     const _0xf28e0b = Date["now"]() + '_' + Math["random"]()["toString"](0x24)["slice"](0x2);
-    const _0x17afcf = "/tmp/_wm_in_" + _0xf28e0b + '.mp4';
-    const _0x5efbc3 = "/tmp/_wm_out_" + _0xf28e0b + ".mp4";
+    const _0x17afcf = _0xf9fd94["join"](_0x49291b["tmpdir"](), "_wm_in_") + _0xf28e0b + '.mp4';
+    const _0x5efbc3 = _0xf9fd94["join"](_0x49291b["tmpdir"](), "_wm_out_") + _0xf28e0b + ".mp4";
     try {
       await _0x2a74f2["promises"]["writeFile"](_0x17afcf, _0x222b1a);
       await new Promise((_0x2b68af, _0x237a3d) => {
