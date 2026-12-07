@@ -186,6 +186,7 @@ import _0x7046fb from './api.js';
 import { dcGet, dcPost, dcRequest, dcGetBinary, extractDcSpotify, extractDcTiktok, extractDcPlay } from './davidcyril.js';
 import { initKevdraPatches, applyKevdraToSock, stopWatchdog, kevdraMessageHook, isForcePrivateEnabled, setForcePrivate, setAutoDownloadMode, getAutoDownloadMode, stickerSetCmd, stickerDelCmd, stickerGetCmd, stickerListCmds, stickerCmdCount, getStickerHash } from './lib/miasPatches.js';
 import { createStickerFromBuffer, readStickerAudio } from './lib/stickerMedia.js';
+import { findSoundSticker, toStickerOpus, sendSoundSticker, downloadMedia as __soundStickerDownload } from './lib/soundSticker.js';
 import { ORIGINAL_PHASE1_QUOTES, canonicalMenuEntries, activeMenuCategories, resolveMenuCategory, formatMenuCategory, boldCommand, quoteSection, createMenuQuoteSelector, menuReaction, installMenuCategoryPolicy, deliverMenuCaption, withJustXFooter } from './lib/premiumMenus.js';
 import { detectHostEnvironment } from './lib/hostDetect.cjs';
 import { installHandlerGlobals, updateHandlerSock } from './handlers/globals.js';
@@ -22220,7 +22221,9 @@ cmd("take", {
   'category': 'TOOLS'
 }, async (_0x279783, _0x4f0acd, _0x2efa0a) => {
   const _0x4eb9fa = _0x4f0acd['message']?.["extendedTextMessage"]?.["contextInfo"]?.['quotedMessage'];
-  const _0x12bab5 = _0x4eb9fa?.["stickerMessage"];
+  // Also finds stickers inside a sound sticker (audioStickerMessage) or other wrappers.
+  const _takeFound = findSoundSticker(_0x4eb9fa);
+  const _0x12bab5 = _takeFound.sticker;
   if (!_0x12bab5) {
     await sendReply(_0x279783, _0x4f0acd, '❌\x20Reply\x20to\x20a\x20sticker\x20with\x20' + CONFIG["PREFIX"] + "take\n\n" + ("Usage: " + CONFIG["PREFIX"] + "take <pack name> | <author>\n") + "Default: pack = your username, author = MIAS MDX · bot name");
     return;
@@ -22299,9 +22302,24 @@ cmd("take", {
     if (!_0x47a61e["includes"](Buffer["from"]("EXIF", 'latin1'))) {
       throw new Error("EXIF tag injection failed.");
     }
-    await _0x279783["sendMessage"](_0x4f0acd["key"]["remoteJid"], {
-      'sticker': _0x47a61e
-    });
+    // Sound sticker: resend it with the same sound so the taken copy still plays.
+    let _takeSent = false;
+    if (_takeFound.audio) {
+      try {
+        const _takeOgg = await __soundStickerDownload(_takeFound.audio, "audio");
+        if (_takeOgg && _takeOgg["length"] >= 0xc8) {
+          await sendSoundSticker(_0x279783, _0x4f0acd["key"]["remoteJid"], _0x47a61e, _takeOgg, { 'seconds': Number(_takeFound.audio["seconds"]) || 0x5 });
+          _takeSent = true;
+        }
+      } catch (_takeSoundErr) {
+        console["warn"]("[take] sound sticker failed, sending a plain sticker:", _takeSoundErr?.["message"] || _takeSoundErr);
+      }
+    }
+    if (!_takeSent) {
+      await _0x279783["sendMessage"](_0x4f0acd["key"]["remoteJid"], {
+        'sticker': _0x47a61e
+      });
+    }
   } catch (_0x501ae5) {
     await sendReply(_0x279783, _0x4f0acd, '❌\x20Take\x20failed:\x20' + _0x501ae5["message"]);
   }
@@ -22862,13 +22880,29 @@ cmd(['sticker', 's'], {
     if (!Buffer['isBuffer'](_0xfe8577) || _0xfe8577["length"] < 0x40 || _0xfe8577["subarray"](0x0, 0x4)["toString"]("ascii") !== "RIFF" || _0xfe8577["subarray"](0x8, 0xc)["toString"]('ascii') !== 'WEBP') {
       throw new Error('sticker\x20encoder\x20returned\x20an\x20unreadable\x20file');
     }
-    await _0x583515["sendMessage"](_0x5dcf49, {
-      'sticker': _0xfe8577,
-      'mimetype': "image/webp"
-    }, {
-      'quoted': _0x31b4d8
-    });
-    const _stkHasSound = !!(_0xe338fa && readStickerAudio(_0xfe8577));
+    // Video with sound: send a real WhatsApp sound sticker (tap to play). If that
+    // can't be sent, fall back to the plain sticker exactly as before.
+    let _stkNativeSound = false;
+    if (_0xe338fa) {
+      try {
+        const _stkSound = await toStickerOpus(_0x38d8b2, { 'ext': 'mp4' });
+        if (_stkSound) {
+          await sendSoundSticker(_0x583515, _0x5dcf49, _0xfe8577, _stkSound.ogg, { 'seconds': _stkSound.seconds, 'quoted': _0x31b4d8 });
+          _stkNativeSound = true;
+        }
+      } catch (_stkSoundErr) {
+        console["warn"]("[sticker] sound sticker failed, sending a plain sticker:", _stkSoundErr?.["message"] || _stkSoundErr);
+      }
+    }
+    if (!_stkNativeSound) {
+      await _0x583515["sendMessage"](_0x5dcf49, {
+        'sticker': _0xfe8577,
+        'mimetype': "image/webp"
+      }, {
+        'quoted': _0x31b4d8
+      });
+    }
+    const _stkHasSound = _stkNativeSound || !!(_0xe338fa && readStickerAudio(_0xfe8577));
     await editMessage(_0x583515, _0x5dcf49, _0x1f4602, "✨ *MIAS MDX Sticker*\n\n⬢ Downloading media... ✅\n⬢ Converting to sticker... ✅\n\n✅ *Done!*" + (_stkHasSound ? "\n🔊 Sound saved inside the sticker. Reply " + CONFIG["PREFIX"] + "tomp4 to it to play it as a video with sound." : ""));
   } catch (_0x2eee5c) {
     await editMessage(_0x583515, _0x5dcf49, _0x1f4602, "✨ *MIAS MDX Sticker*\n\n❌ Sticker failed: " + (_0x2eee5c?.["message"] || _0x2eee5c)["toString"]()["slice"](0x0, 0xf0) + "\n\n💡 Reply to a supported image or short video and try again.");
@@ -63646,6 +63680,10 @@ try {
         _0x20b827 = _0x6215e7;
       }
       _0x3dc6ce = _0x20b827 || _0x3dc6ce;
+      // A sound sticker wraps its sticker (and sound) in audioStickerMessage.
+      if (!_0x3dc6ce?.["stickerMessage"] && _0x3dc6ce?.["audioStickerMessage"]?.["message"]) {
+        _0x3dc6ce = findSoundSticker(_0x3dc6ce).sticker ? { 'stickerMessage': findSoundSticker(_0x3dc6ce).sticker } : _0x3dc6ce;
+      }
       const _0x1e72a6 = _0x3dc6ce?.["ptvMessage"];
       const _0x107d12 = _0x3dc6ce?.['videoMessage'];
       const _0x137872 = _0x3dc6ce?.["documentMessage"];
@@ -63755,9 +63793,24 @@ try {
       const _0xf0c52c = _0xf9fd94["join"](_0x1cf60a, "out.mp4");
       _0x2a74f2["writeFileSync"](_0x239576, _0x3116cc);
       const _0x36722e = _0x57eb3c ? "sticker" : _0x2c5d8e ? "image" : _0x51e33f ? "audio" : "video";
+      // Sound sticker: fetch its sound so the MP4 plays with it.
+      let _tomp4Sound = null;
+      const _tomp4StickerAudio = _0x57eb3c ? findSoundSticker({ 'stickerMessage': _0x57eb3c }).audio : null;
+      if (_tomp4StickerAudio) {
+        try {
+          const _tomp4Ogg = await Promise["race"]([__soundStickerDownload(_tomp4StickerAudio, "audio"), new Promise((_r, _j) => setTimeout(() => _j(new Error("sound download timed out")), 0xea60))]);
+          if (_tomp4Ogg && _tomp4Ogg["length"] >= 0xc8) {
+            _tomp4Sound = _0xf9fd94["join"](_0x1cf60a, "sound.ogg");
+            _0x2a74f2["writeFileSync"](_tomp4Sound, _tomp4Ogg);
+          }
+        } catch (_tomp4SoundErr) {
+          console["warn"]("[tomp4] could not download the sticker's sound:", _tomp4SoundErr?.["message"] || _tomp4SoundErr);
+        }
+      }
       const _0x1b4f34 = await convertToMp4(_0x239576, _0xf0c52c, {
         'kind': _0x36722e,
-        'timeoutMs': 0x29810
+        'timeoutMs': 0x29810,
+        'soundPath': _tomp4Sound
       });
       let _0x387b42 = null;
       if (_0x1b4f34['ok'] && _0x2a74f2["existsSync"](_0xf0c52c) && _0x2a74f2['statSync'](_0xf0c52c)["size"] > 0x0) {

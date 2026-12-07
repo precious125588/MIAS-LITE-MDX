@@ -1,0 +1,207 @@
+/**
+ * Native WhatsApp sound stickers (Nov 2026 format).
+ *
+ * A sound sticker is not audio inside the WebP. It is one message that links two
+ * encrypted uploads:
+ *   Message.audioStickerMessage (field 134, FutureProofMessage)
+ *     .message.stickerMessage            -> the animated WebP
+ *     .message.stickerMessage.audioMessage (field 26) -> Ogg/Opus voice clip
+ * The WebP's EXIF JSON also carries "sound-sha256" (base64 SHA-256 of the plain
+ * Ogg file) so WhatsApp can match the two. The bot's Baileys build already knows
+ * both proto fields, so no proto patching is needed.
+ */
+import fs from "fs";
+import os from "os";
+import path from "path";
+import crypto from "crypto";
+import { spawn } from "child_process";
+import { isWebp, isAnimatedWebp, attachStickerAudio } from "./stickerMedia.js";
+
+export const SOUND_STICKER_MAX_SECONDS = 30;
+
+function baileysLib(override) {
+  return override || globalThis.Baileys || {};
+}
+
+const UNWRAP_KEYS = [
+  "ephemeralMessage", "viewOnceMessage", "viewOnceMessageV2", "viewOnceMessageV2Extension",
+  "documentWithCaptionMessage", "editedMessage", "audioStickerMessage",
+];
+
+/** Finds the sticker (and its sound, when it is a sound sticker) in any message container. */
+export function findSoundSticker(message) {
+  let cur = message;
+  for (let i = 0; i < 8 && cur && typeof cur === "object"; i++) {
+    if (cur.stickerMessage) {
+      const sticker = cur.stickerMessage;
+      const audio = sticker.audioMessage && (sticker.audioMessage.mediaKey || sticker.audioMessage.directPath || sticker.audioMessage.url)
+        ? sticker.audioMessage : null;
+      return { sticker, audio };
+    }
+    let next = null;
+    for (const k of UNWRAP_KEYS) {
+      if (cur[k]?.message) { next = cur[k].message; break; }
+    }
+    if (!next) break;
+    cur = next;
+  }
+  return { sticker: null, audio: null };
+}
+
+export async function downloadMedia(media, type, baileys) {
+  const { downloadContentFromMessage } = baileysLib(baileys);
+  const stream = await downloadContentFromMessage(media, type);
+  const chunks = [];
+  for await (const chunk of stream) chunks.push(chunk);
+  return Buffer.concat(chunks);
+}
+
+async function ffmpegBinary() {
+  try {
+    const mod = await import("ffmpeg-static");
+    const p = typeof mod === "string" ? mod : mod.default;
+    if (p && fs.existsSync(p)) return p;
+  } catch {}
+  for (const p of ["/usr/bin/ffmpeg", "/usr/local/bin/ffmpeg", "/bin/ffmpeg"]) {
+    if (fs.existsSync(p)) return p;
+  }
+  return "ffmpeg";
+}
+
+function run(bin, args, timeoutMs = 90000) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(bin, args, { stdio: ["ignore", "ignore", "pipe"] });
+    let stderr = "";
+    child.stderr.on("data", (c) => { stderr += c.toString(); if (stderr.length > 20000) stderr = stderr.slice(-20000); });
+    const t = setTimeout(() => { try { child.kill("SIGKILL"); } catch {} reject(new Error("ffmpeg timed out")); }, timeoutMs);
+    child.once("error", (e) => { clearTimeout(t); reject(e); });
+    child.once("close", (code) => {
+      clearTimeout(t);
+      code === 0 ? resolve(stderr) : reject(new Error(stderr.trim().split("\n").pop() || `ffmpeg exited with code ${code}`));
+    });
+  });
+}
+
+/**
+ * Turns any media with an audio track into WhatsApp's sound-sticker audio:
+ * 48 kHz mono Ogg/Opus. Returns null when there is no usable sound.
+ */
+export async function toStickerOpus(buffer, { ext = "mp4", maxSeconds = SOUND_STICKER_MAX_SECONDS } = {}) {
+  if (!Buffer.isBuffer(buffer) || buffer.length < 32) return null;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mias-sound-sticker-"));
+  try {
+    const input = path.join(dir, `in.${String(ext).replace(/[^a-z0-9]/gi, "") || "bin"}`);
+    const output = path.join(dir, "sound.ogg");
+    fs.writeFileSync(input, buffer);
+    let stderr = "";
+    try {
+      stderr = await run(await ffmpegBinary(), ["-hide_banner", "-y", "-i", input, "-map", "0:a:0", "-vn", "-sn", "-dn",
+        "-t", String(maxSeconds), "-af", "aresample=48000:async=1:first_pts=0", "-c:a", "libopus", "-b:a", "48k",
+        "-vbr", "on", "-ac", "1", "-ar", "48000", "-application", "audio", "-avoid_negative_ts", "make_zero", "-f", "ogg", output]);
+    } catch {
+      return null; // no audio stream
+    }
+    if (!fs.existsSync(output)) return null;
+    const ogg = fs.readFileSync(output);
+    if (ogg.length < 200) return null;
+    const times = [...String(stderr).matchAll(/time=(\d+):(\d+):(\d+(?:\.\d+)?)/g)];
+    const last = times[times.length - 1];
+    const seconds = last ? Number(last[1]) * 3600 + Number(last[2]) * 60 + Number(last[3]) : 0;
+    return { ogg, seconds: Math.max(1, Math.min(maxSeconds, Math.round(seconds || 1))) };
+  } finally {
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
+  }
+}
+
+/** Sets "sound-sha256" in the WebP's sticker EXIF JSON, keeping everything else. */
+export function setStickerSoundHash(webp, soundSha256B64) {
+  if (!isWebp(webp)) return webp;
+  try {
+    const chunks = [];
+    let exifIndex = -1;
+    for (let offset = 12; offset + 8 <= webp.length;) {
+      const type = webp.subarray(offset, offset + 4).toString("ascii");
+      const size = webp.readUInt32LE(offset + 4);
+      const end = Math.min(webp.length, offset + 8 + size + (size % 2));
+      if (type === "EXIF") exifIndex = chunks.length;
+      chunks.push({ type, raw: webp.subarray(offset, end), data: webp.subarray(offset + 8, offset + 8 + size) });
+      offset = end;
+    }
+    let json = {};
+    let header = Buffer.from([0x49, 0x49, 0x2a, 0x00, 0x08, 0x00, 0x00, 0x00, 0x01, 0x00, 0x41, 0x57, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00, 0x16, 0x00, 0x00, 0x00]);
+    if (exifIndex >= 0) {
+      const data = chunks[exifIndex].data;
+      const start = data.indexOf("{");
+      const stop = data.lastIndexOf("}");
+      if (start < 0 || stop < start) return webp;
+      json = JSON.parse(data.subarray(start, stop + 1).toString("utf8"));
+      if (start === 22) header = Buffer.from(data.subarray(0, 22));
+    }
+    json["sound-sha256"] = soundSha256B64;
+    const payload = Buffer.from(JSON.stringify(json), "utf8");
+    header.writeUInt32LE(payload.length, 14);
+    const exif = Buffer.concat([header, payload]);
+    const exifHead = Buffer.alloc(8);
+    exifHead.write("EXIF", 0, "ascii");
+    exifHead.writeUInt32LE(exif.length, 4);
+    const exifRaw = Buffer.concat([exifHead, exif, exif.length % 2 ? Buffer.alloc(1) : Buffer.alloc(0)]);
+    const out = chunks.map((c) => c.raw);
+    if (exifIndex >= 0) out[exifIndex] = exifRaw;
+    else {
+      out.push(exifRaw);
+      const vp8x = chunks.findIndex((c) => c.type === "VP8X");
+      if (vp8x >= 0) { const v = Buffer.from(out[vp8x]); v[8] |= 0x08; out[vp8x] = v; }
+    }
+    const body = Buffer.concat(out);
+    const result = Buffer.concat([Buffer.from("RIFF"), Buffer.alloc(4), Buffer.from("WEBP"), body]);
+    result.writeUInt32LE(body.length + 4, 4);
+    return isWebp(result) && (!isAnimatedWebp(webp) || isAnimatedWebp(result)) ? result : webp;
+  } catch {
+    return webp;
+  }
+}
+
+function withTimeout(promise, ms, label) {
+  let t;
+  return Promise.race([promise, new Promise((_, rej) => { t = setTimeout(() => rej(new Error(`${label} timed out`)), ms); })])
+    .finally(() => clearTimeout(t));
+}
+
+/**
+ * Sends a native sound sticker. `ogg` must be Ogg/Opus (see toStickerOpus).
+ * Throws on failure so the caller can fall back to a plain sticker.
+ */
+export async function sendSoundSticker(sock, jid, webp, ogg, { seconds = 5, quoted, baileys, timeoutMs = 90000 } = {}) {
+  const B = baileysLib(baileys);
+  if (!B.prepareWAMessageMedia || !B.generateWAMessageFromContent) throw new Error("this Baileys build cannot send sound stickers");
+  if (!isWebp(webp)) throw new Error("sticker is not a WebP");
+  if (!Buffer.isBuffer(ogg) || ogg.length < 200) throw new Error("sound is empty");
+  const clean = attachStickerAudio(webp, null); // drop the old private MSND chunk; the sound travels natively now
+  const sha = crypto.createHash("sha256").update(ogg).digest("base64");
+  const sticker = setStickerSoundHash(clean, sha);
+  const upload = sock.waUploadToServer;
+  const animated = isAnimatedWebp(sticker);
+  const [{ stickerMessage }, { audioMessage }] = await withTimeout(Promise.all([
+    B.prepareWAMessageMedia({ sticker, isAnimated: animated }, { upload }),
+    B.prepareWAMessageMedia({ audio: ogg, mimetype: "audio/ogg; codecs=opus", ptt: true }, { upload }),
+  ]), timeoutMs, "sound sticker upload");
+  audioMessage.mimetype = "audio/ogg; codecs=opus";
+  audioMessage.ptt = true;
+  audioMessage.seconds = Math.max(1, Math.round(seconds));
+  stickerMessage.isAnimated = animated;
+  stickerMessage.audioMessage = audioMessage;
+  if (quoted?.key) {
+    stickerMessage.contextInfo = {
+      stanzaId: quoted.key.id,
+      participant: quoted.key.participant || quoted.participant || (quoted.key.fromMe ? sock.user?.id : quoted.key.remoteJid),
+      quotedMessage: quoted.message,
+    };
+  }
+  const content = {
+    audioStickerMessage: { message: { stickerMessage } },
+    messageContextInfo: { messageSecret: crypto.randomBytes(32) },
+  };
+  const msg = B.generateWAMessageFromContent(jid, content, { userJid: sock.user?.id });
+  await withTimeout(sock.relayMessage(jid, msg.message, { messageId: msg.key.id }), timeoutMs, "sound sticker send");
+  return msg;
+}

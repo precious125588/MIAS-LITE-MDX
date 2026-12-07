@@ -172,7 +172,7 @@ export async function splitVideoFile(inPath, outDir, info, segSec = SPLIT_SECOND
 
 // Converts any supported input to MP4 for .tomp4 without re-encoding when possible,
 // delivering the file as it is and preserving exact qualities. Returns { ok, error }.
-export async function convertToMp4(inPath, outPath, { kind = "video", timeoutMs = 240000 } = {}) {
+export async function convertToMp4(inPath, outPath, { kind = "video", timeoutMs = 240000, soundPath = null } = {}) {
   const scaleEven = "scale=trunc(iw/2)*2:trunc(ih/2)*2";
   let lastErr = "";
   const attempt = async (args) => {
@@ -267,19 +267,26 @@ export async function convertToMp4(inPath, outPath, { kind = "video", timeoutMs 
       // A sound sticker carries its audio in a private WebP chunk (see stickerMedia.js);
       // put it back under the frames so the MP4 plays with sound.
       if (ok) {
+        // Native WhatsApp sound stickers send their sound separately (soundPath, Ogg/Opus);
+        // older MIAS stickers keep it in a private chunk inside the WebP.
+        const nativeSound = soundPath && fs.existsSync(soundPath) && fs.statSync(soundPath).size > 0 ? soundPath : null;
         let stickerAudio = null;
-        try { stickerAudio = readStickerAudio(fs.readFileSync(inPath)); } catch {}
-        if (stickerAudio) {
+        if (!nativeSound) {
+          try { stickerAudio = readStickerAudio(fs.readFileSync(inPath)); } catch {}
+        }
+        if (nativeSound || stickerAudio) {
           const tag = `${Date.now()}_${Math.random().toString(36).slice(2)}`;
-          const audioPath = path.join(os.tmpdir(), `stk_audio_${tag}.aac`);
+          const audioPath = nativeSound || path.join(os.tmpdir(), `stk_audio_${tag}.aac`);
           const silentPath = path.join(os.tmpdir(), `stk_silent_${tag}.mp4`);
-          tempCleanups.push(audioPath, silentPath);
+          if (!nativeSound) tempCleanups.push(audioPath);
+          tempCleanups.push(silentPath);
           try {
-            fs.writeFileSync(audioPath, stickerAudio);
+            if (!nativeSound) fs.writeFileSync(audioPath, stickerAudio);
             fs.renameSync(outPath, silentPath);
             try {
               await runFfmpeg(["-y", "-stream_loop", "-1", "-i", silentPath, "-i", audioPath,
-                "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", "copy", "-shortest",
+                "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy",
+                ...(nativeSound ? ["-c:a", "aac", "-b:a", "128k", "-ac", "2"] : ["-c:a", "copy"]), "-shortest",
                 "-movflags", "+faststart", outPath], { timeoutMs });
             } catch (muxErr) {
               lastErr = lastLine(muxErr?.stderr) || muxErr?.message || "";
