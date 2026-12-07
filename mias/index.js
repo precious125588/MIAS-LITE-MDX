@@ -22745,13 +22745,41 @@ cmd("fetch", {
           'quoted': _0x23a583
         });
       } else {
-        if (_0x21ff1e["includes"]("audio")) {
-          await _0x5317f0["sendMessage"](_0x23a583["key"]["remoteJid"], {
-            'audio': _0x11339f,
-            'mimetype': _0x21ff1e
-          }, {
-            'quoted': _0x23a583
-          });
+        if (_0x21ff1e["includes"]("audio") || /\.(wav|wave|mp3|m4a|aac|ogg|oga|opus|flac|amr|wma|aiff?)$/i.test(_0x3b2584.split('?')[0])) {
+          // WhatsApp only plays MP3, AAC/M4A and OGG/Opus. Anything else (WAV, FLAC, AIFF...)
+          // uploads fine but never shows up for the receiver, so convert it to MP3 first.
+          const _fetchAudioName = (_0x3b2584.split('/').pop() || 'audio').split('?')[0] || 'audio';
+          const _fetchAudioPlayable = /audio\/(mpeg|mp3|mp4|aac|x-m4a|m4a|ogg|opus)/i.test(_0x21ff1e) && !/\.(wav|wave|flac|aiff?|wma|amr)$/i.test(_fetchAudioName);
+          let _fetchAudioBuf = _0x11339f;
+          let _fetchAudioMime = (_0x21ff1e.split(';')[0] || '').trim();
+          if (!_fetchAudioPlayable) {
+            try {
+              const _fetchExt = (_fetchAudioName.match(/\.([a-z0-9]{2,5})$/i) || [])[1] || (/wav/i.test(_0x21ff1e) ? 'wav' : 'bin');
+              _fetchAudioBuf = await __preciousTranscodeAudio(_0x11339f, _fetchExt);
+              _fetchAudioMime = 'audio/mpeg';
+              console["log"]("[fetch] converted " + (_0x21ff1e || _fetchExt) + " -> mp3 bytes=" + _fetchAudioBuf.length);
+            } catch (_fetchConvErr) {
+              console["warn"]("[fetch] audio conversion failed, sending as document:", _fetchConvErr?.message || _fetchConvErr);
+              _fetchAudioBuf = null;
+            }
+          }
+          if (_fetchAudioBuf) {
+            await _0x5317f0["sendMessage"](_0x23a583["key"]["remoteJid"], {
+              'audio': _fetchAudioBuf,
+              'mimetype': _fetchAudioMime === 'audio/ogg' ? 'audio/ogg; codecs=opus' : (_fetchAudioMime || 'audio/mpeg')
+            }, {
+              'quoted': _0x23a583
+            });
+          } else {
+            await _0x5317f0["sendMessage"](_0x23a583["key"]["remoteJid"], {
+              'document': _0x11339f,
+              'mimetype': _0x21ff1e || 'application/octet-stream',
+              'fileName': _fetchAudioName,
+              'caption': "📥 Fetched from " + _0x3b2584
+            }, {
+              'quoted': _0x23a583
+            });
+          }
         } else {
           if (_0x21ff1e['includes']("application/json") || _0x21ff1e["includes"]("text/")) {
             const _0xceb479 = _0x11339f["toString"]("utf-8");
