@@ -27697,7 +27697,7 @@ cmd(["tiktok", 'tt', "ttdl"], {
           console["warn"]("[tiktok-picker] image fallback failed:", _0x2d6a29?.["message"] || _0x2d6a29);
         }
       }
-      !_0x12e25f && (await sendReply(_0x532305, _0x38f4a3, _0x559fd7 + "\n\n_Reply with a number (e.g. *1.3*) or *" + CONFIG["PREFIX"] + 'pick\x201.3*_')["catch"](() => {}));
+      !_0x12e25f && (await sendReply(_0x532305, _0x38f4a3, _0x559fd7 + "\n\n_Reply with a number (e.g. *1.3*)_")["catch"](() => {}));
       await forceReaction(_0x532305, _0x38f4a3, _0x12e25f ? '✅' : '⚠️');
       return;
     } catch (_0x972f57) {
@@ -33729,7 +33729,7 @@ async function __miasHandleBareNumberReply(_0x2a77fe, _0x41f8a8, _0x453fd3) {
       _0x3ae3db = _0x3ae3db + '.1';
     }
     if (parseTikTokMode(_0x3ae3db)) {
-      const _0x130438 = commands["get"]("pick");
+      const _0x130438 = { 'handler': __miasPickHandler };
       if (_0x130438?.["handler"]) {
         await _0x130438["handler"](_0x2a77fe, _0x41f8a8, [_0x3ae3db]);
         return !![];
@@ -33797,7 +33797,7 @@ async function __miasHandleBareNumberReply(_0x2a77fe, _0x41f8a8, _0x453fd3) {
     const _0x27f62c = _lastAdultResults["get"](_0x427e6a);
     const _0x574631 = _menuPickStore["get"](_0x427e6a);
     if (_0x27f62c || _0x574631) {
-      const _0x4a63dd = commands['get']("pick");
+      const _0x4a63dd = { 'handler': __miasPickHandler };
       if (_0x4a63dd?.["handler"]) {
         await _0x4a63dd['handler'](_0x2a77fe, _0x41f8a8, [_0xa6cea5]);
         return !![];
@@ -33806,10 +33806,9 @@ async function __miasHandleBareNumberReply(_0x2a77fe, _0x41f8a8, _0x453fd3) {
   }
   return ![];
 }
-cmd(["pick", 'p'], {
-  'desc': "Select result N from a list (adult search / TikTok quality / menu) — .pick <N>",
-  'category': 'UTILITY'
-}, async (_0x42f953, _0x7e636, _0x298ad9) => {
+// Internal TikTok / menu number selector. Not a user command any more:
+// bare-number replies call it directly.
+async function __miasPickHandler(_0x42f953, _0x7e636, _0x298ad9) {
   const _0x212ec1 = _0x7e636["key"]["remoteJid"];
   const _0x9b53f9 = _0x298ad9['join']('\x20')["trim"]();
   if (_0x9b53f9["includes"]('|')) {
@@ -34308,7 +34307,7 @@ cmd(["pick", 'p'], {
       return;
     }
     if (!_0x21f86b || Date["now"]() - _0x21f86b['ts'] > 0x1e * 0x3c * 0x3e8) {
-      await sendReply(_0x42f953, _0x7e636, '❌\x20*Nothing\x20to\x20pick\x20from\x20yet.*\x0a\x0a*For\x20menus:*\x20run\x20any\x20bot\x20command\x20first,\x20then\x20*' + CONFIG["PREFIX"] + 'pick\x20N*\x20to\x20select\x20an\x20option.\x0a*For\x20adult\x20content:*\x20run\x20a\x20search\x20first:\x0a•\x20' + CONFIG["PREFIX"] + "xxnx <query>\n• " + CONFIG["PREFIX"] + "xvideo <query>\n• " + CONFIG["PREFIX"] + "phub <query>");
+      await sendReply(_0x42f953, _0x7e636, '❌\x20*Nothing\x20to\x20pick\x20from\x20yet.*\x0a\x0a*For\x20menus:*\x20run\x20any\x20bot\x20command\x20first,\x20then\x20reply\x20with\x20a\x20number.\x0a*For\x20adult\x20content:*\x20run\x20a\x20search\x20first:\x0a•\x20' + CONFIG["PREFIX"] + "xxnx <query>\n• " + CONFIG["PREFIX"] + "xvideo <query>\n• " + CONFIG["PREFIX"] + "phub <query>");
       return;
     }
     const _0x57b527 = _0x21f86b['items'][_0x1f473b - 0x1];
@@ -34338,7 +34337,7 @@ cmd(["pick", 'p'], {
     return;
   }
   await sendReply(_0x42f953, _0x7e636, '🎲\x20*pick\x20—\x20How\x20to\x20use*\x0a━━━━━━━━━━━━━━━━━━━━\x0a\x0a*Random\x20Chooser\x20(3\x20ways):*\x0a\x20\x20' + CONFIG['PREFIX'] + 'pick\x20Pizza\x20|\x20Burger\x20|\x20Suya\x0a\x20\x20' + CONFIG['PREFIX'] + "pick Pizza Burger Suya\n  " + CONFIG['PREFIX'] + "pick Yes No Maybe\n\n*Download adult search result:*\n  " + CONFIG['PREFIX'] + "pick 1  (after running " + CONFIG["PREFIX"] + "xxnx / " + CONFIG['PREFIX'] + 'xvideo)');
-});
+}
 cmd(['pm', 'pickmenu'], {
   'desc': "Pick option N from last text menu — .pm <number>",
   'category': "UTILITY"
