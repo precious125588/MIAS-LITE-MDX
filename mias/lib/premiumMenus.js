@@ -27,7 +27,7 @@ export const TOOLS_MENU_EXCLUSIONS = new Set(`
 acutetext alightmotion allstyles artoid brokenlink circlednegtext circledtext
 cjkthaitext codecompile currency curvy1text curvy2text curvy3text dbase decfile
 detectlanguage dnslookup ebase emojidecrypt emojiencrypt emojigif emojimix encfile
-enhance3 entoid faceswap fauxcyrillic fauxethiopic fdroid fullwidthtext getfile
+enhance3 entoid faceswap fauxcyrillic fauxethiopic fullwidthtext getfile
 hdvideo2 hostcheck html2img htmlencode htmlencrypt idtoen img2qr jatoid jsobfuscate
 kotoid mathbolditalic mathboldscript mathboldtext mathdoublestruck mathfraktur
 mathmonospace mathsansbold mathsansbolditalic mathsansitalic mathsanstext nikparse
