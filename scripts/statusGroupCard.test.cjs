@@ -343,6 +343,76 @@ const statusWithGroup = {
   assert.ok(plainNameTarget, 'Should resolve target from plain name argument');
   assert.strictEqual(plainNameTarget.phone, '2349068551055');
 
+  // --- Mention-card fetch when WhatsApp strips the status pointer from the quoted copy ---
+  console.log('running stripped mention-card fetch tests...');
+  const dl2 = async () => chunksOf(Buffer.from('LID-IMAGE'));
+  const lidStatus = {
+    key: { remoteJid: 'status@broadcast', id: 'LIDSTATUS1', participant: '99887766554433@lid', fromMe: false },
+    pushName: 'Bola',
+    messageTimestamp: Math.floor(Date.now() / 1000) - 60,
+    message: { imageMessage: { mimetype: 'image/jpeg', caption: 'lid status', url: 'https://mmg/x', directPath: '/x', mediaKey: Buffer.alloc(32, 1) } },
+  };
+  // Bot resolved the poster to a phone number; the LID only survives on the status key.
+  await mod.handleStatusMessage(fakeSock(), lidStatus, { download: dl2, participant: '2348111111111@s.whatsapp.net', cleanNum: '2348111111111' });
+  const nativeCardMsg = {
+    key: { remoteJid: '120363000000000009@g.us', id: 'WACARD1', participant: '99887766554433@lid' },
+    message: {
+      messageContextInfo: {},
+      groupStatusMentionMessage: { message: { protocolMessage: { type: 25, key: { remoteJid: 'status@broadcast', id: 'LIDSTATUS1', fromMe: true } } } },
+    },
+  };
+  assert.strictEqual(mod.rememberMentionCard(nativeCardMsg), true);
+  assert.strictEqual(mod.rememberMentionCard(nativeCardMsg), false, 'a card is remembered once');
+  assert.strictEqual(mod.rememberMentionCard({ key: { remoteJid: 'x@g.us', id: 'N' }, message: { conversation: 'hi' } }), false);
+  const strippedReply = (stanza, id, quotedMessage, participant) => ({
+    key: { remoteJid: '120363000000000009@g.us', id, participant: '2349000000000@s.whatsapp.net' },
+    message: { extendedTextMessage: { text: '.fetch', contextInfo: { stanzaId: stanza, participant, quotedMessage } } },
+  });
+  const strippedSock = fakeSock();
+  assert.strictEqual(await mod.handleFetchReply(strippedSock, strippedReply('WACARD1', 'F-S1', { groupStatusMentionMessage: {} }, '99887766554433@lid'), { download: dl2 }), true);
+  assert.ok(Buffer.isBuffer(strippedSock.sent[0].content.image), 'stripped card reply sends the status');
+  assert.strictEqual(strippedSock.sent[0].content.caption, 'lid status');
+
+  // Card only in the in-memory store (arrived before this code ran): still resolved.
+  const memStore = new Map();
+  memStore.set('120363000000000009@g.us|WACARD2', { ...nativeCardMsg.message, _jid: '120363000000000009@g.us' });
+  const memSock = fakeSock();
+  assert.strictEqual(await mod.handleFetchReply(memSock, strippedReply('WACARD2', 'F-S2', { conversation: '' }, '99887766554433@lid'), { download: dl2, msgStore: memStore }), true);
+  assert.ok(Buffer.isBuffer(memSock.sent[0].content.image), 'card found in memory store sends the status');
+
+  // Unknown card id but the poster is named by LID: the status key's LID matches.
+  const posterSock = fakeSock();
+  assert.strictEqual(await mod.handleFetchReply(posterSock, strippedReply('WACARD-UNKNOWN', 'F-S3', { groupStatusMentionMessage: {} }, '99887766554433@lid'), { download: dl2 }), true);
+  assert.ok(Buffer.isBuffer(posterSock.sent[0].content.image), 'poster LID fallback sends the status');
+
+  // Poster's status only in the live store (never indexed): newest one is sent.
+  const liveStore = new Map();
+  liveStore.set('status@broadcast|LIVEONLY', { imageMessage: { mimetype: 'image/jpeg', caption: 'live only', url: 'u', directPath: '/d', mediaKey: Buffer.alloc(32, 2) }, _jid: 'status@broadcast', _participant: '55544433322211@lid', _ts: Date.now() - 1000 });
+  const liveSock = fakeSock();
+  assert.strictEqual(await mod.handleFetchReply(liveSock, strippedReply('WACARD-X', 'F-S4', { groupStatusMentionMessage: {} }, '55544433322211@lid'), { download: dl2, msgStore: liveStore }), true);
+  assert.strictEqual(liveSock.sent[0].content.caption, 'live only');
+
+  // The owner's own status is indexed (no group card posted) only when asked to.
+  const ownStatus = {
+    key: { remoteJid: 'status@broadcast', id: 'OWNSTATUS1', fromMe: true },
+    message: { imageMessage: { mimetype: 'image/jpeg', caption: 'mine', url: 'u', directPath: '/d', mediaKey: Buffer.alloc(32, 3), contextInfo: { groupMentions: [{ groupJid: '120363000000000010@g.us' }] } } },
+  };
+  const ownSock = fakeSock();
+  assert.strictEqual(await mod.handleStatusMessage(ownSock, ownStatus, { download: dl2 }), false);
+  assert.strictEqual(await mod.handleStatusMessage(ownSock, ownStatus, { download: dl2, ownStatus: true, participant: '2347000000000@s.whatsapp.net', cleanNum: '2347000000000' }), false);
+  assert.strictEqual(ownSock.sent.length, 0, 'no card for own status');
+  const ownFetchSock = fakeSock();
+  assert.strictEqual(await mod.handleFetchReply(ownFetchSock, pointerFetch('OWNCARD', 'OWNSTATUS1', 'F-S5'), { download: dl2 }), true);
+  assert.strictEqual(ownFetchSock.sent[0].content.caption, 'mine');
+
+  // A status older than 24h by its own timestamp is not indexed.
+  const oldStatus = { ...lidStatus, key: { ...lidStatus.key, id: 'OLDSTATUS' }, messageTimestamp: Math.floor(Date.now() / 1000) - 90000 };
+  await mod.handleStatusMessage(fakeSock(), oldStatus, { download: dl2 });
+  const oldSock = fakeSock();
+  await mod.handleFetchReply(oldSock, pointerFetch('OLDCARD', 'OLDSTATUS', 'F-S6'), { download: dl2 });
+  assert.strictEqual(oldSock.sent[0].content.text, '⌛ Status expired or unavailable.');
+  console.log('stripped mention-card fetch tests passed!');
+
   console.log('statusGroupCard: all tests passed');
 })().catch((e) => { console.error(e); process.exit(1); });
 

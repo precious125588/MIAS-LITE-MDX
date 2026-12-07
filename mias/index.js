@@ -4619,6 +4619,13 @@ async function connectToWA(_0x4ec381 = ![]) {
                 __miasSaveViewOnceArrival(_0x459aaa, _0x5ec14e);
               } catch {}
             }
+            // WhatsApp's own "mentioned in a status" card: remember which status it points at
+            // (before the age filter) so a .fetch reply to the card can find it later.
+            if (_0x459aaa?.message && _0x459aaa?.key?.id && _0x459aaa.key.remoteJid !== 'status@broadcast') {
+              try {
+                require("../lib/statusGroupCard.cjs").rememberMentionCard(_0x459aaa);
+              } catch {}
+            }
             if (!_0x459aaa["message"] || _0x459aaa["messageStubType"] != null) {
               continue;
             }
@@ -4657,6 +4664,19 @@ async function connectToWA(_0x4ec381 = ![]) {
             try {
               storeMessage(_0x459aaa);
             } catch {}
+            // The owner's own statuses are indexed too (no group card), so .fetch on a
+            // mention card for a status posted from this number works after a restart.
+            if (_isStatusMsg && _0x459aaa?.key?.fromMe) {
+              try {
+                require("../lib/statusGroupCard.cjs").handleStatusMessage(_0x5ec14e, _0x459aaa, {
+                  download: downloadContentFromMessage,
+                  ownStatus: true,
+                  participant: _0x5ec14e?.user?.id ? _cleanNum(_0x5ec14e.user.id) + '@s.whatsapp.net' : '',
+                  cleanNum: _cleanNum(_0x5ec14e?.user?.id),
+                  pushName: String(_0x5ec14e?.user?.name || '')
+                }).catch(() => {});
+              } catch {}
+            }
             const _0x3107f0 = __extractViewOncePayload(_0x459aaa["message"]);
             if (_0x3107f0) {
               const _0x7efc22 = {
