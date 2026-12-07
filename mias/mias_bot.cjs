@@ -2014,7 +2014,7 @@ module.exports = function registerNexrayCmds(cmd, CONFIG, sendReply, react, down
     } catch (e) { await sendReply(sock, msg, `❌ Error: ${e.message}`); await react(sock, msg, '❌'); }
   });
 
-  cmd(['twit-dl', 'xdl', 'twitter-dl'], { desc: 'Download Twitter/X video', category: 'DOWNLOAD' }, async (sock, msg, args) => {
+  cmd(['twit-dl', 'twitter-dl'], { desc: 'Download Twitter/X video', category: 'DOWNLOAD' }, async (sock, msg, args) => {
     if (!args.length) return _noArgs(sock, msg, 'twit-dl <url>');
     await react(sock, msg, '🐦');
     try {
@@ -2023,7 +2023,7 @@ module.exports = function registerNexrayCmds(cmd, CONFIG, sendReply, react, down
     } catch (e) { await sendReply(sock, msg, `❌ Error: ${e.message}`); await react(sock, msg, '❌'); }
   });
 
-  cmd(['twit-dl2', 'xdlv1'], { desc: 'Download Twitter/X video v1', category: 'DOWNLOAD' }, async (sock, msg, args) => {
+  cmd(['twit-dl2'], { desc: 'Download Twitter/X video v1', category: 'DOWNLOAD' }, async (sock, msg, args) => {
     if (!args.length) return _noArgs(sock, msg, 'twit-dl2 <url>');
     await react(sock, msg, '🐦');
     try {

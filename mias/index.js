@@ -11516,7 +11516,7 @@ function jointCommandAllowed(_0x347017, _0x1ddc8a, _0x49c68c) {
 // ADULT COMMANDS: PERMANENTLY OFF
 // Every adult/18+ command that existed up to now is switched off in code: it is
 // never registered, never shown in a menu and can't be turned back on from
-// settings. Names other features also use (e.g. "xdl" for X/Twitter downloads)
+// settings. Names other features also use (e.g. X/Twitter download aliases)
 // keep working, because only the adult registration of a name is dropped.
 // New adult commands added later with NEW names are not affected by this list.
 function __permanentlyDisabledAdultCommands() {
@@ -11531,7 +11531,7 @@ function __permanentlyDisabledAdultCommands() {
     "lick18", "nsfwdl", "pegged", "ph", "phdl", "phgif", "phsearch", "pornhub", "pornlink", "pornmaster",
     "pornmasterv6", "pornmasterv7", "puffies", "pussy", "r34detail", "r34home", "r34info", "randomass",
     "randombokep", "randomhentai", "randomnsfw", "randompussy", "rdl", "real18", "rule34", "rule34detail",
-    "rule34search", "sixtynine", "spankdl", "suck18", "tattoo18", "tiny18", "toys18", "xdl", "xget", "xhamster",
+    "rule34search", "sixtynine", "spankdl", "suck18", "tattoo18", "tiny18", "toys18", "xget", "xhamster",
     "xhdl", "xhsearch", "xmas18", "xnxx", "xnxx-dl", "xnxxdl", "xnxxsearch", "xsearch", "xsearch2", "xsrch",
     "xvddl", "xvdl", "xvideo-dl", "xvideos", "xvideosdl", "xvideossearch", "xvl", "xvs", "xvsearch", "xxnx"
   ]);
@@ -12213,7 +12213,7 @@ cmd(['igstory', "instastory"], {
     await sendReply(_0x14714a, _0x1e6dec, '❌\x20Error:\x20' + _0x593e91["message"]);
   }
 });
-cmd(["twitter", 'twitter2', "xdl", "xdl2", "twitterdl", "xdownload"], {
+cmd(["twitter", 'twitter2', "twitterdl", "xdownload"], {
   'desc': 'Twitter/X\x20Video\x20Downloader',
   'category': "DOWNLOAD"
 }, async (_0x549fd6, _0x4e9c34, _0x200954) => {
@@ -12570,7 +12570,7 @@ const MENU_CATEGORIES = [{
 }, {
   'name': "HENTAI",
   'emoji': '🔞',
-  'cmds': ["htimig", "xsearch", 'xsearch2', "xsrch", "xdl", "xvdl", "xvideo-dl", "xvs", 'xvsearch', "xget", "xhsearch", "xhdl", "phsearch", "phdl", "hentaivid", "xnxx", "xnxx-dl", 'xxnx', "pornhub", 'ph', "xhamster", 'goon', "goonmode", 'goonoff', "goonstatus", 'p', "ass", 'boobs', "pussy", "dick", 'anal', 'cum', "fuck", "bdsm", 'futa', "gay18", "dp18", "feet18", "group18", "real18", "suck18", 'phgif', 'hentaigif', 'bottomless', "cumsluts", "domination", "extreme18", "finger18", 'lick18', "pegged", 'puffies', "tattoo18", "tiny18", "toys18", "kiss18", "sixtynine", "blacknsfw", 'easter18', 'xmas18', "xnxxsearch", "xvideossearch", "xnxxdl", 'r34home', 'r34detail', "hanime", 'hanimesearch', "hsearch", "rule34", 'rule34search', "pick"],
+  'cmds': ["htimig", "xsearch", 'xsearch2', "xsrch", "xvdl", "xvideo-dl", "xvs", 'xvsearch', "xget", "xhsearch", "xhdl", "phsearch", "phdl", "hentaivid", "xnxx", "xnxx-dl", 'xxnx', "pornhub", 'ph', "xhamster", 'goon', "goonmode", 'goonoff', "goonstatus", 'p', "ass", 'boobs', "pussy", "dick", 'anal', 'cum', "fuck", "bdsm", 'futa', "gay18", "dp18", "feet18", "group18", "real18", "suck18", 'phgif', 'hentaigif', 'bottomless', "cumsluts", "domination", "extreme18", "finger18", 'lick18', "pegged", 'puffies', "tattoo18", "tiny18", "toys18", "kiss18", "sixtynine", "blacknsfw", 'easter18', 'xmas18', "xnxxsearch", "xvideossearch", "xnxxdl", 'r34home', 'r34detail', "hanime", 'hanimesearch', "hsearch", "rule34", 'rule34search', "pick"],
   'adult': !![]
 }, {
   'name': 'INFO',
@@ -32173,7 +32173,7 @@ async function resolveAdultVideo(_0x3221b0, _0x105382) {
   }
   return null;
 }
-cmd(['adult', "adultdl", 'xdl', "nsfwdl"], {
+cmd(['adult', "adultdl", "nsfwdl"], {
   'desc': "Download adult/NSFW content — enable via settings 23.1",
   'category': "ADULT"
 }, async (_0x1d6d12, _0x2fae4b, _0x18b2df) => {
@@ -32408,13 +32408,6 @@ const HENTAI_SEARCH_CMDS = {
     'prexzyEp': "/nsfw/xvideos-search",
     'dlEp': "/nsfw/xvideos-dl",
     'site': "xvideos"
-  },
-  'xdl': {
-    'name': "XVideos Download",
-    'prexzyEp': '/nsfw/xvideos-search',
-    'dlEp': "/nsfw/xvideos-dl",
-    'site': "xvideos",
-    'dlMode': !![]
   },
   'xget': {
     'name': "XVideos Get",
