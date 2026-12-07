@@ -1161,13 +1161,38 @@ async function __miasFullDpBuffer(_0x3c1c78) {
   if (!Buffer["isBuffer"](_0x3c1c78) || _0x3c1c78['length'] === 0x0) {
     throw new TypeError('A\x20non-empty\x20image\x20buffer\x20is\x20required.');
   }
-  const _0x47aaba = require('sharp');
-  return _0x47aaba(_0x3c1c78)["resize"](0x2d0, 0x2d0, {
-    'fit': "inside"
-  })["jpeg"]({
-    'quality': 0x64,
-    'chromaSubsampling': "4:4:4"
-  })["toBuffer"]();
+  // Low-thread sharp first. Small hosts can refuse new libvips threads
+  // ("glib: Error creating thread: Resource temporarily unavailable"), so
+  // keep sharp to one thread with no cache, retry once, then fall back to jimp
+  // (pure JS, no threads). Output is the same: full image, no crop, max 720px.
+  let _fdErr = null;
+  try {
+    const _0x47aaba = require('sharp');
+    try { _0x47aaba["concurrency"](0x1); _0x47aaba["cache"](![]); } catch {}
+    for (let _fdTry = 0x0; _fdTry < 0x2; _fdTry++) {
+      try {
+        const _fdOut = await _0x47aaba(_0x3c1c78)["resize"](0x2d0, 0x2d0, {
+          'fit': "inside"
+        })["jpeg"]({
+          'quality': 0x64,
+          'chromaSubsampling': "4:4:4"
+        })["toBuffer"]();
+        if (Buffer["isBuffer"](_fdOut) && _fdOut["length"] > 0x0) return _fdOut;
+      } catch (_fdE) {
+        _fdErr = _fdE;
+        if (_fdTry === 0x0) await new Promise(_fdR => setTimeout(_fdR, 0x2ee));
+      }
+    }
+  } catch (_fdE) {
+    _fdErr = _fdErr || _fdE;
+  }
+  try {
+    const _fdJimp = require("jimp");
+    const _fdImg = await _fdJimp["read"](_0x3c1c78);
+    return await _fdImg["scaleToFit"](0x2d0, 0x2d0)["quality"](0x64)["getBufferAsync"](_fdJimp["MIME_JPEG"]);
+  } catch (_fdJE) {
+    throw new Error("Could not process the image (" + String(_fdErr?.["message"] || _fdJE?.["message"] || _fdJE) + ").");
+  }
 }
 globalThis["__miasFullDpBuffer"] = __miasFullDpBuffer;
 function __miasIsValidProfileBuf(_0x3b315c) {
