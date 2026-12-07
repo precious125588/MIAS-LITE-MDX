@@ -95,3 +95,89 @@ test('.block/.unblock/.blocklist accept commands typed from the bot account itse
     assert.ok(src.includes(`if (!${msg}?.["key"]?.["fromMe"] && !_0xcbc25d(${snd})) {`));
   }
 });
+
+// Runs the real .device handler with a fake socket.
+function runDevice({ args = [], ctxInfo = null, onWa = null, store = [], cache = {}, lidMap = {}, fromMe = true } = {}) {
+  const start = src.indexOf('cmd(["device", "getdevice", "checkdevice"]');
+  const body = src.slice(start, src.indexOf('cmd(["isonline"', start));
+  const sent = [];
+  const ctx = {
+    globalThis: {}, getBaileysDevice, CONFIG: { PREFIX: '.' }, pushNameCache: new Map(),
+    getLidMapping: (j) => lidMap[j] || null, storeLidMapping: (l, j) => { lidMap[l] = j; lidMap[j] = l; },
+    resolveLid: (j) => j, toStandardJid: (j) => String(j).replace(/:\d+@/, '@'),
+    _cleanNum: (j) => String(j || '').split('@')[0].split(':')[0].replace(/[^0-9]/g, ''),
+    getContextInfo: () => ctxInfo, isGroup: () => true, getSender: () => '2340000000009@s.whatsapp.net',
+    getDisplayName: async () => '', isMeaningfulName: () => false, _callerPushName: () => 'Me', isOwner: () => true,
+    sendReply: async (_s, _m, text) => sent.push(text),
+  };
+  ctx.globalThis.__userDeviceCache = new Map(Object.entries(cache));
+  ctx.globalThis._msgRetryStore = new Map(store);
+  ctx.cmd = (_n, _o, fn) => { ctx.handler = fn; };
+  vm.createContext(ctx);
+  vm.runInContext([extract('_safeCleanNum'), extract('_detectUserDevice'), extract('_joinPhoneArgs'), body].join('\n'), ctx);
+  const sock = {
+    onWhatsApp: async (jid) => [onWa ? onWa(jid) : { jid, exists: true }],
+    sendMessage: async (_jid, msg) => sent.push(msg.text),
+  };
+  const msg = { key: { remoteJid: '1203@g.us', id: '3EB0SELF0000000000000000', fromMe } };
+  return ctx.handler(sock, msg, args).then(() => sent);
+}
+
+test('.device <number> reports that number, not a replied-to message', async () => {
+  const sent = await runDevice({
+    args: ['2349068551055'],
+    ctxInfo: { quotedMessage: {}, stanzaId: '3A5F1C2B9D8E7A6B4C3D', participant: '2348000000001@s.whatsapp.net' },
+    cache: { '2349068551055': { platform: 'android', stanzaId: 'A5C1D2E3F4A5B6C7D8E9F0A1B2C3D4E5' } },
+  });
+  assert.match(sent[0], /@2349068551055\* is Android user/);
+});
+
+test('.device <number> with spaces and + works', async () => {
+  const sent = await runDevice({ args: ['+234', '906', '855', '1055'],
+    cache: { '2349068551055': { platform: 'ios', stanzaId: '3A5F1C2B9D8E7A6B4C3D' } } });
+  assert.match(sent[0], /@2349068551055\* is iOS user/);
+});
+
+test('.device <number> finds the device via LID from WhatsApp', async () => {
+  const sent = await runDevice({ args: ['2349068551055'],
+    onWa: (jid) => ({ jid, exists: true, lid: '99887766@lid' }),
+    cache: { '99887766': { platform: 'ios', stanzaId: '3A5F1C2B9D8E7A6B4C3D' } } });
+  assert.match(sent[0], /is iOS user/);
+});
+
+test('.device <number> falls back to their latest stored message', async () => {
+  const sent = await runDevice({ args: ['2349068551055'], store: [
+    ['1203@g.us|3A5F1C2B9D8E7A6B4C3D', { _participant: '2349068551055@s.whatsapp.net', _ts: 1 }],
+    ['1203@g.us|A5C1D2E3F4A5B6C7D8E9F0A1B2C3D4E5', { _participant: '2349068551055@s.whatsapp.net', _ts: 5 }],
+    ['1203@g.us|3EB0F513CA2F3372B995CA', { _participant: '2348000000001@s.whatsapp.net', _ts: 9 }],
+  ] });
+  assert.match(sent[0], /is Android user/);
+});
+
+test('.device <number> not on WhatsApp says so', async () => {
+  const sent = await runDevice({ args: ['2349068551055'], onWa: (jid) => ({ jid, exists: false }) });
+  assert.match(sent[0], /not registered/);
+});
+
+test('.device <number> never seen says how to get it detected', async () => {
+  const sent = await runDevice({ args: ['2349068551055'] });
+  assert.match(sent[0], /device not detected yet — they need to send a message/);
+});
+
+test('.device with a too-long number is rejected', async () => {
+  const sent = await runDevice({ args: ['23490685510551234'] });
+  assert.match(sent[0], /Invalid number/);
+});
+
+test('.device reply and @mention still work as before', async () => {
+  let sent = await runDevice({ ctxInfo: { quotedMessage: {}, stanzaId: '3A5F1C2B9D8E7A6B4C3D', participant: '2348000000001@s.whatsapp.net' } });
+  assert.match(sent[0], /@2348000000001\* is iOS user/);
+  sent = await runDevice({ ctxInfo: { mentionedJid: ['2348000000001@s.whatsapp.net'] },
+    cache: { '2348000000001': { platform: 'desktop', stanzaId: '3FBBHEUFEUVUF783B839FB8F3' } } });
+  assert.match(sent[0], /@2348000000001\* is Desktop user/);
+});
+
+test('.device with no target checks your own device', async () => {
+  const sent = await runDevice({});
+  assert.match(sent[0], /is Web user/);
+});

@@ -20945,8 +20945,33 @@ cmd(["device", "getdevice", "checkdevice"], {
   let _0x5d159f = '';
   let _0xb2a0e0 = _0x206e18?.["stanzaId"] || '';
   let _isSelfTarget = false;
+  let _isNumberTarget = false;
+  let _targetLid = '';
 
-  if (_isQuoted) {
+  // ".device 2349068551055": a typed number always wins over a reply or @mention, and the
+  // replied-to message id is dropped so another person's device is never reported.
+  const _argNumber = _0x3993a0?.[0x0] ? _joinPhoneArgs(_0x3993a0) : '';
+  if (_argNumber['length'] >= 0x7) {
+    if (_argNumber['length'] > 0xf) {
+      await sendReply(_0x19c93f, _0x3cafcd, "❌ Invalid number. Use the full number with country code.\nExample: *" + (CONFIG["PREFIX"] || ".") + "device 2349068551055*");
+      return;
+    }
+    _0x5d159f = _argNumber + "@s.whatsapp.net";
+    _0xb2a0e0 = '';
+    _isNumberTarget = true;
+    try {
+      const [_waHit] = await _0x19c93f['onWhatsApp'](_0x5d159f);
+      if (_waHit && _waHit['exists'] === false) {
+        await sendReply(_0x19c93f, _0x3cafcd, "❌ +" + _argNumber + " is *not registered* on WhatsApp.\nUse the full number with country code, e.g. *" + (CONFIG["PREFIX"] || ".") + "device 2349068551055*");
+        return;
+      }
+      if (_waHit?.['jid'] && String(_waHit['jid'])['endsWith']('@s.whatsapp.net')) _0x5d159f = toStandardJid(_waHit['jid']);
+      if (_waHit?.['lid'] && String(_waHit['lid'])['endsWith']('@lid')) {
+        _targetLid = String(_waHit['lid']);
+        try { storeLidMapping(_targetLid, _0x5d159f); } catch {}
+      }
+    } catch {}
+  } else if (_isQuoted) {
     const _quotedTarget = _0x206e18?.["participant"] || _0x206e18?.["mentionedJid"]?.[0x0] || (!isGroup?.(_0x3cafcd) ? _0x3cafcd?.['key']?.['remoteJid'] : '');
     if (_quotedTarget) {
       _0x5d159f = toStandardJid(resolveLid(_quotedTarget));
@@ -20954,13 +20979,6 @@ cmd(["device", "getdevice", "checkdevice"], {
   } else if (_0x206e18?.["mentionedJid"]?.[0x0]) {
     _0x5d159f = toStandardJid(resolveLid(_0x206e18["mentionedJid"][0x0]));
   }
-  if (!_0x5d159f && _0x3993a0[0x0]) {
-    const _0x469125 = _joinPhoneArgs(_0x3993a0);
-    if (_0x469125['length'] >= 0x7) {
-      _0x5d159f = _0x469125 + "@s.whatsapp.net";
-    }
-  }
-
   // If no user target specified and not a reply, check caller's own device!
   if (!_0x5d159f) {
     _0x5d159f = toStandardJid(resolveLid(getSender(_0x3cafcd) || ''));
@@ -20971,7 +20989,7 @@ cmd(["device", "getdevice", "checkdevice"], {
   // If target specified without stanzaId, try to find their last stanzaId or device from cache
   if (!_0xb2a0e0 && _0x5d159f) {
     const _cleanTgt = _cleanNum(_0x5d159f);
-    const _lidTgt = typeof getLidMapping === 'function' ? getLidMapping(_0x5d159f) : null;
+    const _lidTgt = _targetLid || (typeof getLidMapping === 'function' ? getLidMapping(_0x5d159f) : null);
     const _cachedEntry = globalThis.__userDeviceCache && (
       globalThis.__userDeviceCache.get(_0x5d159f) ||
       globalThis.__userDeviceCache.get(_cleanTgt) ||
@@ -20980,6 +20998,24 @@ cmd(["device", "getdevice", "checkdevice"], {
     );
     if (_cachedEntry?.stanzaId) {
       _0xb2a0e0 = _cachedEntry.stanzaId;
+    }
+    // Not cached yet: use their latest message the bot still holds in memory.
+    if (!_0xb2a0e0) {
+      try {
+        const _wantNums = new Set([_cleanTgt, _lidTgt ? _cleanNum(_lidTgt) : ''].filter(Boolean));
+        const _store = globalThis._msgRetryStore;
+        let _bestTs = -1;
+        if (_wantNums.size && _store && typeof _store['entries'] === 'function') {
+          for (const [_k, _m] of _store['entries']()) {
+            if (typeof _k !== 'string' || !_k['includes']('|') || !_m || _m['_fromMe']) continue;
+            const _pNum = _cleanNum(_m['_participant'] || '');
+            const _pAlt = typeof getLidMapping === 'function' && _m['_participant'] ? _cleanNum(getLidMapping(String(_m['_participant'])['replace'](/:\d+@/, '@')) || '') : '';
+            if (!_wantNums['has'](_pNum) && !(_pAlt && _wantNums['has'](_pAlt))) continue;
+            const _ts = Number(_m['_ts']) || 0;
+            if (_ts >= _bestTs) { _bestTs = _ts; _0xb2a0e0 = _k['slice'](_k['lastIndexOf']('|') + 0x1); }
+          }
+        }
+      } catch {}
     }
   }
 
@@ -21008,7 +21044,9 @@ cmd(["device", "getdevice", "checkdevice"], {
   const _deviceLabel = { android: "Android", ios: "iOS", web: "Web", desktop: "Desktop" }[_detected.platform];
   const responseText = _deviceLabel
     ? `👤 *${_0x2fd28f}* is ${_deviceLabel} user`
-    : `👤 *${_0x2fd28f}*: device not detected yet — reply to one of their messages with ${CONFIG["PREFIX"] || "."}device`;
+    : _isNumberTarget
+      ? `👤 *${_0x2fd28f}*: device not detected yet — they need to send a message in a chat or group with the bot first, or reply to one of their messages with ${CONFIG["PREFIX"] || "."}device`
+      : `👤 *${_0x2fd28f}*: device not detected yet — reply to one of their messages with ${CONFIG["PREFIX"] || "."}device`;
   const _callerIsOwner = !!_0x3cafcd?.["key"]?.["fromMe"] || isOwner(getSender(_0x3cafcd));
   const _finalText = _callerIsOwner && _0xb2a0e0 ? `${responseText}\n_id: ${_0xb2a0e0}_` : responseText;
 
