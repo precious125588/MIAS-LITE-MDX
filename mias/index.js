@@ -16673,142 +16673,100 @@ cmd('vision', {
     await editMessage(_0x9f84fb, _0x1fe46b, _0x456173, '\x20*MIAS\x20MDX\x20Vision*\x0a\x0a❌\x20Vision\x20failed:\x20' + _0x3c29f7["message"]);
   }
 });
-cmd("tts", {
-  'desc': "Text to speech (sends as voice note)",
+// Prexzy TTS: every voice from https://docs.prexzyapis.com (Text To Speech section).
+// Tried in random order; when one fails the bot moves on to the next. Reaction-only, no text replies.
+const PREXZY_TTS_ENDPOINTS = ["/tts/tts-adult-female--1-american-english-truvoice", "/tts/tts-adult-female--2-american-english-truvoice", "/tts/tts-adult-male--1-american-english-truvoice", "/tts/tts-adult-male--2-american-english-truvoice", "/tts/tts-adult-male--3-american-english-truvoice", "/tts/tts-adult-male--4-american-english-truvoice", "/tts/tts-adult-male--5-american-english-truvoice", "/tts/tts-adult-male--6-american-english-truvoice", "/tts/tts-adult-male--7-american-english-truvoice", "/tts/tts-adult-male--8-american-english-truvoice", "/tts/tts-female-whisper", "/tts/tts-male-whisper", "/tts/tts-mary", "/tts/tts-mary-for-telephone", "/tts/tts-mary-in-hall", "/tts/tts-mary-in-space", "/tts/tts-mary-in-stadium", "/tts/tts-mike", "/tts/tts-mike-for-telephone", "/tts/tts-mike-in-hall", "/tts/tts-mike-in-space", "/tts/tts-mike-in-stadium", "/tts/tts-robosoft-five", "/tts/tts-robosoft-four", "/tts/tts-robosoft-one", "/tts/tts-robosoft-six", "/tts/tts-robosoft-three", "/tts/tts-robosoft-two", "/tts/tts-sam", "/tts/amy", "/tts/arthur", "/tts/beatrice", "/tts/camila", "/tts/casey", "/tts/charlie", "/tts/david", "/tts/dylan", "/tts/ella", "/tts/emma", "/tts/eric", "/tts/ethan", "/tts/evie", "/tts/freddie", "/tts/freya", "/tts/grace", "/tts/hannah", "/tts/henry", "/tts/isabella", "/tts/isla", "/tts/ivy", "/tts/jackson", "/tts/jacob", "/tts/james", "/tts/jennifer", "/tts/joey", "/tts/john", "/tts/julie", "/tts/justin", "/tts/katrina", "/tts/kevin", "/tts/layla", "/tts/leo", "/tts/lily", "/tts/marcus", "/tts/matthew", "/tts/max", "/tts/mia", "/tts/michael", "/tts/noah", "/tts/olivia", "/tts/owen", "/tts/paul", "/tts/phoebe", "/tts/quincy", "/tts/sally", "/tts/sam", "/tts/scott", "/tts/sophia", "/tts/sophie", "/tts/theo", "/tts/thomas", "/tts/tts-ar", "/tts/tts-zhcn", "/tts/tts-cs", "/tts/tts-da", "/tts/tts-nl", "/tts/tts-en", "/tts/tts-fi", "/tts/tts-fr", "/tts/tts-de", "/tts/tts-el", "/tts/tts-he", "/tts/tts-hi", "/tts/tts-hu", "/tts/tts-id", "/tts/tts-it", "/tts/tts-ja", "/tts/tts-ko", "/tts/tts-no", "/tts/tts-pl", "/tts/tts-pt", "/tts/tts-ro", "/tts/tts-ru", "/tts/tts-es", "/tts/tts-sv", "/tts/tts-zhtw", "/tts/tts-th", "/tts/tts-tr", "/tts/tts-uk", "/tts/tts-vi", "/tts/victor", "/tts/william", "/tts/xena", "/tts/xianran", "/tts/xiaofei", "/tts/xiaofeng", "/tts/xiaohao", "/tts/xiaohua", "/tts/xiaojie", "/tts/xiaolei", "/tts/xiaolu", "/tts/xiaoming", "/tts/xiaoqing", "/tts/xiaotao", "/tts/xiaowei", "/tts/xiaoxiang", "/tts/xiaoxuan", "/tts/xiaoxue", "/tts/xiaoyan", "/tts/xiaoyi", "/tts/xiaoying", "/tts/xiaoyuan", "/tts/xiaoze", "/tts/xiaozhe", "/tts/xiaozheng"];
+async function __prexzyTtsOnce(_ttsPath, _ttsText) {
+  const _r = await _0x4a8c7e["get"]("https://prexzyapis.com" + _ttsPath, {
+    'params': { 'text': _ttsText },
+    'responseType': "arraybuffer",
+    'timeout': 0x4e20,
+    'maxContentLength': 0x19 * 0x400 * 0x400,
+    'validateStatus': _s => _s >= 0xc8 && _s < 0x12c,
+    'headers': { 'User-Agent': "Mozilla/5.0", 'Accept': "*/*" }
+  });
+  let _ct = String(_r["headers"]?.["content-type"] || '');
+  let _buf = Buffer["from"](_r["data"] || []);
+  let _ext = 'mp3';
+  if (/json/i.test(_ct) || _buf.slice(0, 1).toString() === '{') {
+    const _j = JSON["parse"](_buf.toString("utf8"));
+    if (_j?.["status"] === false) throw new Error(_j?.["error"] || "api error");
+    let _u = _j?.["audio_url"] || _j?.["audio"] || _j?.["url"] || _j?.["result"]?.["url"] || (typeof _j?.["result"] === "string" ? _j["result"] : null);
+    if (!_u || typeof _u !== "string") throw new Error("no audio url");
+    let _a = await _0x4a8c7e["get"](_u, { 'responseType': "arraybuffer", 'timeout': 0x4e20, 'maxContentLength': 0x19 * 0x400 * 0x400, 'headers': { 'User-Agent': "Mozilla/5.0" } });
+    const _direct = tmpfilesResolver.resolveTmpfilesDownload({ contentType: _a["headers"]?.["content-type"], url: _u, body: _a["data"] });
+    if (_direct) {
+      _u = _direct;
+      _a = await _0x4a8c7e["get"](_direct, { 'responseType': "arraybuffer", 'timeout': 0x4e20, 'maxContentLength': 0x19 * 0x400 * 0x400, 'headers': { 'User-Agent': "Mozilla/5.0" } });
+    }
+    _ct = String(_a["headers"]?.["content-type"] || '');
+    _buf = Buffer["from"](_a["data"] || []);
+    _ext = ((_u.split('?')[0].match(/\.([a-z0-9]{2,5})$/i) || [])[1] || (/wav/i.test(_ct) ? 'wav' : 'bin')).toLowerCase();
+  }
+  if (/text\/html|json/i.test(_ct)) throw new Error("not audio: " + _ct);
+  if (_buf["length"] < 0x3e8) throw new Error("audio too small");
+  const _isMp3 = /audio\/(mpeg|mp3)/i.test(_ct) || _ext === 'mp3' || _buf.slice(0, 3).toString() === "ID3";
+  if (!_isMp3) {
+    _buf = await __preciousTranscodeAudio(_buf, _ext === 'bin' ? 'wav' : _ext);
+  }
+  return _buf;
+}
+cmd(["tts", "say", "speak"], {
+  'desc': "Text to speech with a random voice — .tts <text> (or reply to a message)",
   'category': 'AI'
 }, async (_0x1803e3, _0x391c37, _0x25046e) => {
-  if (!_0x25046e['length']) {
-    await sendReply(_0x1803e3, _0x391c37, "Usage: " + CONFIG["PREFIX"] + 'tts\x20<text>');
+  const _ttsJid = _0x391c37['key']['remoteJid'];
+  const _ttsCtx = _0x391c37["message"]?.["extendedTextMessage"]?.["contextInfo"]?.["quotedMessage"];
+  const _ttsQuoted = _ttsCtx?.["conversation"] || _ttsCtx?.["extendedTextMessage"]?.["text"] || _ttsCtx?.["imageMessage"]?.["caption"] || _ttsCtx?.["videoMessage"]?.["caption"] || '';
+  const _ttsText = (_0x25046e["join"]('\x20').trim() || String(_ttsQuoted).trim()).slice(0, 0x3e8);
+  const _ttsClear = () => setTimeout(() => react(_0x1803e3, _0x391c37, ''), 0xbb8);
+  if (!_ttsText) {
+    await react(_0x1803e3, _0x391c37, '❌');
+    _ttsClear();
     return;
   }
-  const _0x313133 = _0x391c37['key']['remoteJid'];
-  const _0x16cb6e = _0x25046e["join"]('\x20');
-  const _0x4fc7f7 = await _0x1803e3["sendMessage"](_0x313133, {
-    'text': '🎤\x20*MIAS\x20MDX\x20TTS*\x0a\x0a⬡\x20Processing\x20text...\x0a◻\x20Generating\x20speech...\x0a◻\x20Sending\x20audio...'
-  }, {
-    'quoted': _0x391c37
-  });
-  const _0x3c179e = _0x4fc7f7["key"];
-  async function _0x59a187(_0x4205b1) {
-    await _0x1803e3['sendMessage'](_0x391c37['key']["remoteJid"], {
-      'audio': Buffer["from"](_0x4205b1),
+  await react(_0x1803e3, _0x391c37, '🎤');
+  const _ttsOrder = PREXZY_TTS_ENDPOINTS["slice"]();
+  for (let _i = _ttsOrder["length"] - 1; _i > 0; _i--) {
+    const _k = Math["floor"](Math["random"]() * (_i + 1));
+    [_ttsOrder[_i], _ttsOrder[_k]] = [_ttsOrder[_k], _ttsOrder[_i]];
+  }
+  const _ttsDeadline = Date["now"]() + 0x1d4c0; // give up after 2 minutes
+  let _ttsAudio = null;
+  let _ttsTries = 0;
+  for (const _ttsPath of _ttsOrder) {
+    if (Date["now"]() > _ttsDeadline || _ttsTries >= 0x14) break;
+    _ttsTries++;
+    try {
+      _ttsAudio = await __prexzyTtsOnce(_ttsPath, _ttsText);
+      if (_ttsAudio && _ttsAudio["length"] > 0x3e8) {
+        console["log"]("[tts] voice " + _ttsPath + " ok after " + _ttsTries + " tries, bytes=" + _ttsAudio["length"]);
+        break;
+      }
+      _ttsAudio = null;
+    } catch (_ttsErr) {
+      _ttsAudio = null;
+      console["warn"]("[tts] voice " + _ttsPath + " failed:", _ttsErr?.["message"] || _ttsErr);
+    }
+  }
+  if (!_ttsAudio) {
+    await react(_0x1803e3, _0x391c37, '❌');
+    _ttsClear();
+    return;
+  }
+  try {
+    await _0x1803e3["sendMessage"](_ttsJid, {
+      'audio': _ttsAudio,
       'mimetype': 'audio/mpeg'
     }, {
       'quoted': _0x391c37
     });
-  }
-  try {
-    let _0x1bcb05 = ![];
-    if (!_0x1bcb05) {
-      try {
-        const _0x2c6530 = await prexzyGet("/tts/tts-en", {
-          'text': _0x16cb6e
-        }, 0x61a8);
-        if (_0x2c6530['ok']) {
-          const _0x1c9896 = _0x2c6530["data"]?.["data"] || _0x2c6530["data"];
-          const _0x1e2a32 = _0x1c9896?.["audio"] || _0x1c9896?.["url"] || _0x1c9896?.['result'] || (typeof _0x1c9896 === "string" && _0x1c9896['startsWith']('http') ? _0x1c9896 : null);
-          if (_0x1e2a32) {
-            const _0x3208cb = (await _0x4a8c7e["get"](_0x1e2a32, {
-              'responseType': "arraybuffer",
-              'timeout': 0x61a8
-            }))["data"];
-            _0x3208cb && _0x3208cb["length"] > 0x1f4 && (await _0x59a187(_0x3208cb), _0x1bcb05 = !![]);
-          }
-        }
-      } catch {}
-    }
-    if (!_0x1bcb05) {
-      try {
-        const {
-          data: _0x6b41d3
-        } = await _0x4a8c7e["get"](CONFIG['GIFTED_API'] + "/api/tools/tts?apikey=" + CONFIG['GIFTED_KEY'] + "&text=" + encodeURIComponent(_0x16cb6e) + "&lang=en", {
-          'timeout': 0x61a8,
-          'responseType': "arraybuffer"
-        });
-        if (_0x6b41d3 && _0x6b41d3["length"] > 0x1f4) {
-          await _0x59a187(_0x6b41d3);
-          _0x1bcb05 = !![];
-        } else {
-          const _0x5625f1 = JSON["parse"](Buffer['from'](_0x6b41d3)['toString']());
-          const _0x1da15d = _0x5625f1?.["result"]?.['url'] || _0x5625f1?.["result"]?.["audio"] || _0x5625f1?.['result'];
-          if (_0x1da15d && typeof _0x1da15d === "string") {
-            const _0x591007 = (await _0x4a8c7e["get"](_0x1da15d, {
-              'responseType': 'arraybuffer',
-              'timeout': 0x61a8
-            }))["data"];
-            _0x591007 && _0x591007["length"] > 0x1f4 && (await _0x59a187(_0x591007), _0x1bcb05 = !![]);
-          }
-        }
-      } catch {}
-    }
-    if (!_0x1bcb05) {
-      try {
-        const _0x3a13d2 = ["Brian", "Amy", "Emma", "Joey", "Matthew"];
-        const _0x8225a6 = _0x3a13d2[0x0];
-        const _0x5d9a19 = "https://api.streamelements.com/kappa/v2/speech?voice=" + _0x8225a6 + "&text=" + encodeURIComponent(_0x16cb6e["slice"](0x0, 0x1f4));
-        const _0x55bb8c = await _0x4a8c7e['get'](_0x5d9a19, {
-          'responseType': "arraybuffer",
-          'timeout': 0x4e20,
-          'headers': {
-            'User-Agent': "Mozilla/5.0"
-          }
-        });
-        _0x55bb8c["data"] && _0x55bb8c["data"]['length'] > 0x1f4 && (await _0x59a187(_0x55bb8c["data"]), _0x1bcb05 = !![]);
-      } catch {}
-    }
-    if (!_0x1bcb05) {
-      try {
-        const _0x4e949a = "https://translate.google.com/translate_tts?ie=UTF-8&q=" + encodeURIComponent(_0x16cb6e["slice"](0x0, 0xc8)) + '&tl=en&client=tw-ob';
-        const _0x3e6c59 = await _0x4a8c7e['get'](_0x4e949a, {
-          'responseType': "arraybuffer",
-          'timeout': 0x3a98,
-          'headers': {
-            'User-Agent': "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-            'Referer': 'https://translate.google.com/'
-          }
-        });
-        _0x3e6c59['data'] && _0x3e6c59["data"]['length'] > 0x1f4 && (await _0x59a187(_0x3e6c59["data"]), _0x1bcb05 = !![]);
-      } catch {}
-    }
-    if (!_0x1bcb05) {
-      try {
-        const _0x38c110 = await _0x7046fb["textToSpeech"](_0x16cb6e);
-        if (_0x38c110 && typeof _0x38c110 === "string") {
-          const _0x347986 = (await _0x4a8c7e["get"](_0x38c110, {
-            'responseType': "arraybuffer",
-            'timeout': 0x61a8
-          }))["data"];
-          _0x347986 && _0x347986["length"] > 0x1f4 && (await _0x59a187(_0x347986), _0x1bcb05 = !![]);
-        }
-      } catch {}
-    }
-    if (!_0x1bcb05) {
-      const _0x47dfeb = "https://translate.google.com/translate_tts?ie=UTF-8&q=" + encodeURIComponent(_0x16cb6e["slice"](0x0, 0xc8)) + '&tl=en&client=tw-ob';
-      const _0x4395a1 = (await _0x4a8c7e["get"](_0x47dfeb, {
-        'responseType': 'arraybuffer',
-        'timeout': 0x3a98,
-        'headers': {
-          'User-Agent': "Mozilla/5.0"
-        }
-      }))["data"];
-      await _0x59a187(_0x4395a1);
-    }
     await react(_0x1803e3, _0x391c37, '✅');
-    try {
-      await sendNativeFlowButtons(_0x1803e3, _0x313133, _0x391c37, "🎤 *TTS Done!* What's next?", [{
-        'text': "🔄 Repeat TTS",
-        'id': CONFIG["PREFIX"] + "tts " + _0x16cb6e["slice"](0x0, 0x3c)
-      }, {
-        'text': "🌐 Translate Text",
-        'id': CONFIG["PREFIX"] + "translate " + _0x16cb6e["slice"](0x0, 0x3c)
-      }, {
-        'text': "📝 Transcribe Back",
-        'id': CONFIG['PREFIX'] + "transcribe"
-      }], CONFIG["BOT_NAME"] + " • TTS");
-    } catch {}
-  } catch (_0x94f652) {
-    await sendReply(_0x1803e3, _0x391c37, "❌ TTS failed: " + _0x94f652["message"]);
+  } catch (_ttsSendErr) {
+    console["warn"]("[tts] send failed:", _ttsSendErr?.["message"] || _ttsSendErr);
+    await react(_0x1803e3, _0x391c37, '❌');
   }
+  _ttsClear();
 });
 cmd("transcribe", {
   'desc': "Transcribe audio",
