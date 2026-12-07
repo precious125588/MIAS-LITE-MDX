@@ -190,6 +190,119 @@ async function decodeStickerFrames(inPath, rawPath) {
   return { width, height, fps, seconds: pages > 1 ? totalMs / 1000 : 0 };
 }
 
+// Keeps only the RIFF chunks that are actually complete and rewrites the RIFF
+// size, so a sticker cut short in transit still opens. Returns the input as is
+// when nothing needed fixing.
+function repairWebp(buf) {
+  try {
+    if (!Buffer.isBuffer(buf) || buf.length < 20) return buf;
+    if (buf.subarray(0, 4).toString("ascii") !== "RIFF" || buf.subarray(8, 12).toString("ascii") !== "WEBP") return buf;
+    let off = 12;
+    let end = 12;
+    while (off + 8 <= buf.length) {
+      const size = buf.readUInt32LE(off + 4);
+      const next = off + 8 + size + (size % 2);
+      if (off + 8 + size > buf.length) break;
+      end = Math.min(next, buf.length);
+      off = next;
+    }
+    if (end === buf.length && buf.readUInt32LE(4) === buf.length - 8) return buf;
+    if (end <= 12) return buf;
+    const out = Buffer.from(buf.subarray(0, end));
+    out.writeUInt32LE(out.length - 8, 4);
+    return out;
+  } catch {
+    return buf;
+  }
+}
+
+// Second decoder for stickers sharp/libvips refuses ("webp2vips: unable to read
+// pixels", which WhatsApp-made sound stickers can trigger). Uses node-webpmux's
+// own libwebp build, frame by frame, composited the way the WebP spec says.
+// A frame neither decoder can read keeps the previous picture instead of
+// failing the whole video. Same output and return value as decodeStickerFrames.
+async function decodeStickerFramesFallback(buf, rawPath) {
+  const WebP = require("node-webpmux");
+  const sharp = require("sharp");
+  try { sharp.concurrency(1); sharp.cache(false); } catch {}
+  await WebP.Image.initLib();
+  const img = new WebP.Image();
+  await img.load(buf);
+  const W = img.width;
+  const H = img.height;
+  if (!W || !H) throw new Error("sticker has no size");
+  const list = img.hasAnim && Array.isArray(img.frames) && img.frames.length ? img.frames : [null];
+  const canvas = Buffer.alloc(W * H * 4);
+  const rgb = Buffer.alloc(W * H * 3);
+  let decoded = 0;
+  let totalMs = 0;
+  const fd = fs.openSync(rawPath, "w");
+  try {
+    for (let i = 0; i < list.length; i++) {
+      const fr = list[i];
+      const fx = fr ? fr.x * 2 : 0;
+      const fy = fr ? fr.y * 2 : 0;
+      const fw = fr ? fr.width : W;
+      const fh = fr ? fr.height : H;
+      let px = null;
+      try {
+        px = fr ? await img.getFrameData(i) : await img.getImageData();
+        if (!px || px.length < fw * fh * 4) px = null;
+      } catch { px = null; }
+      if (!px) {
+        try {
+          const one = fr ? await img._demuxFrame(null, fr) : buf;
+          const { data, info } = await sharp(one, { failOn: "none" }).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+          if (info.width === fw && info.height === fh && info.channels === 4) px = data;
+        } catch {}
+      }
+      if (px) {
+        decoded++;
+        const blend = fr ? fr.blend : false;
+        for (let y = 0; y < fh; y++) {
+          const cy = fy + y;
+          if (cy >= H) break;
+          for (let x = 0; x < fw; x++) {
+            const cx = fx + x;
+            if (cx >= W) break;
+            const s = (y * fw + x) * 4;
+            const d = (cy * W + cx) * 4;
+            const a = px[s + 3];
+            if (!blend || a === 255) {
+              canvas[d] = px[s]; canvas[d + 1] = px[s + 1]; canvas[d + 2] = px[s + 2]; canvas[d + 3] = a;
+            } else if (a > 0) {
+              const da = canvas[d + 3] * (255 - a) / 255;
+              const oa = a + da;
+              canvas[d] = Math.round((px[s] * a + canvas[d] * da) / oa);
+              canvas[d + 1] = Math.round((px[s + 1] * a + canvas[d + 1] * da) / oa);
+              canvas[d + 2] = Math.round((px[s + 2] * a + canvas[d + 2] * da) / oa);
+              canvas[d + 3] = Math.round(oa);
+            }
+          }
+        }
+      }
+      // Flatten onto black, like the sharp path.
+      for (let p = 0, q = 0; p < canvas.length; p += 4, q += 3) {
+        const a = canvas[p + 3];
+        rgb[q] = (canvas[p] * a) / 255;
+        rgb[q + 1] = (canvas[p + 1] * a) / 255;
+        rgb[q + 2] = (canvas[p + 2] * a) / 255;
+      }
+      fs.writeSync(fd, rgb, 0, rgb.length);
+      totalMs += fr && fr.delay > 0 ? fr.delay : 100;
+      if (fr && fr.dispose) {
+        for (let y = fy; y < Math.min(H, fy + fh); y++) canvas.fill(0, (y * W + fx) * 4, (y * W + Math.min(W, fx + fw)) * 4);
+      }
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+  if (!decoded) throw new Error("none of the sticker's frames could be decoded");
+  const pages = list.length;
+  const fps = pages > 1 ? Math.min(30, Math.max(1, Math.round((pages * 1000) / Math.max(1, totalMs)))) : 25;
+  return { width: W, height: H, fps, seconds: pages > 1 ? totalMs / 1000 : 0 };
+}
+
 export async function convertToMp4(inPath, outPath, { kind = "video", timeoutMs = 240000, soundPath = null } = {}) {
   const scaleEven = "scale=trunc(iw/2)*2:trunc(ih/2)*2";
   let lastErr = "";
@@ -221,7 +334,21 @@ export async function convertToMp4(inPath, outPath, { kind = "video", timeoutMs 
           if (legacy) { fs.writeFileSync(legacyAudioPath, legacy); audioPath = legacyAudioPath; }
         } catch {}
       }
-      const frames = await decodeStickerFrames(inPath, rawPath);
+      try {
+        const original = fs.readFileSync(inPath);
+        const repaired = repairWebp(original);
+        if (repaired !== original) fs.writeFileSync(inPath, repaired);
+      } catch {}
+      let frames;
+      try {
+        frames = await decodeStickerFrames(inPath, rawPath);
+      } catch (sharpErr) {
+        try {
+          frames = await decodeStickerFramesFallback(fs.readFileSync(inPath), rawPath);
+        } catch (fallbackErr) {
+          throw new Error(String(sharpErr?.message || sharpErr).split("\n")[0].slice(0, 80) + "; " + String(fallbackErr?.message || fallbackErr).split("\n")[0].slice(0, 80));
+        }
+      }
       let soundSeconds = 0;
       if (audioPath) {
         try { soundSeconds = Number((await probeFile(audioPath))?.duration) || 0; } catch {}

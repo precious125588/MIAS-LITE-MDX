@@ -220,6 +220,52 @@ export function canSendSoundStickers(baileys) {
   }
 }
 
+/**
+ * streamingSidecar for the sticker's sound: a 10-byte HMAC-SHA256 for every
+ * 64 KiB of the encrypted file, each keyed with the previous 16 bytes (the IV
+ * for the first block). Real sound stickers carry it, and clients that stream
+ * the clip need it to play. It re-encrypts with the upload's own mediaKey and
+ * checks the result against fileEncSha256; returns null if anything is off.
+ */
+export function stickerAudioSidecar(ogg, mediaKey, fileEncSha256) {
+  try {
+    if (!Buffer.isBuffer(ogg) || !mediaKey || !fileEncSha256) return null;
+    const keys = Buffer.from(crypto.hkdfSync("sha256", Buffer.from(mediaKey), Buffer.alloc(32), Buffer.from("WhatsApp Audio Keys"), 112));
+    const iv = keys.subarray(0, 16);
+    const cipherKey = keys.subarray(16, 48);
+    const macKey = keys.subarray(48, 80);
+    const cipher = crypto.createCipheriv("aes-256-cbc", cipherKey, iv);
+    const enc = Buffer.concat([cipher.update(ogg), cipher.final()]);
+    const mac = crypto.createHmac("sha256", macKey).update(iv).update(enc).digest().subarray(0, 10);
+    const hash = crypto.createHash("sha256").update(enc).update(mac).digest();
+    const want = Buffer.from(fileEncSha256);
+    if (hash.length !== want.length || !crypto.timingSafeEqual(hash, want)) return null;
+    const CHUNK = 64 * 1024;
+    const parts = [];
+    for (let start = 0; start < enc.length; start += CHUNK) {
+      const prev = start === 0 ? iv : enc.subarray(start - 16, start);
+      parts.push(crypto.createHmac("sha256", macKey).update(prev).update(enc.subarray(start, start + CHUNK)).digest().subarray(0, 10));
+    }
+    return Buffer.concat(parts);
+  } catch {
+    return null;
+  }
+}
+
+/** Canvas size from the WebP header (VP8X, VP8 or VP8L), or null. */
+function webpSize(webp) {
+  try {
+    const type = webp.subarray(12, 16).toString("ascii");
+    if (type === "VP8X") return { width: webp.readUIntLE(24, 3) + 1, height: webp.readUIntLE(27, 3) + 1 };
+    if (type === "VP8 ") return { width: webp.readUInt16LE(26) & 0x3fff, height: webp.readUInt16LE(28) & 0x3fff };
+    if (type === "VP8L") {
+      const b = webp.readUInt32LE(21);
+      return { width: (b & 0x3fff) + 1, height: ((b >> 14) & 0x3fff) + 1 };
+    }
+  } catch {}
+  return null;
+}
+
 function withTimeout(promise, ms, label) {
   let t;
   return Promise.race([promise, new Promise((_, rej) => { t = setTimeout(() => rej(new Error(`${label} timed out`)), ms); })])
@@ -243,12 +289,16 @@ export async function sendSoundSticker(sock, jid, webp, ogg, { seconds = 5, quot
   const animated = isAnimatedWebp(sticker);
   const [{ stickerMessage }, { audioMessage }] = await withTimeout(Promise.all([
     B.prepareWAMessageMedia({ sticker, isAnimated: animated }, { upload }),
-    B.prepareWAMessageMedia({ audio: ogg, mimetype: "audio/ogg; codecs=opus", ptt: false }, { upload }),
+    B.prepareWAMessageMedia({ audio: ogg, mimetype: "audio/ogg; codecs=opus", seconds: Math.max(1, Math.round(seconds)) }, { upload }),
   ]), timeoutMs, "sound sticker upload");
   audioMessage.mimetype = "audio/ogg; codecs=opus";
   delete audioMessage.ptt;
   audioMessage.seconds = Math.max(1, Math.round(seconds));
+  const sidecar = stickerAudioSidecar(ogg, audioMessage.mediaKey, audioMessage.fileEncSha256);
+  if (sidecar) audioMessage.streamingSidecar = sidecar;
   stickerMessage.isAnimated = animated;
+  const size = webpSize(sticker);
+  if (size && !stickerMessage.width) { stickerMessage.width = size.width; stickerMessage.height = size.height; }
   stickerMessage.audioMessage = audioMessage;
   if (quoted?.key) {
     stickerMessage.contextInfo = {

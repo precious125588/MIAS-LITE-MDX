@@ -22930,12 +22930,26 @@ cmd(['sticker', 's'], {
   }
   const _0x5dcf49 = _0x31b4d8['key']['remoteJid'];
   const _0x3db7bf = _0x226440['join']('\x20') || CONFIG["BOT_NAME"];
-  const _0x4dfe1c = await _0x583515["sendMessage"](_0x5dcf49, {
-    'text': "✨ *MIAS MDX Sticker*\n\n⬡ Downloading media...\n◻ Converting to sticker..."
-  }, {
-    'quoted': _0x31b4d8
-  });
-  const _0x1f4602 = _0x4dfe1c['key'];
+  try {
+    await react(_0x583515, _0x31b4d8, '🌀');
+  } catch {}
+  // The progress note must never stop the sticker: if it can't be sent, carry on
+  // without it (that used to end the command with no reply at all).
+  let _0x4dfe1c = null;
+  try {
+    _0x4dfe1c = await _0x583515["sendMessage"](_0x5dcf49, {
+      'text': "✨ *MIAS MDX Sticker*\n\n⬡ Downloading media...\n◻ Converting to sticker..."
+    }, {
+      'quoted': _0x31b4d8
+    });
+  } catch (_stkNoteErr) {
+    console["warn"]("[sticker] progress note failed:", _stkNoteErr?.["message"] || _stkNoteErr);
+  }
+  const _0x1f4602 = _0x4dfe1c?.['key'] || null;
+  const _stkEdit = async (_s, _j, _k, _t) => {
+    if (!_k) return;
+    try { await editMessage(_s, _j, _k, _t); } catch {}
+  };
   try {
     const _0x668711 = _0x16f32c || _0xe338fa;
     const _0x3cb434 = _0x16f32c ? "image" : "video";
@@ -22944,7 +22958,7 @@ cmd(['sticker', 's'], {
     for await (const _0x296ba2 of _0x5e0773) {
       _0x38d8b2 = Buffer["concat"]([_0x38d8b2, _0x296ba2]);
     }
-    await editMessage(_0x583515, _0x5dcf49, _0x1f4602, "✨ *MIAS MDX Sticker*\n\n⬢ Downloading media... ✅\n⬡ Converting to sticker...");
+    await _stkEdit(_0x583515, _0x5dcf49, _0x1f4602, "✨ *MIAS MDX Sticker*\n\n⬢ Downloading media... ✅\n⬡ Converting to sticker...");
     const _0xfe8577 = await createStickerFromBuffer(_0x38d8b2, {
       'mediaType': _0x16f32c?.["mimetype"] || (_0xe338fa ? "video/mp4" : "image/jpeg"),
       'pack': _0x3db7bf,
@@ -22953,7 +22967,7 @@ cmd(['sticker', 's'], {
       // skip the old in-file copy (it cost up to 3 extra ffmpeg runs).
       'sound': false
     });
-    await editMessage(_0x583515, _0x5dcf49, _0x1f4602, "✨ *MIAS MDX Sticker*\n\n⬢ Downloading media... ✅\n⬢ Converting to WebP... ✅\n⬡ Sending...");
+    await _stkEdit(_0x583515, _0x5dcf49, _0x1f4602, "✨ *MIAS MDX Sticker*\n\n⬢ Downloading media... ✅\n⬢ Converting to WebP... ✅\n⬡ Sending...");
     if (!Buffer['isBuffer'](_0xfe8577) || _0xfe8577["length"] < 0x40 || _0xfe8577["subarray"](0x0, 0x4)["toString"]("ascii") !== "RIFF" || _0xfe8577["subarray"](0x8, 0xc)["toString"]('ascii') !== 'WEBP') {
       throw new Error('sticker\x20encoder\x20returned\x20an\x20unreadable\x20file');
     }
@@ -22982,9 +22996,14 @@ cmd(['sticker', 's'], {
       });
     }
     const _stkHasSound = _stkNativeSound || !!(_0xe338fa && readStickerAudio(_0xfe8577));
-    await editMessage(_0x583515, _0x5dcf49, _0x1f4602, "✨ *MIAS MDX Sticker*\n\n⬢ Downloading media... ✅\n⬢ Converting to sticker... ✅\n\n✅ *Done!*" + (_stkNativeSound ? "\n🔊 Sound sticker sent — tap the sound icon on it to play. Reply " + CONFIG["PREFIX"] + "tomp4 to it to get a video with sound." : _stkSoundProblem ? "\n⚠️ Sent without sound: " + _stkSoundProblem : _stkHasSound ? "\n🔊 Sound saved inside the sticker. Reply " + CONFIG["PREFIX"] + "tomp4 to it to play it as a video with sound." : ""));
+    await _stkEdit(_0x583515, _0x5dcf49, _0x1f4602, "✨ *MIAS MDX Sticker*\n\n⬢ Downloading media... ✅\n⬢ Converting to sticker... ✅\n\n✅ *Done!*" + (_stkNativeSound ? "\n🔊 Sound sticker sent — tap the sound icon on it to play. Reply " + CONFIG["PREFIX"] + "tomp4 to it to get a video with sound." : _stkSoundProblem ? "\n⚠️ Sent without sound: " + _stkSoundProblem : _stkHasSound ? "\n🔊 Sound saved inside the sticker. Reply " + CONFIG["PREFIX"] + "tomp4 to it to play it as a video with sound." : ""));
+    try { await react(_0x583515, _0x31b4d8, '✅'); } catch {}
   } catch (_0x2eee5c) {
-    await editMessage(_0x583515, _0x5dcf49, _0x1f4602, "✨ *MIAS MDX Sticker*\n\n❌ Sticker failed: " + (_0x2eee5c?.["message"] || _0x2eee5c)["toString"]()["slice"](0x0, 0xf0) + "\n\n💡 Reply to a supported image or short video and try again.");
+    try { await react(_0x583515, _0x31b4d8, '❌'); } catch {}
+    if (!_0x1f4602) {
+      try { await sendReply(_0x583515, _0x31b4d8, "❌ Sticker failed: " + String(_0x2eee5c?.["message"] || _0x2eee5c).slice(0, 240)); } catch {}
+    }
+    await _stkEdit(_0x583515, _0x5dcf49, _0x1f4602, "✨ *MIAS MDX Sticker*\n\n❌ Sticker failed: " + (_0x2eee5c?.["message"] || _0x2eee5c)["toString"]()["slice"](0x0, 0xf0) + "\n\n💡 Reply to a supported image or short video and try again.");
   }
 });
 cmd("toimg", {
