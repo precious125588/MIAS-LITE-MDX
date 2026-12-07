@@ -12566,7 +12566,7 @@ const MENU_CATEGORIES = [{
 }, {
   'name': "UTILITY",
   'emoji': "🛠️",
-  'cmds': ["fakeid", "leakcheck", 'tempmail', 'checkmail', "readmail", "remind", "tourl", "litterbox", "timezone", 'tz', "countdown", 'cd', 'genpass', "password", 'pw', "pick", 'pm', 'pickmenu', "pmlist", "showmenu", "menulist", 'wc', "wordcount", 'charcount', "b64encode", 'encode64', "b64decode", "decode64"]
+  'cmds': ["fakeid", "leakcheck", 'tempmail', 'checkmail', "readmail", "remind", "tourl", "litterbox", "timezone", 'tz', "countdown", 'cd', 'genpass', "password", 'pw', 'pm', 'pickmenu', "pmlist", "showmenu", "menulist", 'wc', "wordcount", 'charcount', "b64encode", 'encode64', "b64decode", "decode64"]
 }, {
   'name': "WHATSAPP",
   'emoji': '📱',
@@ -33671,25 +33671,13 @@ async function __miasHandleBareNumberReply(_0x2a77fe, _0x41f8a8, _0x453fd3) {
   return ![];
 }
 cmd(["pick", 'p'], {
-  'desc': "Pick randomly from options (A|B|C) OR download adult search result N — .pick A|B|C  /  .pick <N>",
+  'desc': "Select result N from a list (adult search / TikTok quality / menu) — .pick <N>",
   'category': 'UTILITY'
 }, async (_0x42f953, _0x7e636, _0x298ad9) => {
   const _0x212ec1 = _0x7e636["key"]["remoteJid"];
   const _0x9b53f9 = _0x298ad9['join']('\x20')["trim"]();
   if (_0x9b53f9["includes"]('|')) {
-    const _0x1de3c1 = _0x9b53f9['split']('|')["map"](_0x12752e => _0x12752e['trim']())['filter'](Boolean);
-    if (_0x1de3c1['length'] < 0x2) {
-      await sendReply(_0x42f953, _0x7e636, "❌ Give at least 2 options separated by *|*\n" + CONFIG["PREFIX"] + "pick Yes | No | Maybe");
-      return;
-    }
-    const _0x1af68b = _0x1de3c1[Math['floor'](Math["random"]() * _0x1de3c1["length"])];
-    const _0x491838 = ["1️⃣", "2️⃣", "3️⃣", "4️⃣", "5️⃣", '6️⃣', "7️⃣", "8️⃣", "9️⃣", '🔟'];
-    let _0x262cc0 = "🎲 *Decision Maker*\n━━━━━━━━━━━━━━━━━━━━\n\n";
-    _0x1de3c1['forEach']((_0x3d5f8b, _0x38b019) => {
-      _0x262cc0 += (_0x491838[_0x38b019] || _0x38b019 + 0x1 + '.') + '\x20' + _0x3d5f8b + '\x0a';
-    });
-    _0x262cc0 += "\n🏆 *Chosen:* *" + _0x1af68b + '*';
-    await sendReply(_0x42f953, _0x7e636, _0x262cc0);
+    // Random-choice mode (.pick A|B|C) disabled by owner.
     return;
   }
   const _0x1f473b = parseInt(_0x298ad9[0x0] || '', 0xa);
