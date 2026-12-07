@@ -7,7 +7,8 @@ import crypto from 'crypto';
 import { execFileSync } from 'child_process';
 import * as B from '@whiskeysockets/baileys';
 import { createStickerFromBuffer } from '../lib/stickerMedia.js';
-import { findSoundSticker, toStickerOpus, sendSoundSticker, setStickerSoundHash, downloadMedia } from '../lib/soundSticker.js';
+import { findSoundSticker, findSoundStickerFor, canSendSoundStickers, toStickerOpus, sendSoundSticker, setStickerSoundHash, downloadMedia } from '../lib/soundSticker.js';
+import { withThreadCap, runProcess, MAX_JOBS } from '../lib/ffmpegRunner.js';
 import { convertToMp4 } from '../lib/videoTools.js';
 
 const { proto, getMediaKeys } = B;
@@ -85,8 +86,46 @@ test('commands are wired and keep their existing text', () => {
   const src = fs.readFileSync(new URL('../index.js', import.meta.url), 'utf8');
   assert.match(src, /from '\.\/lib\/soundSticker\.js'/);
   assert.match(src, /sendSoundSticker\(_0x583515, _0x5dcf49/, '.sticker sends sound stickers');
-  assert.match(src, /const _takeFound = findSoundSticker\(_0x4eb9fa\)/, '.take reads sound stickers');
+  assert.match(src, /const _takeFound = findSoundStickerFor\(_0x4eb9fa, _takeCtx\?\.\["stanzaId"\]\)/, '.take reads sound stickers (and falls back to the stored original)');
+  assert.match(src, /findSoundStickerFor\(\{ 'stickerMessage': _0x57eb3c \}, _0x19d4de\?\.\["stanzaId"\]\)/, '.tomp4 falls back to the stored original');
+  assert.ok(src.includes('_0x4ce8e5[0x8] = _0x4ce8e5[0x8] | 0x8'), '.take sets the VP8X EXIF flag in the flags byte');
   assert.match(src, /'soundPath': _tomp4Sound/, '.tomp4 passes the sound');
   assert.ok(src.includes('Reply to a sticker with *'));
   assert.ok(src.includes('Sound saved inside the sticker. Reply '));
+});
+
+test('installed Baileys really sends sound stickers as media (not dropped as text)', () => {
+  assert.equal(canSendSoundStickers(B), true, 'normalizeMessageContent must unwrap audioStickerMessage');
+  const pkg = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+  assert.match(pkg.dependencies['@whiskeysockets/baileys'], /@0\.4\.([4-9]|\d{2,})/, 'mias must pin @itsliaaa/baileys >= 0.4.4');
+  const old = { normalizeMessageContent: (m) => m, prepareWAMessageMedia: () => {}, generateWAMessageFromContent: () => {} };
+  assert.equal(canSendSoundStickers(old), false);
+});
+
+test('sendSoundSticker refuses an old Baileys instead of sending a message WhatsApp drops', async () => {
+  const old = { ...B, normalizeMessageContent: (m) => m };
+  await assert.rejects(sendSoundSticker(sock, 'x@s.whatsapp.net', Buffer.from('RIFF0000WEBPVP8 '), Buffer.alloc(300), { baileys: old }), /too old/);
+});
+
+test('findSoundStickerFor gets the sound from the stored original when the quote lost it', () => {
+  const store = new Map();
+  store.set('ABC', { audioStickerMessage: { message: { stickerMessage: { url: 's', mediaKey: Buffer.alloc(32, 1), audioMessage: { url: 'a', mediaKey: Buffer.alloc(32, 2) } } } }, _jid: 'x' });
+  const r = findSoundStickerFor({ stickerMessage: { url: 's', mediaKey: Buffer.alloc(32, 1) } }, 'ABC', store);
+  assert.ok(r.sticker && r.audio && r.audio.url === 'a');
+  const none = findSoundStickerFor({ stickerMessage: { url: 's' } }, 'NOPE', store);
+  assert.ok(none.sticker && !none.audio);
+});
+
+test('ffmpeg runner caps threads only when there is an output and limits parallel jobs', async () => {
+  assert.deepEqual(withThreadCap(['-y', '-i', 'in.mp4', '-c:v', 'libx264', 'out.mp4'], 2), ['-y', '-i', 'in.mp4', '-c:v', 'libx264', '-threads', '2', 'out.mp4']);
+  assert.deepEqual(withThreadCap(['-hide_banner', '-i', 'probe.mp4'], 2), ['-hide_banner', '-i', 'probe.mp4']);
+  assert.deepEqual(withThreadCap(['-i', 'a', '-threads', '4', 'o'], 2), ['-i', 'a', '-threads', '4', 'o']);
+  assert.deepEqual(withThreadCap(['-i', 'a', '-f', 'null', '-'], 2), ['-i', 'a', '-f', 'null', '-']);
+  // all six started their promise at once, but only MAX_JOBS processes may be alive together
+  const alive = [];
+  const watch = setInterval(() => { try { alive.push(Number(execFileSync('sh', ['-c', "ps -C sleep -o stat=,args= | grep 0.31 | grep -vc '^Z' || true"]).toString().trim()) || 0); } catch {} }, 50);
+  await Promise.all(Array.from({ length: 6 }, () => runProcess('sleep', ['0.31'])));
+  clearInterval(watch);
+  assert.ok(Math.max(0, ...alive) >= 1, 'watcher saw the jobs');
+  assert.ok(Math.max(0, ...alive) <= MAX_JOBS, 'at most ' + MAX_JOBS + ' jobs at once, saw ' + Math.max(0, ...alive));
 });

@@ -9,6 +9,7 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 import { spawn } from "child_process";
+import { runChecked } from "./ffmpegRunner.js";
 
 const MAX_VIDEO_SECONDS = 6;
 const MAX_VIDEO_FPS = 10;
@@ -86,16 +87,7 @@ function attachStickerAudio(buffer, audio) {
 
 async function runFfmpegArgs(args) {
   const binary = await ffmpegPath();
-  await new Promise((resolve, reject) => {
-    const child = spawn(binary, ["-hide_banner", "-loglevel", "error", "-y", ...args], { stdio: ["ignore", "ignore", "pipe"] });
-    let stderr = "";
-    child.stderr.on("data", chunk => { stderr += chunk.toString(); });
-    child.once("error", reject);
-    child.once("close", code => {
-      if (code === 0) return resolve();
-      reject(new Error(stderr.trim() || `ffmpeg exited with code ${code}`));
-    });
-  });
+  await runChecked(binary, ["-hide_banner", "-loglevel", "error", "-y", ...args], { timeoutMs: 120000, captureStdout: false });
 }
 
 // The first `seconds` of the video's sound as mono AAC/ADTS, or null when the
@@ -195,16 +187,7 @@ async function runFfmpeg(input, output, { animated, fps = MAX_VIDEO_FPS, seconds
   }
   args.push("-f", "webp", output);
 
-  await new Promise((resolve, reject) => {
-    const child = spawn(binary, args, { stdio: ["ignore", "ignore", "pipe"] });
-    let stderr = "";
-    child.stderr.on("data", chunk => { stderr += chunk.toString(); });
-    child.once("error", reject);
-    child.once("close", code => {
-      if (code === 0) return resolve();
-      reject(new Error(stderr.trim() || `ffmpeg exited with code ${code}`));
-    });
-  });
+  await runChecked(binary, args, { timeoutMs: 180000, captureStdout: false });
 }
 
 async function addMetadata(buffer, pack, author) {

@@ -186,7 +186,7 @@ import _0x7046fb from './api.js';
 import { dcGet, dcPost, dcRequest, dcGetBinary, extractDcSpotify, extractDcTiktok, extractDcPlay } from './davidcyril.js';
 import { initKevdraPatches, applyKevdraToSock, stopWatchdog, kevdraMessageHook, isForcePrivateEnabled, setForcePrivate, setAutoDownloadMode, getAutoDownloadMode, stickerSetCmd, stickerDelCmd, stickerGetCmd, stickerListCmds, stickerCmdCount, getStickerHash } from './lib/miasPatches.js';
 import { createStickerFromBuffer, readStickerAudio } from './lib/stickerMedia.js';
-import { findSoundSticker, toStickerOpus, sendSoundSticker, downloadMedia as __soundStickerDownload } from './lib/soundSticker.js';
+import { findSoundSticker, findSoundStickerFor, toStickerOpus, sendSoundSticker, downloadMedia as __soundStickerDownload } from './lib/soundSticker.js';
 import { ORIGINAL_PHASE1_QUOTES, canonicalMenuEntries, activeMenuCategories, resolveMenuCategory, formatMenuCategory, boldCommand, quoteSection, createMenuQuoteSelector, menuReaction, installMenuCategoryPolicy, deliverMenuCaption, withJustXFooter } from './lib/premiumMenus.js';
 import { detectHostEnvironment } from './lib/hostDetect.cjs';
 import { installHandlerGlobals, updateHandlerSock } from './handlers/globals.js';
@@ -22220,9 +22220,11 @@ cmd("take", {
   'desc': "Rename sticker — .take <name> | <author>",
   'category': 'TOOLS'
 }, async (_0x279783, _0x4f0acd, _0x2efa0a) => {
-  const _0x4eb9fa = _0x4f0acd['message']?.["extendedTextMessage"]?.["contextInfo"]?.['quotedMessage'];
+  const _takeCtx = _0x4f0acd['message']?.["extendedTextMessage"]?.["contextInfo"];
+  const _0x4eb9fa = _takeCtx?.['quotedMessage'];
   // Also finds stickers inside a sound sticker (audioStickerMessage) or other wrappers.
-  const _takeFound = findSoundSticker(_0x4eb9fa);
+  // If the quote came without the sound, the original message is looked up by its id.
+  const _takeFound = findSoundStickerFor(_0x4eb9fa, _takeCtx?.["stanzaId"]);
   const _0x12bab5 = _takeFound.sticker;
   if (!_0x12bab5) {
     await sendReply(_0x279783, _0x4f0acd, '❌\x20Reply\x20to\x20a\x20sticker\x20with\x20' + CONFIG["PREFIX"] + "take\n\n" + ("Usage: " + CONFIG["PREFIX"] + "take <pack name> | <author>\n") + "Default: pack = your username, author = MIAS MDX · bot name");
@@ -22272,7 +22274,8 @@ cmd("take", {
           const _0x4859f5 = _0xb74938 + 0x8 + _0x2f1891 + _0x2f1891 % 0x2;
           if (_0x3e5b47 === "VP8X") {
             const _0x4ce8e5 = Buffer['from'](_0x192a3a["slice"](_0xb74938, _0x4859f5));
-            _0x4ce8e5[0x4] = _0x4ce8e5[0x4] | 0x8;
+            // VP8X flags live right after the 8-byte chunk header; 0x08 = "has EXIF".
+            _0x4ce8e5[0x8] = _0x4ce8e5[0x8] | 0x8;
             _0x336fb9["push"](_0x4ce8e5);
           } else if (_0x3e5b47 === "MSND") {
             // Sound sticker: keep its audio chunk so the taken sticker still has its sound.
@@ -22304,21 +22307,28 @@ cmd("take", {
     }
     // Sound sticker: resend it with the same sound so the taken copy still plays.
     let _takeSent = false;
+    let _takeSoundProblem = '';
     if (_takeFound.audio) {
       try {
         const _takeOgg = await __soundStickerDownload(_takeFound.audio, "audio");
         if (_takeOgg && _takeOgg["length"] >= 0xc8) {
-          await sendSoundSticker(_0x279783, _0x4f0acd["key"]["remoteJid"], _0x47a61e, _takeOgg, { 'seconds': Number(_takeFound.audio["seconds"]) || 0x5 });
+          await sendSoundSticker(_0x279783, _0x4f0acd["key"]["remoteJid"], _0x47a61e, _takeOgg, { 'seconds': Number(_takeFound.audio["seconds"]) || 0x5, 'quoted': _0x4f0acd });
           _takeSent = true;
+        } else {
+          _takeSoundProblem = "the sound came back empty";
         }
       } catch (_takeSoundErr) {
-        console["warn"]("[take] sound sticker failed, sending a plain sticker:", _takeSoundErr?.["message"] || _takeSoundErr);
+        _takeSoundProblem = String(_takeSoundErr?.["message"] || _takeSoundErr).slice(0, 160);
+        console["warn"]("[take] sound sticker failed, sending a plain sticker:", _takeSoundProblem);
       }
     }
     if (!_takeSent) {
       await _0x279783["sendMessage"](_0x4f0acd["key"]["remoteJid"], {
         'sticker': _0x47a61e
       });
+      if (_takeSoundProblem) {
+        await sendReply(_0x279783, _0x4f0acd, "⚠️ Sticker renamed, but I couldn't keep its sound: " + _takeSoundProblem);
+      }
     }
   } catch (_0x501ae5) {
     await sendReply(_0x279783, _0x4f0acd, '❌\x20Take\x20failed:\x20' + _0x501ae5["message"]);
@@ -22883,6 +22893,7 @@ cmd(['sticker', 's'], {
     // Video with sound: send a real WhatsApp sound sticker (tap to play). If that
     // can't be sent, fall back to the plain sticker exactly as before.
     let _stkNativeSound = false;
+    let _stkSoundProblem = '';
     if (_0xe338fa) {
       try {
         const _stkSound = await toStickerOpus(_0x38d8b2, { 'ext': 'mp4' });
@@ -22891,7 +22902,8 @@ cmd(['sticker', 's'], {
           _stkNativeSound = true;
         }
       } catch (_stkSoundErr) {
-        console["warn"]("[sticker] sound sticker failed, sending a plain sticker:", _stkSoundErr?.["message"] || _stkSoundErr);
+        _stkSoundProblem = String(_stkSoundErr?.["message"] || _stkSoundErr).slice(0, 160);
+        console["warn"]("[sticker] sound sticker failed, sending a plain sticker:", _stkSoundProblem);
       }
     }
     if (!_stkNativeSound) {
@@ -22903,7 +22915,7 @@ cmd(['sticker', 's'], {
       });
     }
     const _stkHasSound = _stkNativeSound || !!(_0xe338fa && readStickerAudio(_0xfe8577));
-    await editMessage(_0x583515, _0x5dcf49, _0x1f4602, "✨ *MIAS MDX Sticker*\n\n⬢ Downloading media... ✅\n⬢ Converting to sticker... ✅\n\n✅ *Done!*" + (_stkHasSound ? "\n🔊 Sound saved inside the sticker. Reply " + CONFIG["PREFIX"] + "tomp4 to it to play it as a video with sound." : ""));
+    await editMessage(_0x583515, _0x5dcf49, _0x1f4602, "✨ *MIAS MDX Sticker*\n\n⬢ Downloading media... ✅\n⬢ Converting to sticker... ✅\n\n✅ *Done!*" + (_stkNativeSound ? "\n🔊 Sound sticker sent — tap the sound icon on it to play. Reply " + CONFIG["PREFIX"] + "tomp4 to it to get a video with sound." : _stkSoundProblem ? "\n⚠️ Sent without sound: " + _stkSoundProblem : _stkHasSound ? "\n🔊 Sound saved inside the sticker. Reply " + CONFIG["PREFIX"] + "tomp4 to it to play it as a video with sound." : ""));
   } catch (_0x2eee5c) {
     await editMessage(_0x583515, _0x5dcf49, _0x1f4602, "✨ *MIAS MDX Sticker*\n\n❌ Sticker failed: " + (_0x2eee5c?.["message"] || _0x2eee5c)["toString"]()["slice"](0x0, 0xf0) + "\n\n💡 Reply to a supported image or short video and try again.");
   }
@@ -63795,7 +63807,7 @@ try {
       const _0x36722e = _0x57eb3c ? "sticker" : _0x2c5d8e ? "image" : _0x51e33f ? "audio" : "video";
       // Sound sticker: fetch its sound so the MP4 plays with it.
       let _tomp4Sound = null;
-      const _tomp4StickerAudio = _0x57eb3c ? findSoundSticker({ 'stickerMessage': _0x57eb3c }).audio : null;
+      const _tomp4StickerAudio = _0x57eb3c ? findSoundStickerFor({ 'stickerMessage': _0x57eb3c }, _0x19d4de?.["stanzaId"]).audio : null;
       if (_tomp4StickerAudio) {
         try {
           const _tomp4Ogg = await Promise["race"]([__soundStickerDownload(_tomp4StickerAudio, "audio"), new Promise((_r, _j) => setTimeout(() => _j(new Error("sound download timed out")), 0xea60))]);

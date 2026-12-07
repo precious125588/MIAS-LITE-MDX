@@ -1,7 +1,7 @@
 // videoTools.js — shared ffmpeg helpers for .tomp4, .split and .remux.
 // Everything is stream-copy first (no re-encode) and every ffmpeg run has a
 // hard timeout that kills the process, so a conversion can never hang forever.
-import { spawn } from "child_process";
+import { runProcess } from "./ffmpegRunner.js";
 import { createRequire } from "module";
 import fs from "fs";
 import path from "path";
@@ -26,26 +26,10 @@ export function resolveFfmpeg() {
 const lastLine = (text) => String(text || "").trim().split("\n").filter(Boolean).pop() || "";
 
 // Runs a binary and collects stderr+stdout. Never rejects on a non-zero exit
-// (ffmpeg -i exits 1 when it only probes), only on spawn failure or timeout.
+// (ffmpeg -i exits 1 when it only probes), only on start failure or timeout.
+// Goes through ffmpegRunner so jobs are queued and "spawn EAGAIN" is retried.
 function runCapture(bin, args, timeoutMs) {
-  return new Promise((resolve, reject) => {
-    let out = "";
-    let child;
-    try {
-      child = spawn(bin, args, { stdio: ["ignore", "pipe", "pipe"] });
-    } catch (e) { return reject(e); }
-    const timer = setTimeout(() => {
-      try { child.kill("SIGKILL"); } catch {}
-      const e = new Error("ffmpeg timed out");
-      e.code = "ETIMEDOUT";
-      reject(e);
-    }, timeoutMs);
-    const onData = (d) => { out = (out + d.toString()).slice(-16000); };
-    child.stdout.on("data", onData);
-    child.stderr.on("data", onData);
-    child.on("error", (e) => { clearTimeout(timer); reject(e); });
-    child.on("close", (code, signal) => { clearTimeout(timer); resolve({ code, signal, out }); });
-  });
+  return runProcess(bin, args, { timeoutMs, maxOutput: 16000 });
 }
 
 // Runs ffmpeg for real output. Rejects with the last ffmpeg error line.

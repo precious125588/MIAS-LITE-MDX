@@ -7,15 +7,17 @@
  *     .message.stickerMessage            -> the animated WebP
  *     .message.stickerMessage.audioMessage (field 26) -> Ogg/Opus voice clip
  * The WebP's EXIF JSON also carries "sound-sha256" (base64 SHA-256 of the plain
- * Ogg file) so WhatsApp can match the two. The bot's Baileys build already knows
- * both proto fields, so no proto patching is needed.
+ * Ogg file) so WhatsApp can match the two. Baileys knows both proto fields, so no
+ * proto patching is needed — but it must be @itsliaaa/baileys 0.4.4 or newer:
+ * older builds don't unwrap audioStickerMessage when sending, so the stanza goes
+ * out as a "text" message without a media type and WhatsApp silently drops it.
  */
 import fs from "fs";
 import os from "os";
 import path from "path";
 import crypto from "crypto";
-import { spawn } from "child_process";
 import { isWebp, isAnimatedWebp, attachStickerAudio } from "./stickerMedia.js";
+import { runChecked } from "./ffmpegRunner.js";
 
 export const SOUND_STICKER_MAX_SECONDS = 30;
 
@@ -48,8 +50,50 @@ export function findSoundSticker(message) {
   return { sticker: null, audio: null };
 }
 
+function hasMediaRef(m) {
+  return !!(m && (m.mediaKey || m.directPath || m.url));
+}
+
+/**
+ * Same as findSoundSticker, but when the quoted copy came without its sound
+ * (quotes can drop it) it looks the original message up in the bot's message
+ * store by the quoted message id.
+ */
+export function findSoundStickerFor(quotedMessage, stanzaId, store = globalThis._msgStore) {
+  const found = findSoundSticker(quotedMessage);
+  if (found.audio || !stanzaId || !store || typeof store.get !== "function") return found;
+  try {
+    const stored = store.get(String(stanzaId));
+    if (!stored) return found;
+    const original = findSoundSticker(stored);
+    if (original.audio && hasMediaRef(original.audio)) {
+      return { sticker: found.sticker && hasMediaRef(found.sticker) ? found.sticker : original.sticker, audio: original.audio };
+    }
+    if (!found.sticker && original.sticker) return original;
+  } catch {}
+  return found;
+}
+
+/** Media keys can come back from storage as base64 strings or {__buf} objects. */
+function normalizeMediaKeyValue(key) {
+  if (!key) return key;
+  if (Buffer.isBuffer(key)) return key;
+  if (key instanceof Uint8Array) return Buffer.from(key);
+  if (typeof key === "string") return Buffer.from(key, "base64");
+  if (typeof key === "object") {
+    if (typeof key.__buf === "string") return Buffer.from(key.__buf, "base64");
+    if (key.type === "Buffer" && Array.isArray(key.data)) return Buffer.from(key.data);
+    const vals = Object.keys(key).filter((k) => /^\d+$/.test(k)).sort((a, b) => a - b).map((k) => key[k]);
+    if (vals.length) return Buffer.from(vals);
+  }
+  return key;
+}
+
 export async function downloadMedia(media, type, baileys) {
   const { downloadContentFromMessage } = baileysLib(baileys);
+  if (media && media.mediaKey && !Buffer.isBuffer(media.mediaKey)) {
+    media = { ...media, mediaKey: normalizeMediaKeyValue(media.mediaKey) };
+  }
   const stream = await downloadContentFromMessage(media, type);
   const chunks = [];
   for await (const chunk of stream) chunks.push(chunk);
@@ -68,18 +112,10 @@ async function ffmpegBinary() {
   return "ffmpeg";
 }
 
-function run(bin, args, timeoutMs = 90000) {
-  return new Promise((resolve, reject) => {
-    const child = spawn(bin, args, { stdio: ["ignore", "ignore", "pipe"] });
-    let stderr = "";
-    child.stderr.on("data", (c) => { stderr += c.toString(); if (stderr.length > 20000) stderr = stderr.slice(-20000); });
-    const t = setTimeout(() => { try { child.kill("SIGKILL"); } catch {} reject(new Error("ffmpeg timed out")); }, timeoutMs);
-    child.once("error", (e) => { clearTimeout(t); reject(e); });
-    child.once("close", (code) => {
-      clearTimeout(t);
-      code === 0 ? resolve(stderr) : reject(new Error(stderr.trim().split("\n").pop() || `ffmpeg exited with code ${code}`));
-    });
-  });
+async function run(bin, args, timeoutMs = 90000) {
+  // Queued + retried on "spawn EAGAIN" (see ffmpegRunner.js). Resolves with stderr.
+  const res = await runChecked(bin, args, { timeoutMs, captureStdout: false });
+  return res.out;
 }
 
 /**
@@ -161,6 +197,20 @@ export function setStickerSoundHash(webp, soundSha256B64) {
   }
 }
 
+/**
+ * True when Baileys unwraps audioStickerMessage while sending. Without that the
+ * message is sent as type "text" with no media type and WhatsApp drops it.
+ */
+export function canSendSoundStickers(baileys) {
+  const B = baileysLib(baileys);
+  try {
+    const inner = B.normalizeMessageContent?.({ audioStickerMessage: { message: { stickerMessage: { isAnimated: true } } } });
+    return !!inner?.stickerMessage;
+  } catch {
+    return false;
+  }
+}
+
 function withTimeout(promise, ms, label) {
   let t;
   return Promise.race([promise, new Promise((_, rej) => { t = setTimeout(() => rej(new Error(`${label} timed out`)), ms); })])
@@ -174,6 +224,7 @@ function withTimeout(promise, ms, label) {
 export async function sendSoundSticker(sock, jid, webp, ogg, { seconds = 5, quoted, baileys, timeoutMs = 90000 } = {}) {
   const B = baileysLib(baileys);
   if (!B.prepareWAMessageMedia || !B.generateWAMessageFromContent) throw new Error("this Baileys build cannot send sound stickers");
+  if (!canSendSoundStickers(B)) throw new Error("this Baileys build is too old for sound stickers (needs @itsliaaa/baileys 0.4.4 or newer)");
   if (!isWebp(webp)) throw new Error("sticker is not a WebP");
   if (!Buffer.isBuffer(ogg) || ogg.length < 200) throw new Error("sound is empty");
   const clean = attachStickerAudio(webp, null); // drop the old private MSND chunk; the sound travels natively now
