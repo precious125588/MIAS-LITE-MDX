@@ -5562,13 +5562,6 @@ async function connectToWA(_0x4ec381 = ![]) {
             } catch {}
             try {
               const _0x2a4a0d = getContextInfo(_0x1b3ecb);
-              if (_0x2a4a0d?.["stanzaId"] && globalThis.__fdroidReplyMap?.has(_0x2a4a0d["stanzaId"]) && typeof globalThis.__fdroidHandleListReply === "function") {
-                const _fdReplyText = String((typeof getBody === "function" ? getBody(_0x1b3ecb) : '') || _0x135b10 || '').trim();
-                if (/^[.\/!#]?\s*(?:\d{1,2}|[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)+)$/.test(_fdReplyText)) {
-                  globalThis.__fdroidHandleListReply(_0x5ec14e, _0x1b3ecb, _0x2a4a0d["stanzaId"], _fdReplyText).catch(_e => console.warn("[fdroid] reply hook:", _e?.message || _e));
-                  return;
-                }
-              }
               if (!_0x1b3ecb["key"]["fromMe"] && _0x2a4a0d?.["stanzaId"]) {
                 const _0x572bb8 = /^(v|video|vid|playvid|playvideo)$/i["test"](String(_0x135b10 || '')["trim"]());
                 if (_0x572bb8 && _playVideoMap["has"](_0x2a4a0d['stanzaId'])) {
@@ -41819,14 +41812,11 @@ cmd(["htmlencrypt", "htmlenc", "htmlobfuscate"], {
   await react(_0x1c38b5, _0x10ade7, '✅');
 });
 // ── F-Droid ────────────────────────────────────────────────────────────────
-// .fsearch <name>  → numbered list with package IDs; quote it with a number or an ID to download.
-// .fdroid <name | F-Droid link | package id> → downloads the matching app directly.
+// .fdroid <name | F-Droid link | package id> → downloads the best-matching app and sends only the APK.
 // Sources: Prexzy (/tools/fdroidsearch, /search/fdroid, /search/fdroid-detail, /tools/fdroidpackage)
-// with fallback to F-Droid's own search + package API. APKs stream to a temp file on disk,
-// which is deleted after sending or on failure.
+// with fallback to F-Droid's own search + package API. The APK streams to a temp folder that is
+// removed after sending or on failure.
 const __fdroidUA = { 'User-Agent': 'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Mobile Safari/537.36' };
-globalThis.__fdroidReplyMap = globalThis.__fdroidReplyMap || new Map(); // list message id -> { at, items }
-const __FDROID_LIST_TTL = 0x1b7740; // 30 minutes
 function __fdroidPkgFromText(_t) {
   const _s = String(_t || '').trim();
   const _m = _s.match(/f-droid\.org\/(?:[a-z]{2}(?:[-_][A-Za-z]{2,4})?\/)?packages\/([A-Za-z0-9_.]+)/i)
@@ -41962,144 +41952,57 @@ async function __fdroidDetails(_pkg) {
   if (_info.author) _info.author = String(_info.author).replace(/^\s*(?:author|penulis)\s*:\s*/i, '').trim();
   return (_info.apk || _info.name) ? _info : null;
 }
-// Sends the info card + APK for a package. Returns true when the APK was delivered.
+// Downloads the APK for a package to a temp file and sends it as a document named after the app.
+// Throws an Error with a user-facing message on failure. The temp folder is always removed.
 async function __fdroidDeliver(_sock, _msg, _pkg) {
   const _jid = _msg['key']['remoteJid'];
   const _info = await __fdroidDetails(_pkg);
-  if (!_info) {
-    await sendReply(_sock, _msg, '❌ *' + _pkg + '* was not found on F-Droid.');
-    return false;
-  }
-  let _cap = '📱 *' + (_info.name || _pkg) + '*\n📦 ' + _pkg;
-  if (_info.version) _cap += '\n🏷️ Version: ' + _info.version;
-  if (_info.size) _cap += '\n💾 Size: ' + _info.size;
-  if (_info.license) _cap += '\n⚖️ License: ' + _info.license;
-  if (_info.author) _cap += '\n👤 ' + _info.author;
-  if (_info.summary) _cap += '\n\n📝 ' + __fdroidClean(_info.summary, 0xc8);
-  if (_info.source) _cap += '\n💻 ' + _info.source;
-  _cap += '\n🔗 ' + _info.page;
-  let _sentCard = false;
-  if (_info.icon && !/ic_repo_app_default/.test(_info.icon)) {
-    try {
-      await _sock.sendMessage(_jid, { 'image': { 'url': _info.icon }, 'caption': _cap }, { 'quoted': _msg });
-      _sentCard = true;
-    } catch (_e) { console.warn('[fdroid] icon send failed:', _e?.message || _e); }
-  }
-  if (!_sentCard) await sendReply(_sock, _msg, _cap);
-  if (!_info.apk) {
-    await sendReply(_sock, _msg, '❌ No downloadable APK is listed for this app. Open: ' + _info.page);
-    return false;
-  }
-  await react(_sock, _msg, '⏳');
+  if (!_info) throw Object.assign(new Error('"' + _pkg + '" was not found on F-Droid.'), { 'fdUser': true });
+  if (!_info.apk) throw Object.assign(new Error((_info.name || _pkg) + ' has no downloadable APK on F-Droid.'), { 'fdUser': true });
   const _fs = require('fs'), _os = require('os'), _path = require('path');
   const _limit = 2000 * 1024 * 1024;
-  const _safe = String(_info.name || _pkg).replace(/[\\/:*?"<>|]+/g, '').replace(/\s+/g, ' ').trim().slice(0, 0x3c) || _pkg;
+  const _name = String(_info.name || _pkg).replace(/[\\/:*?"<>|]+/g, '').replace(/\s+/g, ' ').trim().slice(0, 0x3c) || _pkg;
   let _dir = null;
   try {
     _dir = await _fs.promises.mkdtemp(_path.join(_os.tmpdir(), 'fdroid-'));
     const _file = _path.join(_dir, _pkg + '.apk');
-    const _res = await _0x4a8c7e.get(_info.apk, { 'responseType': 'stream', 'timeout': 0x927c0, 'maxRedirects': 5, 'headers': __fdroidUA });
+    let _res;
+    try {
+      _res = await _0x4a8c7e.get(_info.apk, { 'responseType': 'stream', 'timeout': 0x927c0, 'maxRedirects': 5, 'headers': __fdroidUA });
+    } catch (_e) {
+      throw Object.assign(new Error('Could not download ' + _name + ' from F-Droid (' + (_e?.response?.status ? 'HTTP ' + _e.response.status : (_e?.code || _e?.message || 'network error')) + ').'), { 'fdUser': true });
+    }
     const _len = parseInt(_res.headers?.['content-length'] || '0', 0xa) || 0;
     if (_len > _limit) {
       _res.data.destroy();
-      throw Object.assign(new Error('too large'), { 'code': 'FD_TOO_LARGE' });
+      throw Object.assign(new Error(_name + ' is larger than WhatsApp\'s 2 GB limit.'), { 'fdUser': true });
     }
     await new Promise((_ok, _bad) => {
       const _w = _fs.createWriteStream(_file);
       let _got = 0;
-      _res.data.on('data', _c => { _got += _c.length; if (_got > _limit) _res.data.destroy(Object.assign(new Error('too large'), { 'code': 'FD_TOO_LARGE' })); });
+      _res.data.on('data', _c => { _got += _c.length; if (_got > _limit) _res.data.destroy(Object.assign(new Error(_name + ' is larger than WhatsApp\'s 2 GB limit.'), { 'fdUser': true })); });
       _res.data.on('error', _e => { _w.destroy(); _bad(_e); });
       _w.on('error', _bad);
       _w.on('finish', _ok);
       _res.data.pipe(_w);
     });
     const _st = await _fs.promises.stat(_file);
-    if (_st.size < 0x2800) throw new Error('download too small (' + _st.size + ' bytes)');
-    await _sock.sendMessage(_jid, {
-      'document': { 'url': _file },
-      'mimetype': 'application/vnd.android.package-archive',
-      'fileName': _safe + (_info.version ? ' v' + String(_info.version).replace(/[^\w.\-]+/g, '') : '') + '.apk',
-      'caption': '✅ ' + _safe + (_info.version ? ' v' + _info.version : '') + ' (F-Droid)'
-    }, { 'quoted': _msg });
-    return true;
-  } catch (_e) {
-    console.warn('[fdroid] apk failed:', _e?.message || _e);
-    await sendReply(_sock, _msg, _e?.code === 'FD_TOO_LARGE'
-      ? '❌ This APK is over WhatsApp\'s 2 GB limit. Download it here: ' + _info.apk
-      : '❌ Couldn\'t send the APK right now. Direct download: ' + _info.apk);
-    return false;
+    if (_st.size < 0x2800) throw Object.assign(new Error('F-Droid returned a broken file for ' + _name + '.'), { 'fdUser': true });
+    try {
+      await _sock.sendMessage(_jid, {
+        'document': { 'url': _file },
+        'mimetype': 'application/vnd.android.package-archive',
+        'fileName': _name + '.apk',
+        'caption': _name
+      }, { 'quoted': _msg });
+    } catch (_e) {
+      throw Object.assign(new Error('WhatsApp rejected the upload of ' + _name + ' (' + (_e?.message || 'send failed') + ').'), { 'fdUser': true });
+    }
+    return _name;
   } finally {
     if (_dir) await _fs.promises.rm(_dir, { 'recursive': true, 'force': true }).catch(() => {});
   }
 }
-// Called from the message handler when someone quotes an .fsearch list with a number or package id.
-globalThis.__fdroidHandleListReply = async function (_sock, _msg, _quotedId, _text) {
-  const _entry = globalThis.__fdroidReplyMap.get(_quotedId);
-  if (!_entry || Date.now() - _entry.at > __FDROID_LIST_TTL) return false;
-  const _t = String(_text || '').trim().replace(/^[.\/!#]\s*/, '');
-  let _pkg = null;
-  if (/^\d{1,2}$/.test(_t)) {
-    const _it = _entry.items[parseInt(_t, 0xa) - 1];
-    if (!_it) {
-      await react(_sock, _msg, '❌');
-      await sendReply(_sock, _msg, '❌ Pick a number from 1 to ' + _entry.items.length + '.');
-      return true;
-    }
-    _pkg = _it.pkg;
-  } else {
-    _pkg = __fdroidPkgFromText(_t);
-    if (!_pkg) return false;
-  }
-  await react(_sock, _msg, '📱');
-  try {
-    const _ok = await __fdroidDeliver(_sock, _msg, _pkg);
-    await react(_sock, _msg, _ok ? '✅' : '❌');
-  } catch (_e) {
-    console.warn('[fdroid] list reply failed:', _e?.message || _e);
-    await sendReply(_sock, _msg, '❌ F-Droid is not responding right now. Try again in a moment.');
-    await react(_sock, _msg, '❌');
-  }
-  return true;
-};
-cmd(["fsearch", "fdroidsearch"], {
-  'desc': "Search F-Droid apps — .fsearch <app name>, then quote the list with a number or package id",
-  'category': "SEARCH"
-}, async (_fsSock, _fsMsg, _fsArgs) => {
-  const _q = _fsArgs["join"]('\x20').trim();
-  const _P = CONFIG["PREFIX"];
-  if (!_q) {
-    await sendReply(_fsSock, _fsMsg, '🔎 *F-Droid Search*\n\nUsage: ' + _P + 'fsearch <app name>\nExample: ' + _P + 'fsearch NewPipe\n\nThen quote the list with a number (1, 2…) or a package id to download.');
-    return;
-  }
-  await react(_fsSock, _fsMsg, '🔎');
-  try {
-    const _items = (await __fdroidSearch(_q)).slice(0, 0xf);
-    if (!_items.length) {
-      await sendReply(_fsSock, _fsMsg, '❌ No F-Droid apps found for *"' + _q + '"*.');
-      await react(_fsSock, _fsMsg, '❌');
-      return;
-    }
-    let _txt = '🔎 *F-Droid: "' + _q + '"*\n\n';
-    _items.forEach((_a, _i) => {
-      _txt += (_i + 1) + '. *' + _a.name + '*\n   🆔 ' + _a.pkg + '\n';
-      if (_a.summary) _txt += '   📝 ' + __fdroidClean(_a.summary, 0x64) + '\n';
-      _txt += '\n';
-    });
-    _txt += '⬇️ *Quote this message* with a number (e.g. 1) or an app ID to download.';
-    const _sent = await _fsSock.sendMessage(_fsMsg['key']['remoteJid'], { 'text': _txt }, { 'quoted': _fsMsg });
-    const _id = _sent?.['key']?.['id'];
-    if (_id) {
-      const _map = globalThis.__fdroidReplyMap;
-      _map.set(_id, { 'at': Date.now(), 'items': _items });
-      for (const [_k, _v] of _map) { if (Date.now() - _v.at > __FDROID_LIST_TTL || _map.size > 0xc8) _map.delete(_k); else break; }
-    }
-    await react(_fsSock, _fsMsg, '✅');
-  } catch (_err) {
-    console.warn('[fsearch] failed:', _err?.message || _err);
-    await sendReply(_fsSock, _fsMsg, '❌ F-Droid search is not responding right now. Try again in a moment.');
-    await react(_fsSock, _fsMsg, '❌');
-  }
-});
 cmd(["fdroid", "fdroidapp", "fdroiddl"], {
   'desc': "Download an F-Droid app — .fdroid <app name | F-Droid link | package id>",
   'category': "DOWNLOAD"
@@ -42109,29 +42012,21 @@ cmd(["fdroid", "fdroidapp", "fdroiddl"], {
   const _input = _fdArgs["join"]('\x20').trim() || (__fdroidPkgFromText(_quoted) ? String(_quoted).trim() : '');
   const _P = CONFIG["PREFIX"];
   if (!_input) {
-    await sendReply(_fdSock, _fdMsg, '📱 *F-Droid Download*\n\nUsage:\n• ' + _P + 'fdroid <app name>  (e.g. ' + _P + 'fdroid termux)\n• ' + _P + 'fdroid <F-Droid link>\n• ' + _P + 'fdroid <app id>  (e.g. ' + _P + 'fdroid com.termux)\n\nTo browse first: ' + _P + 'fsearch <app name>');
+    await sendReply(_fdSock, _fdMsg, '📱 Usage: ' + _P + 'fdroid <app name | F-Droid link | package id>');
     return;
   }
   await react(_fdSock, _fdMsg, '📱');
   try {
     let _pkg = __fdroidPkgFromText(_input);
-    if (!_pkg && /^https?:\/\//i.test(_input)) {
-      await sendReply(_fdSock, _fdMsg, '❌ That is not an F-Droid app link. Use a link like https://f-droid.org/packages/com.termux/');
-      await react(_fdSock, _fdMsg, '❌');
-      return;
-    }
+    if (!_pkg && /^https?:\/\//i.test(_input)) throw Object.assign(new Error('That is not an F-Droid app link (expected https://f-droid.org/packages/<id>/).'), { 'fdUser': true });
     if (!_pkg) _pkg = await __fdroidResolve(_input);
-    if (!_pkg) {
-      await sendReply(_fdSock, _fdMsg, '❌ No F-Droid app found for *"' + _input + '"*. Try ' + _P + 'fsearch ' + _input);
-      await react(_fdSock, _fdMsg, '❌');
-      return;
-    }
-    const _ok = await __fdroidDeliver(_fdSock, _fdMsg, _pkg);
-    await react(_fdSock, _fdMsg, _ok ? '✅' : '❌');
+    if (!_pkg) throw Object.assign(new Error('No F-Droid app found for "' + _input + '".'), { 'fdUser': true });
+    await __fdroidDeliver(_fdSock, _fdMsg, _pkg);
+    await react(_fdSock, _fdMsg, '✅');
   } catch (_err) {
     console.warn('[fdroid] failed:', _err?.message || _err);
-    await sendReply(_fdSock, _fdMsg, '❌ F-Droid is not responding right now. Try again in a moment.');
     await react(_fdSock, _fdMsg, '❌');
+    await sendReply(_fdSock, _fdMsg, '❌ ' + (_err?.fdUser ? _err.message : 'F-Droid is not responding right now. Try again in a moment.'));
   }
 });
 cmd(["jsobfuscate", "obfuscatejs", "jsprotect"], {
