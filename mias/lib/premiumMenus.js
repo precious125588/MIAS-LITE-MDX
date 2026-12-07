@@ -212,7 +212,7 @@ export function canonicalMenuEntries(commands, aliases = new Map(), categories =
     const category = REMOVED_MENU_CATEGORIES.has(rawCategory) ? shared.get(canonical) : rawCategory;
     if (!category || REMOVED_MENU_CATEGORIES.has(category)) continue;
     const definition = categories.find(cat => normalizeMenuCategory(cat.name, categories) === category);
-    if ((definition?.adult || ['ADULT', 'HENTAI', 'NSFW'].includes(category)) && context.owner !== undefined && !context.adultMode) continue;
+    if ((definition?.adult || ['ADULT', 'HENTAI', 'NSFW'].includes(category)) && context.adultMode !== true) continue;
     if (!unique.has(canonical) || name === canonical) unique.set(canonical, { name: canonical, category, entry: primary });
   }
   return [...unique.values()].sort((a, b) => a.name.localeCompare(b.name));

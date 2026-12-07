@@ -2706,7 +2706,7 @@ try {
 try {
   process['on']("beforeExit", _flushSettings);
 } catch {}
-const GUARD_GLOBAL_KEYS = ["autoDownload", "autoDownloadChat", "autoDlChat", "autoReactMsgs", "cmdReact", "reactMeOwner", 'ownerReact', "workMode", 'privateMode', "forcePrivate", "protectAlways", "chatBotMode", "autoReply", "chatbotScope", "chatbotRevision", "autoSendStatus", 'autoSendAza', "readMsgs", 'viewStatus', "reactStatus", "statusEmoji", "statusEmojiPool", "viewStatusExclude", "viewStatusOnly", "reactStatusExclude", "reactStatusOnly", 'viewStatusExcludeMuted', "statusViewDelay", "blockCalls", "callExclude", "recording", "typing", "alwaysOnline", "anonymous", 'autoVoice', "autoSticker", "statusReply", "vcardStatus", "lastSeenEnabled", "lastSeenFrozen", "lastSeenRecords", "antiBug", "antiBroadcast", "adultMode", "autoBlock", "autoBlockCountries", "language", 'buttonsMode'];
+const GUARD_GLOBAL_KEYS = ["autoDownload", "autoDownloadChat", "autoDlChat", "autoReactMsgs", "cmdReact", "reactMeOwner", 'ownerReact', "workMode", 'privateMode', "forcePrivate", "protectAlways", "chatBotMode", "autoReply", "chatbotScope", "chatbotRevision", "autoSendStatus", 'autoSendAza', "readMsgs", 'viewStatus', "reactStatus", "statusEmoji", "statusEmojiPool", "viewStatusExclude", "viewStatusOnly", "reactStatusExclude", "reactStatusOnly", 'viewStatusExcludeMuted', "statusViewDelay", "blockCalls", "callExclude", "recording", "typing", "alwaysOnline", "anonymous", 'autoVoice', "autoSticker", "statusReply", "vcardStatus", "lastSeenEnabled", "lastSeenFrozen", "lastSeenRecords", "antiBug", "antiBroadcast", "autoBlock", "autoBlockCountries", "language", 'buttonsMode'];
 const GUARD_DB_FILE = _0xf9fd94["join"](DB_DIR, 'guard_settings.json');
 let _cmdGrantStoreInstance = null;
 const cmdGrantStore = () => _cmdGrantStoreInstance ||= createCmdGrantStore({
@@ -2847,6 +2847,15 @@ function _baseSettings(_0x7a173c) {
   }
   const _sRes = settings["get"](_0x7a173c);
   if (_sRes) _sRes['anonymous'] = false;
+  // Adult mode used to be one global switch that was saved into every chat.
+  // It is per chat now, so start every chat OFF once; the owner turns it on
+  // again only in the chats that should have it.
+  if (_sRes && typeof _sRes === "object" && _sRes['adultPerChatV1'] !== true) {
+    _sRes['adultMode'] = false;
+    _sRes['adultDl'] = false;
+    _sRes['adultPerChatV1'] = true;
+    _settingsDirty = !![];
+  }
   return _sRes;
 }
 function _ownerRecord() {
@@ -6572,6 +6581,11 @@ async function connectToWA(_0x4ec381 = ![]) {
             }
             if (_0x5f440e?.['disabled'] === !![] || isCommandDisabled(_0xed1b69)) {
               __replyTrace(_0x1b3ecb, "disabled-command", _0xed1b69);
+              return;
+            }
+            // Adult commands are ignored completely (no reply, no reaction) in chats with adult mode off.
+            if (_0x5f440e && typeof globalThis.__MIAS_IS_ADULT_ENTRY__ === "function" && globalThis.__MIAS_IS_ADULT_ENTRY__(_0x5f440e) && !(typeof globalThis.__MIAS_ADULT_ON__ === "function" && globalThis.__MIAS_ADULT_ON__(_0x1b3ecb?.["key"]?.["remoteJid"]))) {
+              __replyTrace(_0x1b3ecb, "adult-mode-off", _0xed1b69);
               return;
             }
             if (!_0x5f440e) {
@@ -11519,6 +11533,8 @@ function jointCommandAllowed(_0x347017, _0x1ddc8a, _0x49c68c) {
 // settings. Names other features also use (e.g. X/Twitter download aliases)
 // keep working, because only the adult registration of a name is dropped.
 // New adult commands added later with NEW names are not affected by this list.
+// The Prexzy adult pack (features/adultCommands.cjs, flagged __miasAdultPack)
+// re-uses some of these names on purpose and is gated per chat by adult mode.
 function __permanentlyDisabledAdultCommands() {
   return __permanentlyDisabledAdultCommands._set ||= new Set([
     "adult", "adultdl", "anal", "anysitedl", "ass", "bdsm", "blacknsfw", "boobs", "bottomless", "collared",
@@ -11658,7 +11674,7 @@ function isCommandDisabled(_0x554a9a) {
   // Old adult commands are permanently off, unless the name now belongs to a normal command.
   if (__permanentlyDisabledAdultCommands().has(_0x4fba1c)) {
     const _adultLeft = commands["get"](_0x4fba1c);
-    if (!_adultLeft || __isAdultRegistration(_adultLeft)) {
+    if (!_adultLeft || (__isAdultRegistration(_adultLeft) && _adultLeft.__miasAdultPack !== true)) {
       return !![];
     }
   }
@@ -12521,7 +12537,7 @@ cmd(["decfile", 'decryptfile'], {
 const MENU_CATEGORIES = [{
   'name': "ADULT",
   'emoji': '🔞',
-  'cmds': ["adult", "adultdl", "nsfwdl"],
+  'cmds': ["xnxx", "xvideos"],
   'adult': !![]
 }, {
   'name': 'AI',
@@ -13272,14 +13288,24 @@ const SETTINGS_MAP = globalThis["SETTINGS_MAP"] = {
     _0x2682c5['ownerReact'] = ![];
     return "❌ Owner React: OFF";
   },
-  '23.1': _0x3fb8ba => {
-    _0x3fb8ba["adultDl"] = !![];
-    _0x3fb8ba["adultMode"] = !![];
+  // Adult mode is per chat: only the chat the setting was changed in is touched
+  // (ctx.jid). Calls without a chat (e.g. the owner-record mirror) change nothing.
+  '23.1': (_0x3fb8ba, _adultCtx) => {
+    const _adultChat = _adultCtx && _adultCtx.jid ? _baseSettings(_adultCtx.jid) : null;
+    if (_adultChat) {
+      _adultChat["adultDl"] = !![];
+      _adultChat["adultMode"] = !![];
+      _settingsDirty = !![];
+    }
     return "✅ Adult Mode: ON\n\n🔞 *18+ WARNING*\nThis feature is strictly for adults (18 years and older).\n\nIf you are *not 18 or older*, you are NOT allowed to use this feature — turn it back OFF now (*23.2*).\n\n_By keeping this enabled you confirm you are 18+. Adult commands are now available._";
   },
-  '23.2': _0x4e2586 => {
-    _0x4e2586["adultDl"] = ![];
-    _0x4e2586["adultMode"] = ![];
+  '23.2': (_0x4e2586, _adultCtx) => {
+    const _adultChat = _adultCtx && _adultCtx.jid ? _baseSettings(_adultCtx.jid) : null;
+    if (_adultChat) {
+      _adultChat["adultDl"] = ![];
+      _adultChat["adultMode"] = ![];
+      _settingsDirty = !![];
+    }
     return '❌\x20Adult\x20Mode:\x20OFF\x0a\x0a_All\x20adult\x20commands\x20are\x20now\x20disabled\x20and\x20hidden\x20from\x20the\x20menu._';
   },
   '24.1': _0x533df6 => {
@@ -65848,6 +65874,24 @@ try {
   require("./features/bibleCommand.cjs").installBibleCommand({ commands, aliases, cmd, sendReply, forceReaction, react, CONFIG });
 } catch (e) {
   console.warn("[bibleCommand] registration error:", e?.message || e);
+}
+try {
+  require("./features/adultCommands.cjs").installAdultCommands({
+    commands,
+    aliases,
+    disabledCommands: DISABLED_COMMANDS,
+    getChatSettings: _adultJid => _baseSettings(_adultJid),
+    markDirty: () => { _settingsDirty = !![]; try { saveNow && saveNow(); } catch {} },
+    sendReply: (...a) => sendReply(...a),
+    react: (...a) => react(...a),
+    isPrivileged: _adultMsg => {
+      const _adultSender = getSender(_adultMsg);
+      return Boolean(_adultMsg?.["key"]?.["fromMe"]) || isOwner(_adultSender) || (typeof isSudo === "function" && isSudo(_adultSender)) || isCreator(_adultSender);
+    },
+    CONFIG
+  });
+} catch (e) {
+  console.warn("[adultCommands] registration error:", e?.message || e);
 }
 __miasApplyMaintenance(commands, aliases, MENU_CATEGORIES);
 // Re-add aliases saved with .addalias (after every command is registered).
