@@ -13,7 +13,12 @@
  *   • One command per Prexzy image/gif/video endpoint (.ass, .boobs, .hentai …)
  *   • .xnxx <query | link>    search XNXX, or download a XNXX link
  *   • .xvideos <query | link> search XVideos, or download a XVideos link
- *     After a search, `.xnxx 3` / `.xvideos 3` downloads result #3.
+ *     A search sends an image card with numbered results; reply 1, 2 … to
+ *     download (`.xnxx 3` / `.xvideos 3` still works too).
+ *
+ * Delivery: every adult command downloads to a temp file, sends from disk and
+ * deletes the file afterwards, success or failure. Videos over 90 MB go out
+ * as documents.
  */
 
 const BASE = (process.env.PREXZY_API || 'https://prexzyapis.com').replace(/\/+$/, '');
@@ -100,26 +105,177 @@ async function fetchWithTimeout(url, opts = {}, timeoutMs = 30000) {
   }
 }
 
-async function fetchBinary(endpoint, timeoutMs = 120000) {
-  const res = await fetchWithTimeout(BASE + endpoint, {}, timeoutMs);
-  if (res.status === 429) throw new Error('the API is busy right now (rate limit). Try again in a minute');
-  if (!res.ok) throw new Error('API returned HTTP ' + res.status);
-  const ct = String(res.headers.get('content-type') || '').toLowerCase();
-  const buf = Buffer.from(await res.arrayBuffer());
-  if (ct.includes('json') || ct.includes('text/html')) {
-    // Some endpoints may answer with JSON pointing to the media.
-    let data = null;
-    try { data = JSON.parse(buf.toString('utf8')); } catch (_) {}
-    const u = data && (data.url || data.result || data.data?.url || data.image || data.video);
-    if (typeof u === 'string' && /^https?:\/\//i.test(u)) {
-      const r2 = await fetchWithTimeout(u, {}, timeoutMs);
-      if (!r2.ok) throw new Error('Media returned HTTP ' + r2.status);
-      return { buf: Buffer.from(await r2.arrayBuffer()), ct: String(r2.headers.get('content-type') || '').toLowerCase() };
-    }
-    throw new Error('API returned no media');
+// ── disk delivery ────────────────────────────────────────────────────────
+// Every adult command downloads to a temp file, sends from that file, and
+// deletes it afterwards — whether the send worked or failed.
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const crypto = require('crypto');
+const { Readable } = require('stream');
+const { pipeline } = require('stream/promises');
+
+const TMP_PREFIX = 'mias_adult_';
+const TMP_STALE_MS = 60 * 60 * 1000;
+const BROWSER_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
+
+function tempDir() {
+  const dir = os.tmpdir(); // tempDir.cjs points this at the roomiest disk at boot
+  try { fs.mkdirSync(dir, { recursive: true }); } catch (_) {}
+  return dir;
+}
+
+function tempPath(ext = '.bin') {
+  return path.join(tempDir(), TMP_PREFIX + Date.now() + '_' + crypto.randomBytes(6).toString('hex') + ext);
+}
+
+function removeFile(file) {
+  if (!file) return;
+  try { fs.unlinkSync(file); } catch (_) {}
+}
+
+// Runs fn(track) and deletes every file passed to track(), success or failure.
+async function withTempFiles(fn) {
+  const files = [];
+  const track = f => { if (f) files.push(f); return f; };
+  try {
+    return await fn(track);
+  } finally {
+    for (const f of files) removeFile(f);
   }
-  if (buf.length < 500) throw new Error('API returned empty media');
-  return { buf, ct };
+}
+
+function sweepStaleTemp() {
+  try {
+    const dir = tempDir();
+    const cutoff = Date.now() - TMP_STALE_MS;
+    for (const name of fs.readdirSync(dir)) {
+      if (!name.startsWith(TMP_PREFIX)) continue;
+      const full = path.join(dir, name);
+      try { if (fs.statSync(full).mtimeMs < cutoff) fs.unlinkSync(full); } catch (_) {}
+    }
+  } catch (_) {}
+}
+
+function fileSize(file) {
+  try { return fs.statSync(file).size; } catch (_) { return 0; }
+}
+
+function readHead(file, n = 16) {
+  let fd = null;
+  try {
+    fd = fs.openSync(file, 'r');
+    const buf = Buffer.alloc(n);
+    const read = fs.readSync(fd, buf, 0, n, 0);
+    return buf.slice(0, read);
+  } catch (_) {
+    return Buffer.alloc(0);
+  } finally {
+    if (fd != null) try { fs.closeSync(fd); } catch (_) {}
+  }
+}
+
+// Streams a URL to `file` without holding it in memory. Returns { size, ct }.
+async function streamToFile(url, file, { timeoutMs = 300000, maxBytes = DOCUMENT_MAX_BYTES, headers = {} } = {}) {
+  const res = await fetchWithTimeout(url, { headers: { 'User-Agent': BROWSER_UA, Accept: '*/*', ...headers } }, timeoutMs);
+  if (res.status === 429) throw new Error('the API is busy right now (rate limit). Try again in a minute');
+  if (!res.ok || !res.body) throw new Error('download returned HTTP ' + res.status);
+  const declared = Number(res.headers.get('content-length'));
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    try { await res.body.cancel(); } catch (_) {}
+    throw new Error('video is too large for WhatsApp');
+  }
+  let size = 0;
+  const source = Readable.fromWeb(res.body);
+  source.on('data', chunk => {
+    size += chunk.length;
+    if (size > maxBytes) source.destroy(new Error('video is too large for WhatsApp'));
+  });
+  try {
+    await pipeline(source, fs.createWriteStream(file));
+  } catch (e) {
+    if (e && e.code === 'ENOSPC') throw new Error('the server ran out of disk space');
+    throw e;
+  }
+  return { size, ct: String(res.headers.get('content-type') || '').toLowerCase() };
+}
+
+// Fetches a Prexzy media endpoint to disk. Some endpoints answer with JSON
+// that points at the media; follow that link too. Returns { file, ct }.
+async function fetchMediaToFile(endpoint, track, timeoutMs = 120000) {
+  const first = track(tempPath('.bin'));
+  const { size, ct } = await streamToFile(BASE + endpoint, first, { timeoutMs });
+  if (ct.includes('json') || ct.includes('text/html')) {
+    if (size > 1024 * 1024) throw new Error('API returned no media');
+    let data = null;
+    try { data = JSON.parse(fs.readFileSync(first, 'utf8')); } catch (_) {}
+    removeFile(first);
+    const u = data && (data.url || data.result || data.data?.url || data.image || data.video);
+    if (typeof u !== 'string' || !/^https?:\/\//i.test(u)) throw new Error('API returned no media');
+    const second = track(tempPath('.bin'));
+    const r2 = await streamToFile(u, second, { timeoutMs });
+    if (r2.size < 500) throw new Error('API returned empty media');
+    return { file: second, ct: r2.ct };
+  }
+  if (size < 500) throw new Error('API returned empty media');
+  return { file: first, ct };
+}
+
+function sniffKind(head, ct) {
+  if (ct.includes('gif') || head.slice(0, 6).toString('ascii').startsWith('GIF8')) return 'gif';
+  if (ct.includes('video') || ct.includes('mp4') || head.slice(4, 8).toString('ascii') === 'ftyp') return 'video';
+  if (ct.includes('webm') || head.slice(0, 4).equals(Buffer.from([0x1a, 0x45, 0xdf, 0xa3]))) return 'video';
+  return 'image';
+}
+
+function isMp4Head(head) {
+  return head.slice(4, 8).toString('ascii') === 'ftyp';
+}
+
+// File → MP4 file with ffmpeg. Returns the output path (tracked for cleanup).
+async function toMp4File(input, track, keepAudio = false) {
+  const { execFile } = require('child_process');
+  let ffmpeg = 'ffmpeg';
+  try { ffmpeg = require('ffmpeg-static') || 'ffmpeg'; } catch (_) {}
+  const out = track(tempPath('.mp4'));
+  await new Promise((resolve, reject) => {
+    execFile(ffmpeg, ['-y', '-i', input, '-movflags', 'faststart', '-pix_fmt', 'yuv420p',
+      '-vf', 'scale=trunc(iw/2)*2:trunc(ih/2)*2', '-c:v', 'libx264', '-preset', 'veryfast',
+      ...(keepAudio ? ['-c:a', 'aac'] : ['-an']), out], { timeout: 240000, maxBuffer: 1 << 20 },
+    err => (err ? reject(err) : resolve()));
+  });
+  if (fileSize(out) < 500) throw new Error('conversion produced no video');
+  return out;
+}
+
+function safeFileName(s, ext) {
+  return String(s || 'video').replace(/[\\/:*?"<>|]+/g, '').replace(/\s+/g, ' ').trim().slice(0, 80) + ext;
+}
+
+// Sends a video file from disk: ≤ 90 MB as a playable video, bigger (or a
+// failed video send) as a document.
+async function sendVideoFile(sock, jid, msg, file, { caption, fileName, mimetype = 'video/mp4' }) {
+  const size = fileSize(file);
+  const asDocument = size > VIDEO_MAX_BYTES;
+  if (!asDocument) {
+    try {
+      await sock.sendMessage(jid, { video: { url: file }, mimetype, caption }, { quoted: msg });
+      return 'video';
+    } catch (_) { /* fall through to document */ }
+  }
+  await sock.sendMessage(jid, { document: { url: file }, mimetype, fileName, caption }, { quoted: msg });
+  return 'document';
+}
+
+async function headSize(url) {
+  try {
+    const res = await fetchWithTimeout(url, { method: 'HEAD' }, 15000);
+    if (!res.ok) return null;
+    const n = Number(res.headers.get('content-length'));
+    return Number.isFinite(n) && n > 0 ? n : null;
+  } catch (_) {
+    return null;
+  }
 }
 
 async function fetchJson(endpoint, params, timeoutMs = 60000) {
@@ -132,49 +288,6 @@ async function fetchJson(endpoint, params, timeoutMs = 60000) {
   if (!res.ok || !data) throw new Error((data && (data.message || data.error)) || ('API returned HTTP ' + res.status));
   if (data.status === false) throw new Error(data.message || data.error || 'API reported a failure');
   return data;
-}
-
-function sniffKind(buf, ct) {
-  if (ct.includes('gif') || buf.slice(0, 6).toString('ascii').startsWith('GIF8')) return 'gif';
-  if (ct.includes('video') || ct.includes('mp4') || buf.slice(4, 8).toString('ascii') === 'ftyp') return 'video';
-  if (ct.includes('webm')) return 'video';
-  return 'image';
-}
-
-async function toMp4(buf, ext = 'gif', keepAudio = false) {
-  const fs = require('fs');
-  const os = require('os');
-  const path = require('path');
-  const { execFile } = require('child_process');
-  let ffmpeg = 'ffmpeg';
-  try { ffmpeg = require('ffmpeg-static') || 'ffmpeg'; } catch (_) {}
-  const id = Date.now() + '_' + Math.random().toString(36).slice(2);
-  const inp = path.join(os.tmpdir(), 'adult_' + id + '.' + ext);
-  const out = path.join(os.tmpdir(), 'adult_' + id + '.mp4');
-  fs.writeFileSync(inp, buf);
-  try {
-    await new Promise((resolve, reject) => {
-      execFile(ffmpeg, ['-y', '-i', inp, '-movflags', 'faststart', '-pix_fmt', 'yuv420p',
-        '-vf', 'scale=trunc(iw/2)*2:trunc(ih/2)*2', '-c:v', 'libx264', '-preset', 'veryfast',
-        ...(keepAudio ? ['-c:a', 'aac'] : ['-an']), out], { timeout: 240000, maxBuffer: 1 << 20 },
-      err => (err ? reject(err) : resolve()));
-    });
-    return fs.readFileSync(out);
-  } finally {
-    try { fs.unlinkSync(inp); } catch (_) {}
-    try { fs.unlinkSync(out); } catch (_) {}
-  }
-}
-
-async function headSize(url) {
-  try {
-    const res = await fetchWithTimeout(url, { method: 'HEAD' }, 15000);
-    if (!res.ok) return null;
-    const n = Number(res.headers.get('content-length'));
-    return Number.isFinite(n) && n > 0 ? n : null;
-  } catch (_) {
-    return null;
-  }
 }
 
 function qualityRank(q) {
@@ -201,6 +314,54 @@ function fmtDuration(d) {
   }
   return s;
 }
+
+// Number from a bare reply such as "1", "2.", "*3*" or "#4".
+function parseChoice(text) {
+  const s = String(text || '').replace(/[*_~`]/g, '').replace(/^[.!#\s]+/, '').replace(/[.)\s]+$/, '').trim();
+  return /^\d{1,2}$/.test(s) ? Number(s) : 0;
+}
+
+// stanzaId of the message being replied to, if any.
+function quotedStanzaId(msg) {
+  let m = msg && msg.message;
+  for (let i = 0; i < 4 && m; i++) {
+    const inner = m.ephemeralMessage?.message || m.viewOnceMessage?.message || m.viewOnceMessageV2?.message;
+    if (!inner) break;
+    m = inner;
+  }
+  if (!m || typeof m !== 'object') return '';
+  for (const v of Object.values(m)) {
+    const id = v && typeof v === 'object' && v.contextInfo && v.contextInfo.stanzaId;
+    if (id) return String(id);
+  }
+  return '';
+}
+
+// ── search card thumbnail ────────────────────────────────────────────────
+function usableThumb(u) {
+  return typeof u === 'string' && /^https?:\/\//i.test(u) && !/lightbox-blank|\.gif(?:$|\?)/i.test(u);
+}
+
+// The search API returns placeholder thumbnails, so read the real one from
+// the first result's page (og:image).
+async function findThumbUrl(items) {
+  for (const it of items.slice(0, 3)) {
+    if (usableThumb(it.thumb)) return it.thumb;
+    try {
+      const res = await fetchWithTimeout(it.url, { headers: { 'User-Agent': BROWSER_UA, Accept: 'text/html' } }, 10000);
+      if (!res.ok) continue;
+      const html = (await res.text()).slice(0, 400000);
+      const m = html.match(/<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)["']/i)
+        || html.match(/<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:image["']/i)
+        || html.match(/html5player\.setThumbUrl169\(\s*['"]([^'"]+)['"]/i)
+        || html.match(/html5player\.setThumbUrl\(\s*['"]([^'"]+)['"]/i);
+      if (m && usableThumb(m[1])) return m[1];
+    } catch (_) {}
+  }
+  return null;
+}
+
+const FALLBACK_CARD = path.join(__dirname, '..', 'assets', 'menu-cover.jpg');
 
 // ── installer ────────────────────────────────────────────────────────────
 function installAdultCommands(ctx = {}) {
@@ -274,32 +435,39 @@ function installAdultCommands(ctx = {}) {
     const jid = msg.key.remoteJid;
     await react(sock, msg, '🔞');
     try {
-      const { buf, ct } = await fetchBinary(endpoint);
-      const kind = sniffKind(buf, ct);
-      const caption = '🔞 *' + label + '*';
-      if (kind === 'gif') {
-        let mp4 = null;
-        try { mp4 = await toMp4(buf, 'gif'); } catch (_) { mp4 = null; }
-        if (mp4 && mp4.length > 500) {
-          await sock.sendMessage(jid, { video: mp4, mimetype: 'video/mp4', gifPlayback: true, caption }, { quoted: msg });
+      await withTempFiles(async track => {
+        const { file, ct } = await fetchMediaToFile(endpoint, track);
+        const head = readHead(file);
+        const kind = sniffKind(head, ct);
+        const caption = '🔞 *' + label + '*';
+        const base = label.replace(/\W+/g, '_') || 'media';
+        if (kind === 'gif') {
+          let mp4 = null;
+          try { mp4 = await toMp4File(file, track, false); } catch (_) { mp4 = null; }
+          if (mp4) {
+            await sock.sendMessage(jid, { video: { url: mp4 }, mimetype: 'video/mp4', gifPlayback: true, caption }, { quoted: msg });
+          } else {
+            await sock.sendMessage(jid, { document: { url: file }, mimetype: 'image/gif', fileName: base + '.gif', caption }, { quoted: msg });
+          }
+        } else if (kind === 'video') {
+          let video = file;
+          let mimetype = 'video/mp4';
+          if (!isMp4Head(head)) {
+            video = null;
+            if (fileSize(file) <= 60 * 1024 * 1024) {
+              try { video = await toMp4File(file, track, true); } catch (_) { video = null; }
+            }
+            if (!video) {
+              video = file;
+              mimetype = ct.split(';')[0] || 'video/webm';
+            }
+          }
+          const ext = mimetype === 'video/mp4' ? '.mp4' : '.webm';
+          await sendVideoFile(sock, jid, msg, video, { caption, fileName: base + ext, mimetype });
         } else {
-          await sock.sendMessage(jid, { document: buf, mimetype: 'image/gif', fileName: label.replace(/\W+/g, '_') + '.gif', caption }, { quoted: msg });
+          await sock.sendMessage(jid, { image: { url: file }, caption }, { quoted: msg });
         }
-      } else if (kind === 'video') {
-        const isMp4 = buf.slice(4, 8).toString('ascii') === 'ftyp';
-        let video = isMp4 ? buf : null;
-        if (!isMp4 && buf.length <= 60 * 1024 * 1024) {
-          try { video = await toMp4(buf, ct.includes('webm') ? 'webm' : 'mkv', true); } catch (_) { video = null; }
-        }
-        if (video && video.length > 500 && video.length <= VIDEO_MAX_BYTES) {
-          await sock.sendMessage(jid, { video, mimetype: 'video/mp4', caption }, { quoted: msg });
-        } else {
-          const ext = isMp4 ? 'mp4' : ct.includes('webm') ? 'webm' : 'mp4';
-          await sock.sendMessage(jid, { document: buf, mimetype: isMp4 ? 'video/mp4' : (ct.split(';')[0] || 'video/webm'), fileName: label.replace(/\W+/g, '_') + '.' + ext, caption }, { quoted: msg });
-        }
-      } else {
-        await sock.sendMessage(jid, { image: buf, caption }, { quoted: msg });
-      }
+      });
       await react(sock, msg, '✅');
     } catch (e) {
       await react(sock, msg, '❌');
@@ -314,6 +482,7 @@ function installAdultCommands(ctx = {}) {
   }
 
   // ── search + download commands ──
+  // Link handling (quality choice) is unchanged; delivery now goes through disk.
   async function sendVideoFromLink(sock, msg, site, link) {
     const jid = msg.key.remoteJid;
     const cfg = SITES[site];
@@ -335,28 +504,111 @@ function installAdultCommands(ctx = {}) {
         if (!smallest || (size != null && (smallest.size == null || size < smallest.size))) smallest = item;
         if (size != null && size <= VIDEO_MAX_BYTES) { pick = item; break; }
       }
-      const asDocument = !pick;
       if (!pick) pick = smallest || { ...list[list.length - 1], size: null };
       if (pick.size != null && pick.size > DOCUMENT_MAX_BYTES) throw new Error('video is too large for WhatsApp');
 
       const title = trimText(data.title || cfg.label + ' video', 120);
-      const mb = pick.size ? ' • ' + (pick.size / 1048576).toFixed(1) + ' MB' : '';
-      const caption = '🔞 *' + title + '*\n' + cfg.label + (pick.quality ? ' • ' + pick.quality : '') + mb;
       await react(sock, msg, '📥');
-      if (asDocument) {
-        await sock.sendMessage(jid, { document: { url: pick.url }, mimetype: 'video/mp4', fileName: title.replace(/[\\/:*?"<>|]+/g, '').slice(0, 80) + '.mp4', caption }, { quoted: msg });
-      } else {
-        try {
-          await sock.sendMessage(jid, { video: { url: pick.url }, mimetype: 'video/mp4', caption }, { quoted: msg });
-        } catch (_) {
-          await sock.sendMessage(jid, { document: { url: pick.url }, mimetype: 'video/mp4', fileName: title.replace(/[\\/:*?"<>|]+/g, '').slice(0, 80) + '.mp4', caption }, { quoted: msg });
-        }
-      }
+      await withTempFiles(async track => {
+        const file = track(tempPath('.mp4'));
+        const { size } = await streamToFile(pick.url, file, { timeoutMs: 15 * 60 * 1000, headers: { Referer: link } });
+        if (size < 500) throw new Error('the video download came back empty');
+        const mb = ' • ' + (size / 1048576).toFixed(1) + ' MB';
+        const caption = '🔞 *' + title + '*\n' + cfg.label + (pick.quality ? ' • ' + pick.quality : '') + mb;
+        await sendVideoFile(sock, jid, msg, file, { caption, fileName: safeFileName(title, '.mp4') });
+      });
       await react(sock, msg, '✅');
     } catch (e) {
       await react(sock, msg, '❌');
       await sendReply(sock, msg, '❌ ' + cfg.label + ' download failed: ' + trimText(e?.message || e, 140));
     }
+  }
+
+  // ── reply-with-a-number pickers ──
+  // jid → { latest: entry, byMsg: Map(promptId → entry) }, entry = { site, items, ts }
+  const pickers = new Map();
+  const PICK_PENDING_MS = 10 * 60 * 1000; // unquoted "1" works for 10 min (bot-wide picker window)
+  const pendingTimers = new Map();
+
+  function pendingStore() {
+    if (!(globalThis.__miasPlayPickers instanceof Map)) globalThis.__miasPlayPickers = new Map();
+    return globalThis.__miasPlayPickers;
+  }
+  function pendingKeys(jid) {
+    const keys = new Set([jid]);
+    try { if (typeof globalThis.__miasPickerKey === 'function') keys.add(globalThis.__miasPickerKey(jid)); } catch (_) {}
+    return [...keys].filter(Boolean);
+  }
+  function markPending(jid) {
+    const store = pendingStore();
+    for (const k of pendingKeys(jid)) store.set(k, { kind: 'adult-search', ts: Date.now() });
+    clearTimeout(pendingTimers.get(jid));
+    const t = setTimeout(() => clearPending(jid), PICK_PENDING_MS);
+    if (t && typeof t.unref === 'function') t.unref();
+    pendingTimers.set(jid, t);
+  }
+  function clearPending(jid) {
+    const store = pendingStore();
+    for (const k of pendingKeys(jid)) {
+      const v = store.get(k);
+      if (v && v.kind === 'adult-search') store.delete(k);
+    }
+    clearTimeout(pendingTimers.get(jid));
+    pendingTimers.delete(jid);
+  }
+
+  function rememberPicker(jid, promptId, site, items) {
+    const now = Date.now();
+    const rec = pickers.get(jid) || { latest: null, byMsg: new Map() };
+    for (const [id, e] of rec.byMsg) if (now - e.ts > SEARCH_TTL_MS) rec.byMsg.delete(id);
+    const entry = { site, items, ts: now };
+    rec.latest = entry;
+    if (promptId) rec.byMsg.set(promptId, entry);
+    pickers.set(jid, rec);
+    markPending(jid);
+  }
+
+  function findPicker(jid, quotedId) {
+    const rec = pickers.get(jid);
+    if (!rec) return null;
+    const now = Date.now();
+    if (quotedId) {
+      const e = rec.byMsg.get(quotedId);
+      return e && now - e.ts <= SEARCH_TTL_MS ? e : null;
+    }
+    const e = rec.latest;
+    return e && now - e.ts <= PICK_PENDING_MS ? e : null;
+  }
+
+  async function pickFromResults(sock, msg, entry, n) {
+    const item = entry.items[n - 1];
+    if (!item) {
+      await sendReply(sock, msg, '❌ Pick a number from 1 to ' + entry.items.length + '.');
+      return;
+    }
+    return sendVideoFromLink(sock, msg, entry.site, item.url);
+  }
+
+  async function sendSearchCard(sock, msg, caption, items) {
+    const jid = msg.key.remoteJid;
+    return withTempFiles(async track => {
+      let image = null;
+      try {
+        const thumb = await findThumbUrl(items);
+        if (thumb) {
+          const f = track(tempPath('.jpg'));
+          const { size } = await streamToFile(thumb, f, { timeoutMs: 20000, maxBytes: 5 * 1024 * 1024 });
+          if (size > 500) image = f;
+        }
+      } catch (_) { image = null; }
+      if (!image && fs.existsSync(FALLBACK_CARD)) image = FALLBACK_CARD;
+      if (image) {
+        try {
+          return await sock.sendMessage(jid, { image: { url: image }, caption }, { quoted: msg });
+        } catch (_) { /* fall back to text */ }
+      }
+      return sock.sendMessage(jid, { text: caption }, { quoted: msg });
+    });
   }
 
   async function runSearch(sock, msg, site, query) {
@@ -371,6 +623,7 @@ function installAdultCommands(ctx = {}) {
         url: v.link || v.url,
         duration: fmtDuration(v.duration),
         views: v.views || '',
+        thumb: v.thumbnail || v.thumb || v.image || '',
       })).filter(v => v.url && cfg.linkRe.test(v.url)).slice(0, SEARCH_SHOW);
       if (!items.length) {
         await react(sock, msg, '❌');
@@ -380,9 +633,12 @@ function installAdultCommands(ctx = {}) {
       searchCache.set(jid + '|' + site, { items, ts: Date.now() });
       const p = prefix();
       const lines = items.map((v, i) => '*' + (i + 1) + '.* ' + v.title + (v.duration || v.views ? '\n     ' + [v.duration, v.views && v.views + ' views'].filter(Boolean).join(' • ') : ''));
-      await sendReply(sock, msg,
+      const caption =
         '🔞 *' + cfg.label + ' search:* ' + trimText(query, 60) + '\n\n' + lines.join('\n') +
-        '\n\n📥 Download with *' + p + site + ' <number>*, e.g. *' + p + site + ' 1*\n🔗 Or send a link: *' + p + site + ' <link>*');
+        '\n\n↩️ *Reply with the number* to download, e.g. *1*. You can pick more than one.' +
+        '\n🔗 Or send a link: *' + p + site + ' <link>*';
+      const sent = await sendSearchCard(sock, msg, caption, items);
+      rememberPicker(jid, sent?.key?.id || '', site, items);
       await react(sock, msg, '✅');
     } catch (e) {
       await react(sock, msg, '❌');
@@ -399,7 +655,7 @@ function installAdultCommands(ctx = {}) {
       if (!input) {
         await sendReply(sock, msg,
           '🔞 *' + cfg.label + '*\n\n' +
-          '🔍 Search: *' + p + site + ' <words>*\n' +
+          '🔍 Search: *' + p + site + ' <words>*, then reply with a number\n' +
           '📥 Pick from last search: *' + p + site + ' <number>*\n' +
           '🔗 Download a link: *' + p + site + ' <' + site + ' link>*');
         return;
@@ -430,6 +686,44 @@ function installAdultCommands(ctx = {}) {
       return runSearch(sock, msg, site, input);
     };
   }
+
+  // Bare-number replies ("1", "2" …) to a search card. Hooked into the bot's
+  // shared number-reply chain: a reply that quotes our card is ours; an
+  // unquoted number goes to the other pickers first, then to us.
+  async function handleBareReply(sock, msg, text) {
+    const jid = msg?.key?.remoteJid;
+    const n = parseChoice(text);
+    if (!jid || !n || !isAdultOn(jid)) return false;
+    const quotedId = quotedStanzaId(msg);
+    if (quotedId) {
+      const entry = findPicker(jid, quotedId);
+      if (!entry) return false;
+      await pickFromResults(sock, msg, entry, n);
+      return true;
+    }
+    const entry = findPicker(jid, '');
+    if (!entry) return false;
+    await pickFromResults(sock, msg, entry, n);
+    return true;
+  }
+
+  const prevBare = globalThis.__miasHandleBareNumberReply;
+  if (!(typeof prevBare === 'function' && prevBare.__adultPicker)) {
+    const bare = async function (sock, msg, text) {
+      try {
+        if (quotedStanzaId(msg) && (await handleBareReply(sock, msg, text))) return true;
+      } catch (e) { console.warn('[adultCommands] reply pick error:', e?.message || e); }
+      if (typeof prevBare === 'function' && (await prevBare.call(this, sock, msg, text))) return true;
+      try {
+        if (!quotedStanzaId(msg) && (await handleBareReply(sock, msg, text))) return true;
+      } catch (e) { console.warn('[adultCommands] reply pick error:', e?.message || e); }
+      return false;
+    };
+    bare.__adultPicker = true;
+    globalThis.__miasHandleBareNumberReply = bare;
+  }
+
+  sweepStaleTemp();
 
   const xnxx = register('xnxx', 'XNXX search or link download (18+) — .xnxx <query | link | number>', siteHandler('xnxx'), ['xnxxsearch', 'xnxxdl']);
   const xvideos = register('xvideos', 'XVideos search or link download (18+) — .xvideos <query | link | number>', siteHandler('xvideos'), ['xvideo', 'xvsearch', 'xvdl']);
@@ -477,7 +771,7 @@ function installAdultCommands(ctx = {}) {
   globalThis.__MIAS_ADULT_ON__ = isAdultOn;
   globalThis.__MIAS_IS_ADULT_ENTRY__ = isAdultEntry;
 
-  return { isAdultOn, setAdult, isAdultEntry, gateAll, mediaNames, xnxx, xvideos };
+  return { isAdultOn, setAdult, isAdultEntry, gateAll, mediaNames, xnxx, xvideos, handleBareReply };
 }
 
 module.exports = { installAdultCommands, isAdultEntry, MEDIA_ENDPOINTS, SITES, PACK_FLAG };
