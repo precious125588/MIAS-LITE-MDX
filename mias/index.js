@@ -13297,7 +13297,7 @@ const SETTINGS_MAP = globalThis["SETTINGS_MAP"] = {
       _adultChat["adultMode"] = !![];
       _settingsDirty = !![];
     }
-    return "✅ Adult Mode: ON\n\n🔞 *18+ WARNING*\nThis feature is strictly for adults (18 years and older).\n\nIf you are *not 18 or older*, you are NOT allowed to use this feature — turn it back OFF now (*23.2*).\n\n_By keeping this enabled you confirm you are 18+. Adult commands are now available._";
+    return "✅ Adult Mode: ON\n🔞 *18+ only.* Under 18? Turn it OFF now (*23.2*).\n_Keeping it on confirms you are 18+._";
   },
   '23.2': (_0x4e2586, _adultCtx) => {
     const _adultChat = _adultCtx && _adultCtx.jid ? _baseSettings(_adultCtx.jid) : null;

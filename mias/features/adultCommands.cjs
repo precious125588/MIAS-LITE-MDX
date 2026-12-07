@@ -13,7 +13,7 @@
  *   • One command per Prexzy image/gif/video endpoint (.ass, .boobs, .hentai …)
  *   • .xnxx <query | link>    search XNXX, or download a XNXX link
  *   • .xvideos <query | link> search XVideos, or download a XVideos link
- *     A search sends an image card with numbered results; reply 1, 2 … to
+ *     A search sends an image card, then the numbered list; reply 1, 2 … to
  *     download (`.xnxx 3` / `.xvideos 3` still works too).
  *
  * Delivery: every adult command downloads to a temp file, sends from disk and
@@ -557,13 +557,13 @@ function installAdultCommands(ctx = {}) {
     pendingTimers.delete(jid);
   }
 
-  function rememberPicker(jid, promptId, site, items) {
+  function rememberPicker(jid, promptIds, site, items) {
     const now = Date.now();
     const rec = pickers.get(jid) || { latest: null, byMsg: new Map() };
     for (const [id, e] of rec.byMsg) if (now - e.ts > SEARCH_TTL_MS) rec.byMsg.delete(id);
     const entry = { site, items, ts: now };
     rec.latest = entry;
-    if (promptId) rec.byMsg.set(promptId, entry);
+    for (const id of [].concat(promptIds || [])) if (id) rec.byMsg.set(id, entry);
     pickers.set(jid, rec);
     markPending(jid);
   }
@@ -589,26 +589,64 @@ function installAdultCommands(ctx = {}) {
     return sendVideoFromLink(sock, msg, entry.site, item.url);
   }
 
-  async function sendSearchCard(sock, msg, caption, items) {
-    const jid = msg.key.remoteJid;
-    return withTempFiles(async track => {
-      let image = null;
+  // Real image bytes only: some hosts answer the thumbnail URL with an HTML or
+  // blocked page, and WhatsApp silently drops an image message carrying that.
+  function imageKind(file) {
+    const h = readHead(file, 16);
+    if (h.length < 12) return '';
+    if (h[0] === 0xff && h[1] === 0xd8 && h[2] === 0xff) return 'jpeg';
+    if (h[0] === 0x89 && h[1] === 0x50 && h[2] === 0x4e && h[3] === 0x47) return 'png';
+    if (h.toString('ascii', 0, 4) === 'RIFF' && h.toString('ascii', 8, 12) === 'WEBP') return 'webp';
+    return '';
+  }
+
+  // Thumbnail on disk as a JPEG, or null.
+  async function cardImage(items, track) {
+    const thumb = await Promise.race([
+      findThumbUrl(items).catch(() => null),
+      new Promise(r => { const t = setTimeout(() => r(null), 20000); if (t.unref) t.unref(); }),
+    ]);
+    if (thumb) {
       try {
-        const thumb = await findThumbUrl(items);
-        if (thumb) {
-          const f = track(tempPath('.jpg'));
-          const { size } = await streamToFile(thumb, f, { timeoutMs: 20000, maxBytes: 5 * 1024 * 1024 });
-          if (size > 500) image = f;
+        const f = track(tempPath('.img'));
+        await streamToFile(thumb, f, { timeoutMs: 20000, maxBytes: 5 * 1024 * 1024, headers: { Referer: items[0]?.url || '' } });
+        const kind = imageKind(f);
+        if (kind === 'jpeg') return f;
+        if (kind) {
+          try {
+            const sharp = require('sharp');
+            const out = track(tempPath('.jpg'));
+            await sharp(f).jpeg({ quality: 85 }).toFile(out);
+            if (imageKind(out) === 'jpeg') return out;
+          } catch (_) { /* no converter: use the fallback card */ }
         }
-      } catch (_) { image = null; }
-      if (!image && fs.existsSync(FALLBACK_CARD)) image = FALLBACK_CARD;
+      } catch (_) { /* thumbnail is optional */ }
+    }
+    return fs.existsSync(FALLBACK_CARD) && imageKind(FALLBACK_CARD) === 'jpeg' ? FALLBACK_CARD : null;
+  }
+
+  // Sends the image card first, then the numbered list as its own message, so
+  // the list always shows even when a phone cannot render the image.
+  // Returns the ids of every message the user can reply to with a number.
+  async function sendSearchCard(sock, msg, header, list) {
+    const jid = msg.key.remoteJid;
+    const ids = [];
+    await withTempFiles(async track => {
+      let image = null;
+      try { image = await cardImage(list.items, track); } catch (_) { image = null; }
       if (image) {
         try {
-          return await sock.sendMessage(jid, { image: { url: image }, caption }, { quoted: msg });
-        } catch (_) { /* fall back to text */ }
+          const sent = await sock.sendMessage(jid, { image: { url: image }, mimetype: 'image/jpeg', caption: header }, { quoted: msg });
+          if (sent?.key?.id) ids.push(sent.key.id);
+        } catch (e) {
+          console.warn('[adultCommands] search card image failed:', e?.message || e);
+        }
       }
-      return sock.sendMessage(jid, { text: caption }, { quoted: msg });
     });
+    const text = ids.length ? list.text : header + '\n\n' + list.text;
+    const sent = await sock.sendMessage(jid, { text }, { quoted: msg });
+    if (sent?.key?.id) ids.push(sent.key.id);
+    return ids;
   }
 
   async function runSearch(sock, msg, site, query) {
@@ -625,6 +663,7 @@ function installAdultCommands(ctx = {}) {
         views: v.views || '',
         thumb: v.thumbnail || v.thumb || v.image || '',
       })).filter(v => v.url && cfg.linkRe.test(v.url)).slice(0, SEARCH_SHOW);
+      console.log('[adultCommands] ' + site + ' search "' + trimText(query, 40) + '": ' + raw.length + ' raw, ' + items.length + ' usable');
       if (!items.length) {
         await react(sock, msg, '❌');
         await sendReply(sock, msg, '🔍 No ' + cfg.label + ' results for *' + trimText(query, 60) + '*.');
@@ -633,14 +672,19 @@ function installAdultCommands(ctx = {}) {
       searchCache.set(jid + '|' + site, { items, ts: Date.now() });
       const p = prefix();
       const lines = items.map((v, i) => '*' + (i + 1) + '.* ' + v.title + (v.duration || v.views ? '\n     ' + [v.duration, v.views && v.views + ' views'].filter(Boolean).join(' • ') : ''));
-      const caption =
-        '🔞 *' + cfg.label + ' search:* ' + trimText(query, 60) + '\n\n' + lines.join('\n') +
+      const header =
+        '🔞 *' + cfg.label + ' search:* ' + trimText(query, 60) +
+        '\n📋 ' + items.length + ' results — reply with a number to download';
+      const listText =
+        lines.join('\n') +
         '\n\n↩️ *Reply with the number* to download, e.g. *1*. You can pick more than one.' +
         '\n🔗 Or send a link: *' + p + site + ' <link>*';
-      const sent = await sendSearchCard(sock, msg, caption, items);
-      rememberPicker(jid, sent?.key?.id || '', site, items);
+      const ids = await sendSearchCard(sock, msg, header, { items, text: listText });
+      if (!ids.length) throw new Error('WhatsApp did not accept the results message');
+      rememberPicker(jid, ids, site, items);
       await react(sock, msg, '✅');
     } catch (e) {
+      console.warn('[adultCommands] ' + site + ' search failed:', e?.message || e);
       await react(sock, msg, '❌');
       await sendReply(sock, msg, '❌ ' + cfg.label + ' search failed: ' + trimText(e?.message || e, 140));
     }
