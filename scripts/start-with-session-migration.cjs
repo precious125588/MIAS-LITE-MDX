@@ -49,6 +49,63 @@ if (missing.length > 0) {
   }
   console.log('[BOOT-GATE] ✅ All dependencies verified and ready. Proceeding to startup.');
 }
+
+// BAILEYS AUTO-UPDATE
+// On every start, move the installed Baileys (root and mias) to the newest
+// @itsliaaa/baileys release, or at least to the version package.json asks for.
+// Set BAILEYS_AUTO_UPDATE=0 to turn it off. If npm is unreachable or the
+// install fails, the bot starts with the Baileys it already has.
+const BAILEYS_ALIAS = '@whiskeysockets/baileys';
+const BAILEYS_REAL = '@itsliaaa/baileys';
+function parseVersion(v) {
+  const m = String(v || '').match(/(\d+)\.(\d+)\.(\d+)/);
+  return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
+}
+function versionLess(a, b) {
+  const x = parseVersion(a); const y = parseVersion(b);
+  if (!x || !y) return false;
+  for (let i = 0; i < 3; i++) { if (x[i] !== y[i]) return x[i] < y[i]; }
+  return false;
+}
+function installedBaileys(dir) {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(dir, 'node_modules', '@whiskeysockets', 'baileys', 'package.json'), 'utf8')).version || '';
+  } catch { return ''; }
+}
+function wantedBaileys(dir) {
+  try {
+    const spec = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8')).dependencies?.[BAILEYS_ALIAS] || '';
+    const v = parseVersion(spec);
+    return v ? v.join('.') : '';
+  } catch { return ''; }
+}
+function autoUpdateBaileys() {
+  if (/^(0|false|off|no)$/i.test(String(process.env.BAILEYS_AUTO_UPDATE || '').trim())) return;
+  const npmBin = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+  let latest = '';
+  try {
+    const r = spawnSync(npmBin, ['view', BAILEYS_REAL, 'version', '--silent'], { cwd: appRoot, encoding: 'utf8', timeout: 30000 });
+    if (r.status === 0) latest = (String(r.stdout || '').trim().split(/\s+/).pop() || '');
+  } catch {}
+  if (!parseVersion(latest)) latest = '';
+  const dirs = [appRoot, path.join(appRoot, 'mias')].filter((d) => fs.existsSync(path.join(d, 'node_modules', '@whiskeysockets', 'baileys', 'package.json')));
+  for (const dir of dirs) {
+    const have = installedBaileys(dir);
+    const wanted = wantedBaileys(dir);
+    let target = latest && versionLess(wanted, latest) ? latest : wanted;
+    if (latest && !versionLess(latest, target)) target = latest;
+    if (!target || !versionLess(have, target)) continue;
+    const where = dir === appRoot ? 'root' : 'mias';
+    console.log(`[BAILEYS] Updating ${where} Baileys ${have || '(unknown)'} -> ${target}...`);
+    const r = spawnSync(npmBin, ['install', `${BAILEYS_ALIAS}@npm:${BAILEYS_REAL}@${target}`, '--no-save', '--no-audit', '--no-fund', '--legacy-peer-deps', '--loglevel', 'error'], {
+      cwd: dir, stdio: 'inherit', env: process.env, timeout: 300000,
+    });
+    const now = installedBaileys(dir);
+    if (r.status === 0 && now === target) console.log(`[BAILEYS] ✅ ${where} Baileys is now ${now}.`);
+    else console.warn(`[BAILEYS] ⚠️ Could not update ${where} Baileys (still ${now || have || 'unknown'}). Starting with it anyway.`);
+  }
+}
+try { autoUpdateBaileys(); } catch (e) { console.warn('[BAILEYS] auto-update skipped:', e?.message || e); }
 try { require('../lib/shims/ensure-helpers.cjs'); } catch {}
 
 const { constants: osConstants } = require('node:os');

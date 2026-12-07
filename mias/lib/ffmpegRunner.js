@@ -9,8 +9,15 @@
 //     and queues the rest instead of starting them all together;
 //   • retries the start with a short back-off when the system says EAGAIN /
 //     ENOMEM / EMFILE (the cap is usually freed a moment later);
-//   • limits each ffmpeg encode to FFMPEG_THREADS threads (default 2) so a
-//     single conversion can't eat the whole thread budget on a many-core host.
+//   • limits EVERY thread pool of each ffmpeg run to FFMPEG_THREADS (default 2):
+//     decoders (-threads before each -i), filters (-filter_threads /
+//     -filter_complex_threads) and the encoder (-threads before the output).
+//     ffmpeg 7 otherwise opens one thread per CPU core in each of those pools,
+//     so on a 24-core host one sticker job wants ~50+ threads and the panel's
+//     thread limit kills it with "Error opening output files: Resource
+//     temporarily unavailable";
+//   • when ffmpeg still dies because the server is out of threads, waits a moment
+//     and runs it again with a single thread per pool (FFMPEG_RETRIES, default 3).
 import { spawn } from "child_process";
 import path from "path";
 
@@ -46,19 +53,59 @@ export function isFfmpegBinary(bin) {
   return /^ffmpeg(\.exe)?$/i.test(path.basename(String(bin || "")));
 }
 
+export const FFMPEG_RETRIES = Math.max(0, Math.floor(Number(process.env.FFMPEG_RETRIES ?? 3)) || 0);
+
 /**
- * Adds "-threads N" as an output option (just before the output file) when the
- * command has an output and does not choose its own thread count. Probe-only
- * commands (last argument is an input) are left untouched.
+ * Caps every ffmpeg thread pool at `threads`:
+ *   - "-filter_threads N -filter_complex_threads N" as global options (start),
+ *   - "-threads N" in front of every "-i" that doesn't set its own (decoders),
+ *   - "-threads N" just before the output file (encoder).
+ * Probe-only commands (last argument is an input) get only the input/filter caps.
+ * Thread options the caller already set are kept as they are.
  */
 export function withThreadCap(args, threads = FFMPEG_THREADS) {
   const list = Array.isArray(args) ? args.map(String) : [];
-  if (list.length < 2 || list.includes("-threads")) return list;
+  if (list.length < 2) return list;
+  const n = String(Math.max(1, Math.floor(Number(threads)) || 1));
   const last = list[list.length - 1];
-  if (!last || last.startsWith("-")) return list;
   const lastInput = list.lastIndexOf("-i");
-  if (lastInput >= 0 && lastInput + 1 === list.length - 1) return list; // no output file
-  return [...list.slice(0, -1), "-threads", String(threads), last];
+  const hasOutput = !!last && !last.startsWith("-") && !(lastInput >= 0 && lastInput + 1 === list.length - 1);
+
+  const out = [];
+  if (!list.includes("-filter_threads")) out.push("-filter_threads", n);
+  if (!list.includes("-filter_complex_threads")) out.push("-filter_complex_threads", n);
+  let segmentStart = 0; // options since the previous input belong to the next input
+  for (let i = 0; i < list.length; i++) {
+    const a = list[i];
+    if (a === "-i") {
+      const own = list.slice(segmentStart, i).includes("-threads");
+      if (!own) out.push("-threads", n);
+      out.push(a);
+      if (i + 1 < list.length) out.push(list[++i]);
+      segmentStart = i + 1;
+      continue;
+    }
+    if (hasOutput && i === list.length - 1) {
+      const outputOpts = list.slice(segmentStart, i);
+      if (!outputOpts.includes("-threads")) out.push("-threads", n);
+    }
+    out.push(a);
+  }
+  return out;
+}
+
+/**
+ * True when ffmpeg's own output says it could not get a thread / memory.
+ * libx264 reports a failed thread start as a generic "-22 (Invalid argument)"
+ * while opening the encoder, so encoder/output open failures count too: a
+ * retry with one thread is cheap and fixes exactly that case.
+ */
+export function isOutOfThreads(text) {
+  const t = String(text || "");
+  if (/Resource temporarily unavailable|pthread_create|Cannot allocate memory|\bEAGAIN\b|code:? -11\b/i.test(t)) return true;
+  // Real input/option problems (no audio track, bad file) — retrying won't help.
+  if (/matches no streams|does not contain any stream|Failed to set value|No such file or directory|Invalid data found|could not find codec|Unknown encoder|Unrecognized option/i.test(t)) return false;
+  return /return code -22\b|Error while opening encoder|Could not open encoder|Error opening output files?|Nothing was written into output file/i.test(t);
 }
 
 function spawnOnce(bin, args, options) {
@@ -104,9 +151,25 @@ export async function spawnWithRetry(bin, args, options = {}) {
  * Runs a binary to completion inside the job limit.
  * Resolves { code, signal, out } on exit (any exit code), rejects only when the
  * process can't be started or runs past timeoutMs (then it is killed).
+ * An ffmpeg run that fails because the server ran out of threads is retried
+ * (after a short wait) with one thread per pool.
  */
-export async function runProcess(bin, args, { timeoutMs = 240000, captureStdout = true, maxOutput = 20000 } = {}) {
-  const finalArgs = isFfmpegBinary(bin) ? withThreadCap(args) : (args || []).map(String);
+export async function runProcess(bin, args, opts = {}) {
+  const ffmpeg = isFfmpegBinary(bin);
+  if (!ffmpeg) return runOnce(bin, (args || []).map(String), opts);
+  let res = await runOnce(bin, withThreadCap(args), opts);
+  for (let attempt = 0; attempt < FFMPEG_RETRIES && res.code !== 0 && isOutOfThreads(res.out); attempt++) {
+    await sleep(RETRY_DELAYS_MS[Math.min(attempt + 1, RETRY_DELAYS_MS.length - 1)]);
+    console.warn(`[ffmpeg] server was out of threads, retrying with 1 thread (attempt ${attempt + 1}/${FFMPEG_RETRIES})`);
+    res = await runOnce(bin, withThreadCap(args, 1), opts);
+  }
+  if (res.code !== 0 && isOutOfThreads(res.out)) {
+    res.out = String(res.out || "").trimEnd() + "\nthe server is out of free threads right now, please try again in a moment";
+  }
+  return res;
+}
+
+async function runOnce(bin, finalArgs, { timeoutMs = 240000, captureStdout = true, maxOutput = 20000 } = {}) {
   await acquire();
   let released = false;
   const done = () => { if (!released) { released = true; release(); } };

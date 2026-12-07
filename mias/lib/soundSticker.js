@@ -8,7 +8,7 @@
  *     .message.stickerMessage.audioMessage (field 26) -> Ogg/Opus voice clip
  * The WebP's EXIF JSON also carries "sound-sha256" (base64 SHA-256 of the plain
  * Ogg file) so WhatsApp can match the two. Baileys knows both proto fields, so no
- * proto patching is needed — but it must be @itsliaaa/baileys 0.4.4 or newer:
+ * proto patching is needed — but it must be @itsliaaa/baileys 0.4.4 or newer (the bot ships 0.5.6+):
  * older builds don't unwrap audioStickerMessage when sending, so the stanza goes
  * out as a "text" message without a media type and WhatsApp silently drops it.
  */
@@ -134,8 +134,14 @@ export async function toStickerOpus(buffer, { ext = "mp4", maxSeconds = SOUND_ST
       stderr = await run(await ffmpegBinary(), ["-hide_banner", "-y", "-i", input, "-map", "0:a:0", "-vn", "-sn", "-dn",
         "-t", String(maxSeconds), "-af", "aresample=48000:async=1:first_pts=0", "-c:a", "libopus", "-b:a", "48k",
         "-vbr", "on", "-ac", "1", "-ar", "48000", "-application", "audio", "-avoid_negative_ts", "make_zero", "-f", "ogg", output]);
-    } catch {
-      return null; // no audio stream
+    } catch (e) {
+      // Only "this video has no sound" means a plain sticker is correct. Anything
+      // else (server out of threads, broken file) must reach the user instead of
+      // quietly turning into a silent sticker.
+      const why = String(e?.stderr || e?.message || e || "");
+      if (/matches no streams|does not contain any stream|Failed to set value '0:a/i.test(why)) return null;
+      const line = String(e?.message || "").trim().split("\n").filter(Boolean).pop() || "ffmpeg failed";
+      throw new Error("couldn't read the video's sound: " + line.slice(0, 140));
     }
     if (!fs.existsSync(output)) return null;
     const ogg = fs.readFileSync(output);

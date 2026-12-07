@@ -178,7 +178,10 @@ async function runFfmpeg(input, output, { animated, fps = MAX_VIDEO_FPS, seconds
     "-vf", vf,
     "-c:v", "libwebp",
     "-lossless", "0",
-    "-compression_level", "6",
+    // Animated: level 4. Level 6 on padded (transparent-edged) frames is ~70x
+    // slower (a 5 s portrait clip took ~3 minutes instead of ~2 s), which ran
+    // into the 180 s timeout and made ".sticker" on a video look silent.
+    "-compression_level", animated ? "4" : "6",
     "-q:v", String(quality != null ? quality : (animated ? 58 : 75)),
     "-an",
   ];

@@ -8,7 +8,7 @@ import { execFileSync } from 'child_process';
 import * as B from '@whiskeysockets/baileys';
 import { createStickerFromBuffer } from '../lib/stickerMedia.js';
 import { findSoundSticker, findSoundStickerFor, canSendSoundStickers, toStickerOpus, sendSoundSticker, setStickerSoundHash, downloadMedia } from '../lib/soundSticker.js';
-import { withThreadCap, runProcess, MAX_JOBS } from '../lib/ffmpegRunner.js';
+import { withThreadCap, runProcess, MAX_JOBS, isOutOfThreads } from '../lib/ffmpegRunner.js';
 import { convertToMp4 } from '../lib/videoTools.js';
 
 const { proto, getMediaKeys } = B;
@@ -97,7 +97,9 @@ test('commands are wired and keep their existing text', () => {
 test('installed Baileys really sends sound stickers as media (not dropped as text)', () => {
   assert.equal(canSendSoundStickers(B), true, 'normalizeMessageContent must unwrap audioStickerMessage');
   const pkg = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
-  assert.match(pkg.dependencies['@whiskeysockets/baileys'], /@0\.4\.([4-9]|\d{2,})/, 'mias must pin @itsliaaa/baileys >= 0.4.4');
+  assert.match(pkg.dependencies['@whiskeysockets/baileys'], /@\^?(0\.4\.([4-9]|\d{2,})|0\.([5-9]|\d{2,})\.\d+|[1-9]\d*\.\d+\.\d+)/, 'mias must use @itsliaaa/baileys >= 0.4.4');
+  const rootPkg = JSON.parse(fs.readFileSync(new URL('../../package.json', import.meta.url), 'utf8'));
+  assert.equal(rootPkg.dependencies['@whiskeysockets/baileys'], pkg.dependencies['@whiskeysockets/baileys'], 'root and mias must ask for the same Baileys');
   const old = { normalizeMessageContent: (m) => m, prepareWAMessageMedia: () => {}, generateWAMessageFromContent: () => {} };
   assert.equal(canSendSoundStickers(old), false);
 });
@@ -116,11 +118,20 @@ test('findSoundStickerFor gets the sound from the stored original when the quote
   assert.ok(none.sticker && !none.audio);
 });
 
-test('ffmpeg runner caps threads only when there is an output and limits parallel jobs', async () => {
-  assert.deepEqual(withThreadCap(['-y', '-i', 'in.mp4', '-c:v', 'libx264', 'out.mp4'], 2), ['-y', '-i', 'in.mp4', '-c:v', 'libx264', '-threads', '2', 'out.mp4']);
-  assert.deepEqual(withThreadCap(['-hide_banner', '-i', 'probe.mp4'], 2), ['-hide_banner', '-i', 'probe.mp4']);
-  assert.deepEqual(withThreadCap(['-i', 'a', '-threads', '4', 'o'], 2), ['-i', 'a', '-threads', '4', 'o']);
-  assert.deepEqual(withThreadCap(['-i', 'a', '-f', 'null', '-'], 2), ['-i', 'a', '-f', 'null', '-']);
+test('ffmpeg runner caps every thread pool (decoders, filters, encoder) and limits parallel jobs', async () => {
+  const F = ['-filter_threads', '2', '-filter_complex_threads', '2'];
+  assert.deepEqual(withThreadCap(['-y', '-i', 'in.mp4', '-c:v', 'libx264', 'out.mp4'], 2), [...F, '-y', '-threads', '2', '-i', 'in.mp4', '-c:v', 'libx264', '-threads', '2', 'out.mp4']);
+  // two inputs (sound sticker -> mp4): each decoder is capped
+  assert.deepEqual(withThreadCap(['-y', '-stream_loop', '-1', '-i', 'v.mp4', '-i', 's.ogg', '-c:v', 'copy', 'o.mp4'], 1), ['-filter_threads', '1', '-filter_complex_threads', '1', '-y', '-stream_loop', '-1', '-threads', '1', '-i', 'v.mp4', '-threads', '1', '-i', 's.ogg', '-c:v', 'copy', '-threads', '1', 'o.mp4']);
+  // probe only: no output thread option
+  assert.deepEqual(withThreadCap(['-hide_banner', '-i', 'probe.mp4'], 2), [...F, '-hide_banner', '-threads', '2', '-i', 'probe.mp4']);
+  // caller's own thread choices are kept
+  assert.deepEqual(withThreadCap(['-threads', '3', '-i', 'a', '-threads', '4', 'o'], 2), [...F, '-threads', '3', '-i', 'a', '-threads', '4', 'o']);
+  assert.deepEqual(withThreadCap(['-i', 'a', '-f', 'null', '-'], 2), [...F, '-threads', '2', '-i', 'a', '-f', 'null', '-']);
+  // thread-start failures are retried, real input problems are not
+  assert.equal(isOutOfThreads('Error opening output files: Resource temporarily unavailable'), true);
+  assert.equal(isOutOfThreads('[vost#0:0/libx264 @ 0x1] Terminating thread with return code -22 (Invalid argument)'), true);
+  assert.equal(isOutOfThreads("Failed to set value '0:a:0' for option 'map': Invalid argument\nError opening output files: Invalid argument"), false);
   // all six started their promise at once, but only MAX_JOBS processes may be alive together
   const alive = [];
   const watch = setInterval(() => { try { alive.push(Number(execFileSync('sh', ['-c', "ps -C sleep -o stat=,args= | grep 0.31 | grep -vc '^Z' || true"]).toString().trim()) || 0); } catch {} }, 50);

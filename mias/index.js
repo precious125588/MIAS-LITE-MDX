@@ -63807,6 +63807,7 @@ try {
       const _0x36722e = _0x57eb3c ? "sticker" : _0x2c5d8e ? "image" : _0x51e33f ? "audio" : "video";
       // Sound sticker: fetch its sound so the MP4 plays with it.
       let _tomp4Sound = null;
+      let _tomp4SoundProblem = '';
       const _tomp4StickerAudio = _0x57eb3c ? findSoundStickerFor({ 'stickerMessage': _0x57eb3c }, _0x19d4de?.["stanzaId"]).audio : null;
       if (_tomp4StickerAudio) {
         try {
@@ -63816,6 +63817,7 @@ try {
             _0x2a74f2["writeFileSync"](_tomp4Sound, _tomp4Ogg);
           }
         } catch (_tomp4SoundErr) {
+          _tomp4SoundProblem = "couldn't download the sticker's sound (" + String(_tomp4SoundErr?.["message"] || _tomp4SoundErr).slice(0, 120) + ")";
           console["warn"]("[tomp4] could not download the sticker's sound:", _tomp4SoundErr?.["message"] || _tomp4SoundErr);
         }
       }
@@ -63824,6 +63826,9 @@ try {
         'timeoutMs': 0x29810,
         'soundPath': _tomp4Sound
       });
+      if (_0x1b4f34["ok"] && _0x1b4f34["soundError"]) {
+        _tomp4SoundProblem = "couldn't add the sound (" + String(_0x1b4f34["soundError"]).slice(0, 120) + ")";
+      }
       let _0x387b42 = null;
       if (_0x1b4f34['ok'] && _0x2a74f2["existsSync"](_0xf0c52c) && _0x2a74f2['statSync'](_0xf0c52c)["size"] > 0x0) {
         _0x387b42 = _0x2a74f2["readFileSync"](_0xf0c52c);
@@ -63860,6 +63865,11 @@ try {
       }, {
         'quoted': _0x47f06a
       }));
+      if (_tomp4SoundProblem) {
+        try {
+          await sendReply(_0x3f4d38, _0x47f06a, "⚠️ Video sent without the sticker's sound: " + _tomp4SoundProblem);
+        } catch {}
+      }
       await _0x2f2fba(null);
     } catch (_0x2d8590) {
       console["error"]("[tomp4] error:", _0x2d8590?.["message"] || _0x2d8590);

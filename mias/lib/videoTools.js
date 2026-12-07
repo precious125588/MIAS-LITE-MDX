@@ -159,6 +159,7 @@ export async function splitVideoFile(inPath, outDir, info, segSec = SPLIT_SECOND
 export async function convertToMp4(inPath, outPath, { kind = "video", timeoutMs = 240000, soundPath = null } = {}) {
   const scaleEven = "scale=trunc(iw/2)*2:trunc(ih/2)*2";
   let lastErr = "";
+  let soundError = "";
   const attempt = async (args) => {
     try { await runFfmpeg(["-y", ...args, outPath], { timeoutMs }); return true; }
     catch (e) {
@@ -267,16 +268,28 @@ export async function convertToMp4(inPath, outPath, { kind = "video", timeoutMs 
           try {
             if (!nativeSound) fs.writeFileSync(audioPath, stickerAudio);
             fs.renameSync(outPath, silentPath);
+            // "-shortest" alone doesn't stop a looped, stream-copied video, so the
+            // MP4 came out several times longer than the sound. Cut it at the
+            // sound's length.
+            let soundSeconds = 0;
+            try { soundSeconds = Number((await probeFile(audioPath))?.duration) || 0; } catch {}
             try {
               await runFfmpeg(["-y", "-stream_loop", "-1", "-i", silentPath, "-i", audioPath,
                 "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy",
                 ...(nativeSound ? ["-c:a", "aac", "-b:a", "128k", "-ac", "2"] : ["-c:a", "copy"]), "-shortest",
+                ...(soundSeconds > 0 ? ["-t", soundSeconds.toFixed(2)] : []),
                 "-movflags", "+faststart", outPath], { timeoutMs });
             } catch (muxErr) {
               lastErr = lastLine(muxErr?.stderr) || muxErr?.message || "";
+              soundError = lastErr || "ffmpeg could not mix the sound in";
               try { fs.copyFileSync(silentPath, outPath); } catch {}
             }
-          } catch {}
+          } catch (soundErr) {
+            soundError = soundErr?.message || String(soundErr);
+            if (!fs.existsSync(outPath) && fs.existsSync(silentPath)) {
+              try { fs.copyFileSync(silentPath, outPath); } catch {}
+            }
+          }
         }
       }
     } finally {
@@ -308,5 +321,5 @@ export async function convertToMp4(inPath, outPath, { kind = "video", timeoutMs 
   }
 
   // Preserve quality as-is: do not re-encode with HD boost or degrade original file
-  return { ok, error: lastErr };
+  return { ok, error: lastErr, soundError };
 }
