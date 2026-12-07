@@ -627,6 +627,15 @@ export function setRollbackEnvFlag(enable) {
     }
     fs.writeFileSync(envPath, content, "utf8");
   } catch {}
+  // dotenv loaded these into memory at boot; editing .env alone left the old value active
+  // until the next restart, which kept blocking .update after a rollback.
+  if (enable) {
+    process.env.AUTO_PULL = "off";
+    process.env.BUILD_SYNC = "off";
+  } else {
+    if (String(process.env.AUTO_PULL || "").toLowerCase() === "off") delete process.env.AUTO_PULL;
+    if (String(process.env.BUILD_SYNC || "").toLowerCase() === "off") delete process.env.BUILD_SYNC;
+  }
 }
 
 function writeBuildStamp(sha, message = "Rollback", author = "MIAS LITE MDX") {
@@ -667,34 +676,56 @@ function writeBuildStamp(sha, message = "Rollback", author = "MIAS LITE MDX") {
   }
 }
 
+/** Why the last applyUpdateCode / applyRollbackCode call failed, for the chat message. */
+export let lastUpdateError = null;
+
+function describeSyncFailure(result) {
+  if (!result) return "no result from the downloader";
+  const reasons = {
+    disabled: "auto-sync is switched off (AUTO_PULL/BUILD_SYNC=off)",
+    "in-rollback": "bot is in rollback mode",
+    "remote-unknown": "could not reach GitHub",
+    "archive-failed": "archive download/extract failed",
+  };
+  const base = reasons[result.reason] || String(result.reason || "unknown error");
+  return result.detail ? `${base}: ${result.detail}` : base;
+}
+
+async function syncViaArchive(remoteSha, extra = {}) {
+  const { syncLatestCode } = require("../../lib/code-updater.cjs");
+  const local = readLocalCommit();
+  const result = await syncLatestCode({
+    root: REPO_ROOT,
+    local: { sha: local.sha },
+    remote: { sha: remoteSha },
+    skipGit: true,
+    log: (line) => console.log(line),
+    ...extra,
+  });
+  const ok = !!result?.updated || result?.reason === "current";
+  if (!ok) {
+    lastUpdateError = describeSyncFailure(result);
+    console.error("[UPDATER] Archive update did not apply:", lastUpdateError);
+  }
+  return ok;
+}
+
 /**
- * Apply git pull / hard reset and update build stamp
+ * Apply git pull / hard reset and update build stamp.
+ * opts.manual: true for the owner's .update command, which must not be blocked by the
+ * automatic-sync switches a previous rollback left behind.
  */
-export async function applyUpdateCode(remoteSha, commitMessage, author) {
+export async function applyUpdateCode(remoteSha, commitMessage, author, opts = {}) {
+  const manual = Boolean(opts.manual);
+  lastUpdateError = null;
   // Clear rollback mode on manual update
   saveRollbackState(null, remoteSha, commitMessage, false);
   setRollbackEnvFlag(false);
   let pulled = false;
   const hasGit = fs.existsSync(path.join(REPO_ROOT, ".git"));
+  const archiveOpts = manual ? { ignoreDisableFlags: true, forceUpdate: true } : {};
 
-  if (!hasGit) {
-    // Panel install (no .git): download the new archive now, before the restart. Writing only the
-    // build stamp left the old files on disk, and the restart did not re-run the code sync.
-    try {
-      const { syncLatestCode } = require("../../lib/code-updater.cjs");
-      const local = readLocalCommit();
-      const result = await syncLatestCode({
-        root: REPO_ROOT,
-        local: { sha: local.sha },
-        remote: { sha: remoteSha },
-        log: (line) => console.log(line),
-      });
-      pulled = !!result?.updated || result?.reason === "current";
-      if (!pulled) console.error("[UPDATER] Archive update did not apply:", result?.reason, result?.detail || "");
-    } catch (err) {
-      console.error("[UPDATER] Archive update failed:", err?.message || err);
-    }
-  } else if (fs.existsSync(path.join(REPO_ROOT, ".git"))) {
+  if (hasGit) {
     try {
       const previousSha = execSync("git rev-parse HEAD", {
         cwd: REPO_ROOT,
@@ -703,7 +734,7 @@ export async function applyUpdateCode(remoteSha, commitMessage, author) {
       }).trim().toLowerCase();
 
       execSync("git config pull.rebase false", { cwd: REPO_ROOT, stdio: "ignore" });
-      execSync(`git fetch origin ${REPO_BRANCH} --quiet`, { cwd: REPO_ROOT, stdio: "ignore" });
+      execSync(`git fetch origin ${REPO_BRANCH} --quiet`, { cwd: REPO_ROOT, stdio: "ignore", timeout: 180000 });
       execSync(`git reset --hard origin/${REPO_BRANCH}`, { cwd: REPO_ROOT, stdio: "ignore" });
 
       const installedSha = execSync("git rev-parse HEAD", {
@@ -718,12 +749,22 @@ export async function applyUpdateCode(remoteSha, commitMessage, author) {
       }
       pulled = true;
     } catch (err) {
-      console.error("[UPDATER] Git reset/pull failed:", err?.message || err);
+      console.warn("[UPDATER] Git reset/pull failed, trying the archive instead:", err?.message || err);
+    }
+  }
+
+  if (!pulled) {
+    // Panel install (no .git), or git failed: download the archive of the commit before the restart.
+    try {
+      pulled = await syncViaArchive(remoteSha, archiveOpts);
+    } catch (err) {
+      lastUpdateError = err?.message || String(err);
+      console.error("[UPDATER] Archive update failed:", lastUpdateError);
     }
   }
 
   // Stamp only what really landed; otherwise the next check would think the new code is already here.
-  if (hasGit || pulled) writeBuildStamp(remoteSha, commitMessage, author || "precious125588");
+  if (pulled) writeBuildStamp(remoteSha, commitMessage, author || "precious125588");
   return pulled;
 }
 
@@ -731,6 +772,7 @@ export async function applyUpdateCode(remoteSha, commitMessage, author) {
  * Apply git rollback to target commit
  */
 export async function applyRollbackCode(targetSha, commitMessage = "Rollback") {
+  lastUpdateError = null;
   let success = false;
   const hasGit = fs.existsSync(path.join(REPO_ROOT, ".git"));
 
@@ -762,9 +804,12 @@ export async function applyRollbackCode(targetSha, commitMessage = "Rollback") {
         local: { sha: local.sha },
         remote: { sha: targetSha },
         forceRollback: true,
+        ignoreDisableFlags: true,
+        skipGit: true,
         log: (line) => console.log(line),
       });
       success = !!result?.updated || result?.reason === "current";
+      if (!success) lastUpdateError = describeSyncFailure(result);
     } catch (err) {
       console.error("[UPDATER] Archive rollback failed:", err?.message || err);
     }
@@ -1006,7 +1051,12 @@ function startAutoUpdatePoller(ctx) {
     _pendingCode = null;
     try {
       console.log(`[AUTO-UPDATE] Bot idle after ${Math.round(waited / 1000)}s. Applying ${pending.sha.slice(0, 7)} — "${pending.message}"...`);
-      await applyUpdateCode(pending.sha, pending.message, pending.author);
+      const appliedOk = await applyUpdateCode(pending.sha, pending.message, pending.author);
+      if (!appliedOk) {
+        // Nothing changed on disk, so restarting would only drop the connection. Retry next cycle.
+        console.warn(`[AUTO-UPDATE] Could not apply ${pending.sha.slice(0, 7)}: ${lastUpdateError || "unknown error"}. Will retry.`);
+        return;
+      }
 
       const ownerNumber = String(CONFIG?.OWNER_NUMBER || "").replace(/[^0-9]/g, "");
       if (ownerNumber) {
@@ -1272,10 +1322,11 @@ export function installUpdateCommand(ctx) {
 
       // Frame 3: Pull code and apply
       await sleep(300);
-      const applied = await applyUpdateCode(remote.sha, remote.message, remote.author);
+      const applied = await applyUpdateCode(remote.sha, remote.message, remote.author, { manual: true });
       if (!applied) {
         await sock.sendMessage(jid, { react: { text: "⚠️", key: msg.key } }).catch(() => {});
-        await editOrSend(sock, jid, `❌ *Update failed:* could not download commit \`${remote.sha.slice(0, 7)}\`. Still on the current code.`, liveKey, msg);
+        const why = lastUpdateError ? `\n🧾 _Reason:_ ${String(lastUpdateError).slice(0, 300)}` : "";
+        await editOrSend(sock, jid, `❌ *Update failed:* could not download commit \`${remote.sha.slice(0, 7)}\`. Still on the current code.${why}`, liveKey, msg);
         return;
       }
 

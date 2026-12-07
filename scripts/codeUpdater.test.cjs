@@ -103,3 +103,38 @@ test('aborts before writing anything when the archive is incomplete', async () =
   assert.equal(fs.readFileSync(path.join(root, 'server.js'), 'utf8'), 'old server');
   assert.ok(logs.some((l) => /could not update/i.test(l)));
 });
+
+test('manual update is not blocked by AUTO_PULL=off left behind by a rollback', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cu-test-'));
+  const archive = makeArchive(tmp, NEW_SHA, { 'server.js': 'new server' }, { sha: NEW_SHA, files: { 'server.js': 'x' } });
+  const root = path.join(tmp, 'app');
+  write(root, 'server.js', 'old server');
+  write(root, 'lib/precious-build-stamp.json', JSON.stringify({ sha: OLD_SHA, files: { 'server.js': 'x' } }));
+  const env = { UPDATE_ARCHIVE_FILE: archive, AUTO_PULL: 'off', BUILD_SYNC: 'off' };
+  const blocked = await syncLatestCode({ root, env, local: { sha: OLD_SHA }, remote: { sha: NEW_SHA } });
+  assert.equal(blocked.reason, 'disabled');
+  const r = await syncLatestCode({ root, env, local: { sha: OLD_SHA }, remote: { sha: NEW_SHA }, ignoreDisableFlags: true, forceUpdate: true });
+  assert.equal(r.updated, true);
+  assert.equal(fs.readFileSync(path.join(root, 'server.js'), 'utf8'), 'new server');
+});
+
+test('broken git checkout falls back to the archive', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cu-test-'));
+  const archive = makeArchive(tmp, NEW_SHA, { 'server.js': 'new server' }, { sha: NEW_SHA, files: { 'server.js': 'x' } });
+  const root = path.join(tmp, 'app');
+  write(root, 'server.js', 'old server');
+  write(root, 'lib/precious-build-stamp.json', JSON.stringify({ sha: OLD_SHA, files: { 'server.js': 'x' } }));
+  write(root, '.git/HEAD', 'garbage'); // not a usable repo, git fetch fails
+  const r = await syncLatestCode({ root, env: { UPDATE_ARCHIVE_FILE: archive }, local: { sha: OLD_SHA }, remote: { sha: NEW_SHA } });
+  assert.equal(r.updated, true);
+  assert.equal(r.via, 'archive');
+});
+
+test('node extractor reads GitHub archives when tar is unavailable', () => {
+  const { extractWithNode } = require('../lib/code-updater.cjs');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cu-test-'));
+  const archive = makeArchive(tmp, NEW_SHA, { 'mias/deep/file.js': 'hello' }, { sha: NEW_SHA, files: {} });
+  const out = path.join(tmp, 'out');
+  extractWithNode(archive, out);
+  assert.equal(fs.readFileSync(path.join(out, 'MIAS-LITE-MDX-' + NEW_SHA, 'mias/deep/file.js'), 'utf8'), 'hello');
+});
