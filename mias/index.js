@@ -22999,6 +22999,11 @@ cmd(['sticker', 's'], {
     });
   } catch (_stkNoteErr) {
     console["warn"]("[sticker] progress note failed:", _stkNoteErr?.["message"] || _stkNoteErr);
+    try {
+      _0x4dfe1c = await _0x583515["sendMessage"](_0x5dcf49, {
+        'text': "✨ *MIAS MDX Sticker*\n\n⬡ Downloading media...\n◻ Converting to sticker..."
+      });
+    } catch {}
   }
   const _0x1f4602 = _0x4dfe1c?.['key'] || null;
   const _stkEdit = async (_s, _j, _k, _t) => {
@@ -23063,6 +23068,8 @@ cmd(['sticker', 's'], {
     if (!_stkEdited) {
       try { await sendReply(_0x583515, _0x31b4d8, "❌ Sticker failed: " + _stkWhy); } catch (_stkReplyErr) {
         console["error"]("[sticker] could not send the failure reason:", _stkReplyErr?.["message"] || _stkReplyErr);
+        // Last try: the same reason as a plain message, without quoting the command.
+        try { await _0x583515["sendMessage"](_0x5dcf49, { 'text': "❌ Sticker failed: " + _stkWhy }); } catch {}
       }
     }
   }
