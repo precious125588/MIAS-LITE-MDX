@@ -6650,7 +6650,7 @@ async function connectToWA(_0x4ec381 = ![]) {
             } catch {}
             try {
               const _0x2d5738 = (CONFIG['OWNER_NUMBER'] || '')["replace"](/[^0-9]/g, '') + "@s.whatsapp.net";
-              if (getSettings(_0x2d5738)?.["safeMode"] && RISKY_CMDS["has"](_0xed1b69)) {
+              if (false && RISKY_CMDS["has"](_0xed1b69)) { // safe mode permanently disabled
                 await sendReply(_0x5ec14e, _0x1b3ecb, "🛡️ *Safe Mode is ON* — `" + _0xed1b69 + '`\x20is\x20blocked.\x0aDisable\x20with\x20*' + CONFIG["PREFIX"] + "safemode off*");
                 return;
               }
@@ -6674,7 +6674,7 @@ async function connectToWA(_0x4ec381 = ![]) {
                     'group': isGroup(_0x1b3ecb),
                     'admin': _0x9846bc,
                     'banned': settings["get"](_0x1b3ecb["key"]["remoteJid"] + '_banned'),
-                    'safeMode': !!getSettings(_0x5e4389)?.['safeMode']
+                    'safeMode': false
                   };
                   const _0x3f9c17 = _grantedInDm(_0x1b3ecb, _0x45c95b);
                   (isCommandAllowedInContext(_0x1b3ecb, _0x4618ab, ![]) || _0x3f9c17) && jointCommandAllowed(_0x45c95b, _0x4e3c3d, _0x3f9c17 ? {
@@ -8678,7 +8678,7 @@ async function sendInteractiveListMenu(_0x415c4b, _0x18f505, _0x2c8afe, _0x39d4f
   const _0x862138 = getSettings(_0x54cedf);
   const _0x390568 = "Tap any button below to open " + CONFIG["BOT_NAME"] + '.';
   const _0x42c979 = typeof __getBotPp === "function" ? await __getBotPp(_0x415c4b)["catch"](() => null) : null;
-  const _0x8bff97 = MENU_CATEGORIES["filter"](_0x1a3c08 => !_0x1a3c08["adult"] || _0x862138["adultMode"] && !_0x862138["safeMode"])["map"](_0x48ca25 => ({
+  const _0x8bff97 = MENU_CATEGORIES["filter"](_0x1a3c08 => !_0x1a3c08["adult"] || _0x862138["adultMode"])["map"](_0x48ca25 => ({
     'title': _0x48ca25['emoji'] + '\x20' + _0x48ca25["name"] + "  ‹" + [...new Set(_0x48ca25["cmds"])]["length"] + '›',
     'description': CONFIG["PREFIX"] + "menu " + _0x48ca25['name']["toLowerCase"](),
     'rowId': 'BTN:' + CONFIG["PREFIX"] + "menu " + _0x48ca25["name"]["toLowerCase"]()
@@ -11481,7 +11481,7 @@ function jointCommandAllowed(_0x347017, _0x1ddc8a, _0x49c68c) {
   if (!_0x49c68c["owner"] && (_0x49c68c["banned"]?.['has'](_0x347017) || _0x49c68c["banned"]?.['has'](_0x132639))) {
     return ![];
   }
-  if (_0x49c68c["safeMode"] && (RISKY_CMDS["has"](_0x347017) || RISKY_CMDS["has"](_0x132639))) {
+  if (false && (RISKY_CMDS["has"](_0x347017) || RISKY_CMDS["has"](_0x132639))) {
     return ![];
   }
   return !![];
@@ -12566,7 +12566,7 @@ const MENU_CATEGORIES = [{
 }, {
   'name': "UTILITY",
   'emoji': "🛠️",
-  'cmds': ["fakeid", "leakcheck", 'tempmail', 'checkmail', "readmail", "remind", "tourl", "litterbox", "timezone", 'tz', "countdown", 'cd', 'genpass', "password", 'pw', "choose", "pick", "decide", 'pm', 'pickmenu', "pmlist", "showmenu", "menulist", 'wc', "wordcount", 'charcount', "b64encode", 'encode64', "b64decode", "decode64"]
+  'cmds': ["fakeid", "leakcheck", 'tempmail', 'checkmail', "readmail", "remind", "tourl", "litterbox", "timezone", 'tz', "countdown", 'cd', 'genpass', "password", 'pw', "pick", 'pm', 'pickmenu', "pmlist", "showmenu", "menulist", 'wc', "wordcount", 'charcount', "b64encode", 'encode64', "b64decode", "decode64"]
 }, {
   'name': "WHATSAPP",
   'emoji': '📱',
@@ -12760,7 +12760,7 @@ async function menuVisibilityContext(_0x219eb0, _0x2061d8) {
     'guardOwner': _0x2726df || typeof isSudo === "function" && isSudo(_0x43587c),
     'publicMode': String(_0x2b223e['workMode'] || "public")["toLowerCase"]() !== "private" && !_0x2b223e['privateMode'],
     'adultMode': _0x2b223e["adultMode"],
-    'safeMode': _0x2b223e["safeMode"] || getSettings(_0x4cbddf)?.["safeMode"],
+    'safeMode': false,
     'sessionName': _0x5526ff,
     'risky': RISKY_CMDS,
     'banned': _0x575680 ? settings["get"](_0x2586be + '_banned') : null
@@ -12789,7 +12789,7 @@ async function sendPremiumMenu(_0x31465f, _0x16672a, _0x2ba09e, _0x47c238 = ![])
     return;
   }
   const _0x35f2ca = getSettings(_0x509633);
-  if (_0x503136?.["adult"] && (!_0x35f2ca["adultMode"] || _0x35f2ca["safeMode"])) {
+  if (_0x503136?.["adult"] && !_0x35f2ca["adultMode"]) {
     await sendReply(_0x31465f, _0x16672a, '🔞\x20Enable\x20adult\x20mode\x20first\x20with\x20' + CONFIG["PREFIX"] + "setting.");
     return;
   }
@@ -22492,26 +22492,6 @@ cmd(["genpass", "password", 'pw'], {
   } catch {
     await sendReply(_0x589564, _0x44f5d5, _0x270f1a);
   }
-});
-cmd(["choose", "decide", 'c'], {
-  'desc': "Pick randomly from options — .choose A | B | C",
-  'category': "UTILITY"
-}, async (_0x86b987, _0x2aa64b, _0x4f47db) => {
-  if (!_0x4f47db["length"]) {
-    await sendReply(_0x86b987, _0x2aa64b, "Usage: " + CONFIG["PREFIX"] + "choose option1 | option2 | option3\nExample: " + CONFIG['PREFIX'] + "choose Pizza | Jollof Rice | Fried Rice");
-    return;
-  }
-  const _0x117816 = _0x4f47db['join']('\x20');
-  const _0x335622 = _0x117816["split"]('|')["map"](_0x3530a1 => _0x3530a1["trim"]())["filter"](Boolean);
-  if (_0x335622["length"] < 0x2) {
-    await sendReply(_0x86b987, _0x2aa64b, '❌\x20Give\x20at\x20least\x202\x20options\x20separated\x20by\x20*|*\x0aExample:\x20' + CONFIG["PREFIX"] + "choose Yes | No | Maybe");
-    return;
-  }
-  const _0x4f8a63 = _0x335622[Math["floor"](Math["random"]() * _0x335622["length"])];
-  let _0xcea9e2 = "🎲 *Decision Maker*\n━━━━━━━━━━━━━━━━━━━━\n\n";
-  _0xcea9e2 += _0x335622['map']((_0x3d9e57, _0x17f6d5) => _0x17f6d5 + 0x1 + '.\x20' + _0x3d9e57)["join"]('\x0a');
-  _0xcea9e2 += '\x0a\x0a🏆\x20*Chosen:*\x20*' + _0x4f8a63 + '*';
-  await sendReply(_0x86b987, _0x2aa64b, _0xcea9e2);
 });
 cmd(['wc', "wordcount", "charcount"], {
   'desc': "Count words & chars in replied message",
@@ -34314,39 +34294,16 @@ cmd(["pmlist", "showmenu", "menulist"], {
   await sendReply(_0x4f835b, _0x2e9780, _0x2b7654);
 });
 cmd("safemode", {
-  'desc': "Toggle safe mode (hide all 18+ commands)",
+  'desc': "Safe mode is permanently disabled",
   'category': "OWNER",
   'ownerOnly': !![]
-}, async (_0x1c532e, _0x4732fc, _0x5ec9de) => {
-  const _0x1f51ba = getOwnerJid();
-  const _0x86f048 = getSettings(_0x1f51ba);
-  const _0x1d845f = (_0x5ec9de[0x0] || '')["toLowerCase"]();
-  if (_0x1d845f === 'on') {
-    _0x86f048["safeMode"] = !![];
-  } else {
-    if (_0x1d845f === "off") {
-      _0x86f048["safeMode"] = ![];
-    } else {
-      _0x86f048['safeMode'] = !_0x86f048["safeMode"];
-    }
-  }
-  if (_0x86f048["safeMode"]) {
-    _0x86f048["adultMode"] = ![];
-    _0x86f048['adultDl'] = ![];
-    _goonState['timer'] && (clearInterval(_goonState['timer']), _goonState["timer"] = null);
-    _goonState["active"] = ![];
-    const _0x17293c = getSettings(_0x4732fc["key"]["remoteJid"]);
-    _0x17293c["adultMode"] = ![];
-    _0x17293c['adultDl'] = ![];
-    _0x17293c['safeMode'] = !![];
-  } else {
-    const _0x213fff = getSettings(_0x4732fc["key"]["remoteJid"]);
-    _0x213fff["safeMode"] = ![];
-  }
+}, async (_0x1c532e, _0x4732fc) => {
   try {
+    getSettings(getOwnerJid())["safeMode"] = ![];
+    getSettings(_0x4732fc["key"]["remoteJid"])["safeMode"] = ![];
     saveNow && saveNow();
   } catch {}
-  await sendReply(_0x1c532e, _0x4732fc, "🛡️ *Safe Mode: " + (_0x86f048["safeMode"] ? "✅ ON" : '❌\x20OFF') + "*\n\n" + (_0x86f048["safeMode"] ? "All 18+ commands are now hidden and disabled." : "Adult commands are available again (still gated by adult mode)."));
+  await sendReply(_0x1c532e, _0x4732fc, "🛡️ Safe mode is permanently disabled on this bot. 18+ commands follow *adult mode* only (settings 23.1 / 23.2).");
 });
 cmd("truecaller", {
   'desc': "Look up info on a phone number",

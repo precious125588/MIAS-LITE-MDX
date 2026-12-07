@@ -159,7 +159,6 @@ export function isMenuEntryVisible(name, entry, context = {}) {
   // controls what the menu lists. Creator-only tools stay hidden from others.
   if (entry.groupOnly && !context.group) return false;
   if (!context.owner && context.banned?.has(name)) return false;
-  if (context.safeMode && context.risky?.has(name)) return false;
   return true;
 }
 // Aliases registered as extra names for the same command (same entry object, or a
@@ -213,7 +212,7 @@ export function canonicalMenuEntries(commands, aliases = new Map(), categories =
     const category = REMOVED_MENU_CATEGORIES.has(rawCategory) ? shared.get(canonical) : rawCategory;
     if (!category || REMOVED_MENU_CATEGORIES.has(category)) continue;
     const definition = categories.find(cat => normalizeMenuCategory(cat.name, categories) === category);
-    if ((definition?.adult || ['ADULT', 'HENTAI', 'NSFW'].includes(category)) && context.owner !== undefined && (!context.adultMode || context.safeMode)) continue;
+    if ((definition?.adult || ['ADULT', 'HENTAI', 'NSFW'].includes(category)) && context.owner !== undefined && !context.adultMode) continue;
     if (!unique.has(canonical) || name === canonical) unique.set(canonical, { name: canonical, category, entry: primary });
   }
   return [...unique.values()].sort((a, b) => a.name.localeCompare(b.name));
