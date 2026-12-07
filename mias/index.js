@@ -10670,6 +10670,27 @@ function __voCaptureKey(_m) {
   const _id = _m?.["key"]?.['id'];
   return _id ? String(_id) : (_m?.["key"]?.['remoteJid'] || '') + '|' + (_m?.["key"]?.["participant"] || '');
 }
+function __voIsFromOwner(_sock, _m) {
+  try {
+    const _k = _m?.["key"] || {};
+    if (_k["fromMe"]) return true;
+    const _chat = String(_k["remoteJid"] || '');
+    // The copy saved when the view-once first arrived knows whether we sent it.
+    try {
+      const _saved = _k["id"] ? (_msgRetryStore.get(_chat + '|' + _k["id"]) || _msgRetryStore.get(_k["id"])) : null;
+      if (_saved && _saved["_fromMe"]) return true;
+    } catch {}
+    const _isDm = _chat && !_chat.endsWith('@g.us') && _chat !== 'status@broadcast' && !_chat.endsWith('@newsletter');
+    const _candidates = [_k["participantAlt"], _k["participant"], _m?.["participant"], _isDm && !_k["participant"] ? _chat : ''].filter(Boolean);
+    const _botNum = _cleanNum(String(_sock?.["user"]?.["id"] || _botJid || '').split(':')[0]);
+    for (const _j of _candidates) {
+      if (typeof isOwner === "function" && isOwner(_j)) return true;
+      const _n = _cleanNum(String((typeof resolveLid === "function" ? resolveLid(_j) : _j) || _j).split(':')[0]);
+      if (_botNum && _n && _n.length >= 7 && _n === _botNum) return true;
+    }
+  } catch {}
+  return false;
+}
 async function handleViewOnce(_0x5b7e75, _0x3fdc92, _0x5d36c6 = null) {
   let _0x4701a0 = '';
   let _0x463779 = ![];
@@ -10694,6 +10715,11 @@ async function handleViewOnce(_0x5b7e75, _0x3fdc92, _0x5d36c6 = null) {
     const _0x5ee739 = _ownerList.find(_s => _s?.["antiViewOnce"]) || _ownerList[0] || {};
     const _0x2a902d = _0xc7badd && typeof getSettings === "function" ? getSettings(_0xc7badd) : {};
     if (!_0x5ee739?.['antiViewOnce']) {
+      return;
+    }
+    // The owner's own view-once (sent from the bot's number, from the owner's
+    // number, or quoted later by someone) is never revealed.
+    if (__voIsFromOwner(_0x5b7e75, _0x3fdc92)) {
       return;
     }
 
@@ -11487,6 +11513,33 @@ function jointCommandAllowed(_0x347017, _0x1ddc8a, _0x49c68c) {
   }
   return !![];
 }
+// ADULT COMMANDS: PERMANENTLY OFF
+// Every adult/18+ command that existed up to now is switched off in code: it is
+// never registered, never shown in a menu and can't be turned back on from
+// settings. Names other features also use (e.g. "xdl" for X/Twitter downloads)
+// keep working, because only the adult registration of a name is dropped.
+// New adult commands added later with NEW names are not affected by this list.
+function __permanentlyDisabledAdultCommands() {
+  return __permanentlyDisabledAdultCommands._set ||= new Set([
+    "adult", "adultdl", "anal", "anysitedl", "ass", "bdsm", "blacknsfw", "boobs", "bottomless", "collared",
+    "collared18", "cum", "cumsluts", "dc69", "dcanal", "dcass", "dcbdsm", "dcblackp", "dcboobs", "dcbottomless",
+    "dccollared", "dccum", "dccumsluts", "dcdick", "dcdom", "dcdp", "dceaster", "dcextreme", "dcfeet", "dcfinger",
+    "dcfuck", "dcfuta", "dcgay", "dcgroup", "dckiss", "dclick", "dcpegged", "dcphgif", "dcpuffies", "dcpussy",
+    "dcreal", "dcsuck", "dctattoo", "dctiny", "dctoys", "dcxmas", "dick", "domination", "dp18", "easter18",
+    "extreme18", "feet18", "finger18", "fuck", "futa", "gay18", "goon", "goonmode", "goonoff", "goonstatus",
+    "group18", "hanime", "hanimesearch", "hentaigif", "hentaisfm", "hentaivid", "hsearch", "htimig", "kiss18",
+    "lick18", "nsfwdl", "pegged", "ph", "phdl", "phgif", "phsearch", "pornhub", "pornlink", "pornmaster",
+    "pornmasterv6", "pornmasterv7", "puffies", "pussy", "r34detail", "r34home", "r34info", "randomass",
+    "randombokep", "randomhentai", "randomnsfw", "randompussy", "rdl", "real18", "rule34", "rule34detail",
+    "rule34search", "sixtynine", "spankdl", "suck18", "tattoo18", "tiny18", "toys18", "xdl", "xget", "xhamster",
+    "xhdl", "xhsearch", "xmas18", "xnxx", "xnxx-dl", "xnxxdl", "xnxxsearch", "xsearch", "xsearch2", "xsrch",
+    "xvddl", "xvdl", "xvideo-dl", "xvideos", "xvideosdl", "xvideossearch", "xvl", "xvs", "xvsearch", "xxnx"
+  ]);
+}
+function __isAdultRegistration(_opts) {
+  const _cat = String(_opts?.['category'] || '').trim().toUpperCase();
+  return _opts?.['adult'] === true || _cat === 'ADULT' || _cat === 'NSFW' || _cat === 'HENTAI';
+}
 function cmd(_0x44932f, _0x587db2, _0x5ed9ad) {
   typeof _0x44932f === "object" && _0x44932f !== null && !Array['isArray'](_0x44932f) && (_0x5ed9ad = _0x587db2, _0x587db2 = _0x44932f, _0x44932f = []);
   const _0x1ca995 = []["concat"](_0x44932f || [])["map"](_0xf2c010 => typeof _0xf2c010 === 'string' ? _0xf2c010['trim']()['toLowerCase']() : '')["filter"](Boolean);
@@ -11507,6 +11560,10 @@ function cmd(_0x44932f, _0x587db2, _0x5ed9ad) {
   }
   const _0x5d847e = _0x1ca995["filter"](_0x541755 => !_0x541755['startsWith']('dc') && !_0x541755['includes']("disabled"));
   if (!_0x5d847e["length"]) {
+    return;
+  }
+  // Old adult commands never get registered (see __permanentlyDisabledAdultCommands).
+  if (__isAdultRegistration(_0x587db2) && _0x5d847e.some(_n => __permanentlyDisabledAdultCommands().has(_n))) {
     return;
   }
   const _0x4d046c = _0x5d847e[0x0];
@@ -11597,6 +11654,13 @@ function isCommandDisabled(_0x554a9a) {
   // DavidCyril (DC) commands are permanently off: every .dc* command and every *dc alias.
   if (isDcCommandName(_0x4fba1c)) {
     return !![];
+  }
+  // Old adult commands are permanently off, unless the name now belongs to a normal command.
+  if (__permanentlyDisabledAdultCommands().has(_0x4fba1c)) {
+    const _adultLeft = commands["get"](_0x4fba1c);
+    if (!_adultLeft || __isAdultRegistration(_adultLeft)) {
+      return !![];
+    }
   }
   const _0x52df20 = commands["get"](_0x4fba1c);
   const _0x3d27dc = String(_0x52df20?.["canonical"] || aliases["get"](_0x4fba1c) || '')["toLowerCase"]();

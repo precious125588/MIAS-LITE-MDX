@@ -146,6 +146,8 @@ const PLATFORM_ENDPOINTS = {
 
 export function detectPlatform(text) {
   for (const [platform, regex] of Object.entries(PLATFORM_PATTERNS)) {
+    // Adult downloads are permanently off: adult links are never auto-downloaded.
+    if (platform === "adult") continue;
     if (regex.test(String(text || ""))) return platform;
   }
   return null;
