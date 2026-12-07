@@ -16675,16 +16675,38 @@ cmd('vision', {
   }
 });
 // Prexzy TTS: every voice from https://docs.prexzyapis.com (Text To Speech section).
-// Tried in random order; when one fails the bot moves on to the next. Reaction-only, no text replies.
+// Tried in random order, a few at a time; the first voice that answers is sent. Reactions only,
+// except a usage line when there is no text.
 const PREXZY_TTS_ENDPOINTS = ["/tts/tts-adult-female--1-american-english-truvoice", "/tts/tts-adult-female--2-american-english-truvoice", "/tts/tts-adult-male--1-american-english-truvoice", "/tts/tts-adult-male--2-american-english-truvoice", "/tts/tts-adult-male--3-american-english-truvoice", "/tts/tts-adult-male--4-american-english-truvoice", "/tts/tts-adult-male--5-american-english-truvoice", "/tts/tts-adult-male--6-american-english-truvoice", "/tts/tts-adult-male--7-american-english-truvoice", "/tts/tts-adult-male--8-american-english-truvoice", "/tts/tts-female-whisper", "/tts/tts-male-whisper", "/tts/tts-mary", "/tts/tts-mary-for-telephone", "/tts/tts-mary-in-hall", "/tts/tts-mary-in-space", "/tts/tts-mary-in-stadium", "/tts/tts-mike", "/tts/tts-mike-for-telephone", "/tts/tts-mike-in-hall", "/tts/tts-mike-in-space", "/tts/tts-mike-in-stadium", "/tts/tts-robosoft-five", "/tts/tts-robosoft-four", "/tts/tts-robosoft-one", "/tts/tts-robosoft-six", "/tts/tts-robosoft-three", "/tts/tts-robosoft-two", "/tts/tts-sam", "/tts/amy", "/tts/arthur", "/tts/beatrice", "/tts/camila", "/tts/casey", "/tts/charlie", "/tts/david", "/tts/dylan", "/tts/ella", "/tts/emma", "/tts/eric", "/tts/ethan", "/tts/evie", "/tts/freddie", "/tts/freya", "/tts/grace", "/tts/hannah", "/tts/henry", "/tts/isabella", "/tts/isla", "/tts/ivy", "/tts/jackson", "/tts/jacob", "/tts/james", "/tts/jennifer", "/tts/joey", "/tts/john", "/tts/julie", "/tts/justin", "/tts/katrina", "/tts/kevin", "/tts/layla", "/tts/leo", "/tts/lily", "/tts/marcus", "/tts/matthew", "/tts/max", "/tts/mia", "/tts/michael", "/tts/noah", "/tts/olivia", "/tts/owen", "/tts/paul", "/tts/phoebe", "/tts/quincy", "/tts/sally", "/tts/sam", "/tts/scott", "/tts/sophia", "/tts/sophie", "/tts/theo", "/tts/thomas", "/tts/tts-ar", "/tts/tts-zhcn", "/tts/tts-cs", "/tts/tts-da", "/tts/tts-nl", "/tts/tts-en", "/tts/tts-fi", "/tts/tts-fr", "/tts/tts-de", "/tts/tts-el", "/tts/tts-he", "/tts/tts-hi", "/tts/tts-hu", "/tts/tts-id", "/tts/tts-it", "/tts/tts-ja", "/tts/tts-ko", "/tts/tts-no", "/tts/tts-pl", "/tts/tts-pt", "/tts/tts-ro", "/tts/tts-ru", "/tts/tts-es", "/tts/tts-sv", "/tts/tts-zhtw", "/tts/tts-th", "/tts/tts-tr", "/tts/tts-uk", "/tts/tts-vi", "/tts/victor", "/tts/william", "/tts/xena", "/tts/xianran", "/tts/xiaofei", "/tts/xiaofeng", "/tts/xiaohao", "/tts/xiaohua", "/tts/xiaojie", "/tts/xiaolei", "/tts/xiaolu", "/tts/xiaoming", "/tts/xiaoqing", "/tts/xiaotao", "/tts/xiaowei", "/tts/xiaoxiang", "/tts/xiaoxuan", "/tts/xiaoxue", "/tts/xiaoyan", "/tts/xiaoyi", "/tts/xiaoying", "/tts/xiaoyuan", "/tts/xiaoze", "/tts/xiaozhe", "/tts/xiaozheng"];
-async function __prexzyTtsOnce(_ttsPath, _ttsText) {
+// One fresh connection per TTS request: reused keep-alive sockets on panels could stall
+// a request with no error, which left the 🎤 reaction stuck forever.
+const __ttsHttpsAgent = new (require("https")["Agent"])({ 'keepAlive': false });
+const __ttsReqOpts = (_signal) => ({
+  'responseType': "arraybuffer",
+  'timeout': 0x4e20,
+  'maxContentLength': 0x19 * 0x400 * 0x400,
+  'httpsAgent': __ttsHttpsAgent,
+  'signal': _signal,
+  'headers': { 'User-Agent': "Mozilla/5.0", 'Accept': "*/*", 'Accept-Encoding': "identity", 'Connection': "close" }
+});
+// Hard time limit: axios' timeout only fires on a silent socket, so a slow trickle never ended.
+function __ttsWithTimeout(_p, _ms, _label, _onTimeout) {
+  let _t;
+  return Promise.race([
+    _p,
+    new Promise((_res, _rej) => {
+      _t = setTimeout(() => {
+        try { _onTimeout && _onTimeout(); } catch {}
+        _rej(new Error(_label + " timed out after " + Math.round(_ms / 1000) + "s"));
+      }, _ms);
+    })
+  ]).finally(() => clearTimeout(_t));
+}
+async function __prexzyTtsOnce(_ttsPath, _ttsText, _signal) {
   const _r = await _0x4a8c7e["get"]("https://prexzyapis.com" + _ttsPath, {
+    ...__ttsReqOpts(_signal),
     'params': { 'text': _ttsText },
-    'responseType': "arraybuffer",
-    'timeout': 0x4e20,
-    'maxContentLength': 0x19 * 0x400 * 0x400,
-    'validateStatus': _s => _s >= 0xc8 && _s < 0x12c,
-    'headers': { 'User-Agent': "Mozilla/5.0", 'Accept': "*/*" }
+    'validateStatus': _s => _s >= 0xc8 && _s < 0x12c
   });
   let _ct = String(_r["headers"]?.["content-type"] || '');
   let _buf = Buffer["from"](_r["data"] || []);
@@ -16694,11 +16716,11 @@ async function __prexzyTtsOnce(_ttsPath, _ttsText) {
     if (_j?.["status"] === false) throw new Error(_j?.["error"] || "api error");
     let _u = _j?.["audio_url"] || _j?.["audio"] || _j?.["url"] || _j?.["result"]?.["url"] || (typeof _j?.["result"] === "string" ? _j["result"] : null);
     if (!_u || typeof _u !== "string") throw new Error("no audio url");
-    let _a = await _0x4a8c7e["get"](_u, { 'responseType': "arraybuffer", 'timeout': 0x4e20, 'maxContentLength': 0x19 * 0x400 * 0x400, 'headers': { 'User-Agent': "Mozilla/5.0" } });
+    let _a = await _0x4a8c7e["get"](_u, __ttsReqOpts(_signal));
     const _direct = tmpfilesResolver.resolveTmpfilesDownload({ contentType: _a["headers"]?.["content-type"], url: _u, body: _a["data"] });
     if (_direct) {
       _u = _direct;
-      _a = await _0x4a8c7e["get"](_direct, { 'responseType': "arraybuffer", 'timeout': 0x4e20, 'maxContentLength': 0x19 * 0x400 * 0x400, 'headers': { 'User-Agent': "Mozilla/5.0" } });
+      _a = await _0x4a8c7e["get"](_direct, __ttsReqOpts(_signal));
     }
     _ct = String(_a["headers"]?.["content-type"] || '');
     _buf = Buffer["from"](_a["data"] || []);
@@ -16712,63 +16734,114 @@ async function __prexzyTtsOnce(_ttsPath, _ttsText) {
   }
   return _buf;
 }
+// Tries a few voices at once and keeps the first that answers; the rest are cancelled.
+async function __prexzyTtsRace(_ttsText, _opts = {}) {
+  const _wave = _opts.wave || 3;
+  const _perTryMs = _opts.perTryMs || 30000;
+  const _deadline = Date["now"]() + (_opts.totalMs || 90000);
+  const _maxTries = _opts.maxTries || 21;
+  const _order = PREXZY_TTS_ENDPOINTS["slice"]();
+  for (let _i = _order["length"] - 1; _i > 0; _i--) {
+    const _k = Math["floor"](Math["random"]() * (_i + 1));
+    [_order[_i], _order[_k]] = [_order[_k], _order[_i]];
+  }
+  let _tries = 0;
+  const _errors = [];
+  while (_tries < _maxTries && _order["length"]) {
+    const _left = _deadline - Date["now"]();
+    if (_left < 3000) break;
+    const _batch = _order.splice(0, Math.min(_wave, _maxTries - _tries));
+    _tries += _batch["length"];
+    const _ctrls = _batch.map(() => new AbortController());
+    const _limit = Math.min(_perTryMs, _left);
+    let _settled = false;
+    try {
+      const _won = await Promise.any(_batch.map((_path, _n) =>
+        __ttsWithTimeout(__prexzyTtsOnce(_path, _ttsText, _ctrls[_n]["signal"]), _limit, "voice " + _path, () => _ctrls[_n].abort())
+          .then((_audio) => {
+            if (!_audio || _audio["length"] <= 0x3e8) throw new Error("voice " + _path + " returned no audio");
+            return { _path, _audio };
+          })
+          .catch((_e) => {
+            if (_settled) throw _e; // cancelled because another voice already won
+            const _m = _e?.["message"] || String(_e);
+            _errors.push(_m);
+            console["warn"]("[tts] voice " + _path + " failed:", _m);
+            throw _e;
+          })
+      ));
+      _settled = true;
+      _ctrls.forEach((_c) => { try { _c.abort(); } catch {} });
+      console["log"]("[tts] voice " + _won._path + " ok after " + _tries + " tries, bytes=" + _won._audio["length"]);
+      return _won._audio;
+    } catch {
+      _ctrls.forEach((_c) => { try { _c.abort(); } catch {} });
+    }
+  }
+  console["warn"]("[tts] no voice answered after " + _tries + " tries:", _errors.slice(-3).join(" | "));
+  return null;
+}
 cmd(["tts", "say", "speak"], {
   'desc': "Text to speech with a random voice — .tts <text> (or reply to a message)",
   'category': 'AUDIO',
   'keepTts': true
 }, async (_0x1803e3, _0x391c37, _0x25046e) => {
   const _ttsJid = _0x391c37['key']['remoteJid'];
-  const _ttsCtx = _0x391c37["message"]?.["extendedTextMessage"]?.["contextInfo"]?.["quotedMessage"];
-  const _ttsQuoted = _ttsCtx?.["conversation"] || _ttsCtx?.["extendedTextMessage"]?.["text"] || _ttsCtx?.["imageMessage"]?.["caption"] || _ttsCtx?.["videoMessage"]?.["caption"] || '';
-  const _ttsText = (_0x25046e["join"]('\x20').trim() || String(_ttsQuoted).trim()).slice(0, 0x3e8);
-  const _ttsClear = () => setTimeout(() => react(_0x1803e3, _0x391c37, ''), 0xbb8);
-  if (!_ttsText) {
-    await react(_0x1803e3, _0x391c37, '❌');
-    _ttsClear();
-    return;
-  }
-  await react(_0x1803e3, _0x391c37, '🎤');
-  const _ttsOrder = PREXZY_TTS_ENDPOINTS["slice"]();
-  for (let _i = _ttsOrder["length"] - 1; _i > 0; _i--) {
-    const _k = Math["floor"](Math["random"]() * (_i + 1));
-    [_ttsOrder[_i], _ttsOrder[_k]] = [_ttsOrder[_k], _ttsOrder[_i]];
-  }
-  const _ttsDeadline = Date["now"]() + 0x1d4c0; // give up after 2 minutes
-  let _ttsAudio = null;
-  let _ttsTries = 0;
-  for (const _ttsPath of _ttsOrder) {
-    if (Date["now"]() > _ttsDeadline || _ttsTries >= 0x14) break;
-    _ttsTries++;
+  const _ttsClear = () => setTimeout(() => react(_0x1803e3, _0x391c37, '').catch(() => {}), 0xbb8);
+  const _ttsReact = (_e) => Promise.resolve().then(() => react(_0x1803e3, _0x391c37, _e)).catch(() => {});
+  let _ttsDone = false;
+  try {
+    const _ttsCtx = _0x391c37["message"]?.["extendedTextMessage"]?.["contextInfo"]?.["quotedMessage"];
+    const _ttsQuoted = _ttsCtx?.["conversation"] || _ttsCtx?.["extendedTextMessage"]?.["text"] || _ttsCtx?.["imageMessage"]?.["caption"] || _ttsCtx?.["videoMessage"]?.["caption"] || '';
+    const _ttsArgs = Array.isArray(_0x25046e) ? _0x25046e : String(_0x25046e || '').split(/\s+/);
+    const _ttsText = (_ttsArgs["join"]('\x20').trim() || String(_ttsQuoted).trim()).slice(0, 0x3e8);
+    if (!_ttsText) {
+      await _ttsReact('❌');
+      let _pfx = '.';
+      try { _pfx = (typeof getEffectivePrefix === "function" ? getEffectivePrefix() : CONFIG["PREFIX"]) || '.'; } catch {}
+      try {
+        await sendReply(_0x1803e3, _0x391c37, "❌ *Usage:* `" + _pfx + "tts <text>`\n_or reply to a message with_ `" + _pfx + "tts`");
+      } catch {}
+      _ttsDone = true;
+      _ttsClear();
+      return;
+    }
+    await _ttsReact('🎤');
+    const _ttsAudio = await __prexzyTtsRace(_ttsText);
+    if (!_ttsAudio) {
+      await _ttsReact('❌');
+      _ttsDone = true;
+      _ttsClear();
+      return;
+    }
+    let _sent = false;
     try {
-      _ttsAudio = await __prexzyTtsOnce(_ttsPath, _ttsText);
-      if (_ttsAudio && _ttsAudio["length"] > 0x3e8) {
-        console["log"]("[tts] voice " + _ttsPath + " ok after " + _ttsTries + " tries, bytes=" + _ttsAudio["length"]);
-        break;
+      await __ttsWithTimeout(_0x1803e3["sendMessage"](_ttsJid, { 'audio': _ttsAudio, 'mimetype': 'audio/mpeg' }, { 'quoted': _0x391c37 }), 60000, "send audio");
+      _sent = true;
+    } catch (_ttsSendErr) {
+      console["warn"]("[tts] send as audio failed, trying voice note:", _ttsSendErr?.["message"] || _ttsSendErr);
+    }
+    if (!_sent) {
+      try {
+        const _ogg = await __preciousVoiceBuffer(_ttsAudio, 'mp3');
+        await __ttsWithTimeout(_0x1803e3["sendMessage"](_ttsJid, { 'audio': _ogg, 'mimetype': 'audio/ogg; codecs=opus', 'ptt': true }, { 'quoted': _0x391c37 }), 60000, "send voice note");
+        _sent = true;
+      } catch (_ttsPttErr) {
+        console["warn"]("[tts] send as voice note failed:", _ttsPttErr?.["message"] || _ttsPttErr);
       }
-      _ttsAudio = null;
-    } catch (_ttsErr) {
-      _ttsAudio = null;
-      console["warn"]("[tts] voice " + _ttsPath + " failed:", _ttsErr?.["message"] || _ttsErr);
+    }
+    await _ttsReact(_sent ? '✅' : '❌');
+    _ttsDone = true;
+    _ttsClear();
+  } catch (_ttsErr) {
+    console["warn"]("[tts] failed:", _ttsErr?.["message"] || _ttsErr);
+  } finally {
+    // Whatever happened, never leave the 🎤 reaction hanging.
+    if (!_ttsDone) {
+      await _ttsReact('❌');
+      _ttsClear();
     }
   }
-  if (!_ttsAudio) {
-    await react(_0x1803e3, _0x391c37, '❌');
-    _ttsClear();
-    return;
-  }
-  try {
-    await _0x1803e3["sendMessage"](_ttsJid, {
-      'audio': _ttsAudio,
-      'mimetype': 'audio/mpeg'
-    }, {
-      'quoted': _0x391c37
-    });
-    await react(_0x1803e3, _0x391c37, '✅');
-  } catch (_ttsSendErr) {
-    console["warn"]("[tts] send failed:", _ttsSendErr?.["message"] || _ttsSendErr);
-    await react(_0x1803e3, _0x391c37, '❌');
-  }
-  _ttsClear();
 });
 cmd("transcribe", {
   'desc': "Transcribe audio",
