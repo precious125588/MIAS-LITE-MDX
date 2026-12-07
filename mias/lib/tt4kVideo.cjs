@@ -2,6 +2,7 @@
 
 const { spawn, execFile } = require("child_process");
 const { promisify } = require("util");
+const { IS_PANEL, panelThreads } = require("./panelHost.cjs");
 const execFileAsync = promisify(execFile);
 const fs = require("fs");
 const os = require("os");
@@ -84,15 +85,17 @@ function buildFfmpegArgs(inputPath, outputPath, opts, profile) {
   const copyAudio = opts.copyAudio !== undefined
     ? Boolean(opts.copyAudio)
     : Boolean(!opts.sourceProbe || !opts.sourceProbe.audioCodec || opts.sourceProbe.audioCodec === "aac" || opts.sourceProbe.audioCodec === "mp3");
-  const maxThreads = Math.max(1, Math.min(4, Number(process.env.FFMPEG_THREADS) || 4));
-  const threadCount = String(opts.threads || (lowMemory ? Math.min(2, maxThreads) : maxThreads));
+  const maxThreads = panelThreads();
+  const threadCount = IS_PANEL
+    ? String(opts.threads || (lowMemory ? Math.min(2, maxThreads) : maxThreads))
+    : (lowMemory ? "2" : "4");
   return [
     "-y",
     "-v", "error",
-    // Cap every ffmpeg thread pool: thread-capped panels (Pterodactyl / Kerm) refuse to open x264 otherwise.
-    "-filter_threads", lowMemory || opts.threads === 1 ? "1" : "2",
-    "-filter_complex_threads", "1",
-    "-threads", threadCount,
+    // Panels only (Pterodactyl / Kerm): cap every ffmpeg thread pool or x264 refuses to open.
+    ...(IS_PANEL
+      ? ["-filter_threads", lowMemory || opts.threads === 1 ? "1" : "2", "-filter_complex_threads", "1", "-threads", threadCount]
+      : (lowMemory ? ["-filter_threads", "1"] : [])),
     "-i", inputPath,
     "-map", "0:v:0",
     "-map", "0:a:0?",
@@ -260,7 +263,7 @@ async function processVideoTo4k(input, opts = {}) {
       }
 
       // Still failing (thread cap on the panel): the same 4K encode once more on a single thread.
-      if (!run.timedOut && (run.error ? run.error.code !== "ENOENT" : run.code !== 0)) {
+      if (IS_PANEL && !run.timedOut && (run.error ? run.error.code !== "ENOENT" : run.code !== 0)) {
         console.warn(`[4K video] encode failed (${(run.error && run.error.message) || `code ${run.code}: ${String(run.stderr || "").slice(0, 160)}`}), retrying on 1 thread`);
         removeFile(outputPath);
         const remaining = deadline - Date.now();

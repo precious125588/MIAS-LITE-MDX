@@ -18,6 +18,7 @@ const fsp = require('fs/promises');
 const path = require('path');
 const { execFile } = require('child_process');
 const { promisify } = require('util');
+const { IS_PANEL } = require('./panelHost.cjs');
 const execFileAsync = promisify(execFile);
 
 let resolveFfmpeg = () => 'ffmpeg';
@@ -73,9 +74,9 @@ async function makeWhatsAppPlayable(file, { maxOutputBytes = 64 * 1024 * 1024, t
     ? ['-hide_banner', '-loglevel', 'error', '-y', '-i', file, '-map', '0:v:0', '-map', '0:a?',
        '-c:v', 'copy', ...audioArgs, '-movflags', '+faststart', '-f', 'mp4', out]
     : ['-hide_banner', '-loglevel', 'error', '-y',
-       // Thread caps: thread-limited panels (Pterodactyl / Kerm) refuse to start x264 otherwise.
-       '-filter_threads', '1', '-filter_complex_threads', '1', '-threads', '2',
-       '-i', file, '-map', '0:v:0', '-map', '0:a?', '-threads', '2',
+       // Thread caps on panels only (Pterodactyl / Kerm): x264 refuses to start otherwise.
+       ...(IS_PANEL ? ['-filter_threads', '1', '-filter_complex_threads', '1', '-threads', '2'] : []),
+       '-i', file, '-map', '0:v:0', '-map', '0:a?', ...(IS_PANEL ? ['-threads', '2'] : []),
        '-c:v', 'libx264', '-preset', 'superfast', '-crf', '18', '-profile:v', 'high', '-pix_fmt', 'yuv420p',
        '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', '-f', 'mp4', out];
   const from = `${info.videoCodec}${info.pixFmt ? '/' + info.pixFmt : ''}`;
