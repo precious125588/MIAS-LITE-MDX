@@ -5,8 +5,8 @@
 // may have. When the cap is hit, starting ffmpeg fails at once with
 // "spawn ffmpeg EAGAIN" and the command used to report "Conversion failed".
 // This runner:
-//   • lets only a few ffmpeg jobs run at the same time (FFMPEG_MAX_JOBS, default 2)
-//     and queues the rest instead of starting them all together;
+//   • lets only a few ffmpeg jobs run at the same time 
+//     and queues the rest instead of starting them all together (FFMPEG_MAX_JOBS, default 1);
 //   • retries the start with a short back-off when the system says EAGAIN /
 //     ENOMEM / EMFILE (the cap is usually freed a moment later);
 //   • limits EVERY thread pool of each ffmpeg run to FFMPEG_THREADS (default 2):
@@ -29,7 +29,7 @@ function positiveInt(value, fallback) {
   return Number.isFinite(n) && n > 0 ? n : fallback;
 }
 
-export const MAX_JOBS = positiveInt(process.env.FFMPEG_MAX_JOBS, 2);
+export const MAX_JOBS = positiveInt(process.env.FFMPEG_MAX_JOBS, 1);
 export const FFMPEG_THREADS = positiveInt(process.env.FFMPEG_THREADS, 2);
 
 let active = 0;
@@ -104,7 +104,7 @@ export function isOutOfThreads(text) {
   const t = String(text || "");
   if (/Resource temporarily unavailable|pthread_create|Cannot allocate memory|\bEAGAIN\b|code:? -11\b/i.test(t)) return true;
   // Real input/option problems (no audio track, bad file) — retrying won't help.
-  if (/matches no streams|does not contain any stream|Failed to set value|No such file or directory|Invalid data found|could not find codec|Unknown encoder|Unrecognized option/i.test(t)) return false;
+  if (/matches no streams|does not contain any stream|Failed to set value|No such file or directory|Invalid data found|image data not found|Error submitting packet to decoder|could not find codec|Unknown encoder|Unrecognized option/i.test(t)) return false;
   return /return code -22\b|Error while opening encoder|Could not open encoder|Error opening output files?|Nothing was written into output file/i.test(t);
 }
 

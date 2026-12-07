@@ -6,8 +6,11 @@
  *   Message.audioStickerMessage (field 134, FutureProofMessage)
  *     .message.stickerMessage            -> the animated WebP
  *     .message.stickerMessage.audioMessage (field 26) -> Ogg/Opus voice clip
- * The WebP's EXIF JSON also carries "sound-sha256" (base64 SHA-256 of the plain
- * Ogg file) so WhatsApp can match the two. Baileys knows both proto fields, so no
+ * Matches what real WhatsApp clients send (checked against WhiskeySockets/Baileys
+ * issue #2932): the audio is "audio/ogg; codecs=opus" with ptt unset, and the WebP
+ * EXIF holds only the normal pack fields. Setting ptt or a "sound-sha256" EXIF
+ * key makes the sound icon show up greyed out on iPhones. WhatsApp's own limit
+ * is 10 s of sound (5 s for stickers made from a video). Baileys knows both proto fields, so no
  * proto patching is needed — but it must be @itsliaaa/baileys 0.4.4 or newer (the bot ships 0.5.6+):
  * older builds don't unwrap audioStickerMessage when sending, so the stanza goes
  * out as a "text" message without a media type and WhatsApp silently drops it.
@@ -19,7 +22,7 @@ import crypto from "crypto";
 import { isWebp, isAnimatedWebp, attachStickerAudio } from "./stickerMedia.js";
 import { runChecked } from "./ffmpegRunner.js";
 
-export const SOUND_STICKER_MAX_SECONDS = 30;
+export const SOUND_STICKER_MAX_SECONDS = 10;
 
 function baileysLib(override) {
   return override || globalThis.Baileys || {};
@@ -233,17 +236,17 @@ export async function sendSoundSticker(sock, jid, webp, ogg, { seconds = 5, quot
   if (!canSendSoundStickers(B)) throw new Error("this Baileys build is too old for sound stickers (needs @itsliaaa/baileys 0.4.4 or newer)");
   if (!isWebp(webp)) throw new Error("sticker is not a WebP");
   if (!Buffer.isBuffer(ogg) || ogg.length < 200) throw new Error("sound is empty");
-  const clean = attachStickerAudio(webp, null); // drop the old private MSND chunk; the sound travels natively now
-  const sha = crypto.createHash("sha256").update(ogg).digest("base64");
-  const sticker = setStickerSoundHash(clean, sha);
+  // Drop the old private MSND chunk (the sound travels natively now). No
+  // "sound-sha256" EXIF key: it breaks playback on iPhones.
+  const sticker = attachStickerAudio(webp, null);
   const upload = sock.waUploadToServer;
   const animated = isAnimatedWebp(sticker);
   const [{ stickerMessage }, { audioMessage }] = await withTimeout(Promise.all([
     B.prepareWAMessageMedia({ sticker, isAnimated: animated }, { upload }),
-    B.prepareWAMessageMedia({ audio: ogg, mimetype: "audio/ogg; codecs=opus", ptt: true }, { upload }),
+    B.prepareWAMessageMedia({ audio: ogg, mimetype: "audio/ogg; codecs=opus", ptt: false }, { upload }),
   ]), timeoutMs, "sound sticker upload");
   audioMessage.mimetype = "audio/ogg; codecs=opus";
-  audioMessage.ptt = true;
+  delete audioMessage.ptt;
   audioMessage.seconds = Math.max(1, Math.round(seconds));
   stickerMessage.isAnimated = animated;
   stickerMessage.audioMessage = audioMessage;

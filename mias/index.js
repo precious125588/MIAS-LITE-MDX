@@ -22948,7 +22948,10 @@ cmd(['sticker', 's'], {
     const _0xfe8577 = await createStickerFromBuffer(_0x38d8b2, {
       'mediaType': _0x16f32c?.["mimetype"] || (_0xe338fa ? "video/mp4" : "image/jpeg"),
       'pack': _0x3db7bf,
-      'author': CONFIG["OWNER_NAME"] || "MIAS MDX"
+      'author': CONFIG["OWNER_NAME"] || "MIAS MDX",
+      // The video's sound goes out as a native WhatsApp sound sticker below, so
+      // skip the old in-file copy (it cost up to 3 extra ffmpeg runs).
+      'sound': false
     });
     await editMessage(_0x583515, _0x5dcf49, _0x1f4602, "✨ *MIAS MDX Sticker*\n\n⬢ Downloading media... ✅\n⬢ Converting to WebP... ✅\n⬡ Sending...");
     if (!Buffer['isBuffer'](_0xfe8577) || _0xfe8577["length"] < 0x40 || _0xfe8577["subarray"](0x0, 0x4)["toString"]("ascii") !== "RIFF" || _0xfe8577["subarray"](0x8, 0xc)["toString"]('ascii') !== 'WEBP') {

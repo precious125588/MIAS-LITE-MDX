@@ -156,6 +156,40 @@ export async function splitVideoFile(inPath, outDir, info, segSec = SPLIT_SECOND
 
 // Converts any supported input to MP4 for .tomp4 without re-encoding when possible,
 // delivering the file as it is and preserving exact qualities. Returns { ok, error }.
+// Decodes a (possibly animated) WebP sticker into raw RGB frames on disk with
+// sharp, using one libvips thread so it fits on thread-limited hosts. Frames are
+// decoded in small batches so a long animation never sits in memory at once.
+// Returns { width, height, fps, seconds }.
+async function decodeStickerFrames(inPath, rawPath) {
+  const sharp = require("sharp");
+  try { sharp.concurrency(1); sharp.cache(false); } catch {}
+  const meta = await sharp(inPath, { animated: true }).metadata();
+  const pages = Math.max(1, Number(meta.pages) || 1);
+  const delays = Array.isArray(meta.delay) ? meta.delay.map((d) => Number(d) || 0) : [];
+  const totalMs = pages > 1 ? delays.slice(0, pages).reduce((a, d) => a + (d > 0 ? d : 100), 0) + Math.max(0, pages - delays.length) * 100 : 0;
+  const fps = pages > 1 ? Math.min(30, Math.max(1, Math.round((pages * 1000) / Math.max(1, totalMs)))) : 25;
+  const BATCH = 40;
+  let width = 0;
+  let height = 0;
+  const fd = fs.openSync(rawPath, "w");
+  try {
+    for (let page = 0; page < pages; page += BATCH) {
+      const count = Math.min(BATCH, pages - page);
+      const { data, info } = await sharp(inPath, { page, pages: count })
+        .flatten({ background: "#000000" }).removeAlpha().raw()
+        .toBuffer({ resolveWithObject: true });
+      const frameH = Math.floor(info.height / count);
+      if (!data?.length || info.channels !== 3 || frameH < 1) throw new Error("sticker frames could not be decoded");
+      if (!width) { width = info.width; height = frameH; }
+      if (info.width !== width || frameH !== height) throw new Error("sticker frames have different sizes");
+      fs.writeSync(fd, data, 0, width * height * 3 * count);
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+  return { width, height, fps, seconds: pages > 1 ? totalMs / 1000 : 0 };
+}
+
 export async function convertToMp4(inPath, outPath, { kind = "video", timeoutMs = 240000, soundPath = null } = {}) {
   const scaleEven = "scale=trunc(iw/2)*2:trunc(ih/2)*2";
   let lastErr = "";
@@ -170,130 +204,63 @@ export async function convertToMp4(inPath, outPath, { kind = "video", timeoutMs 
   };
   let ok = false;
   if (kind === "sticker") {
-    // Check if the sticker is an animated WebP
-    let animated = false;
+    // ffmpeg 7 cannot decode animated WebP: fed one directly it prints "image data
+    // not found" forever (with -loop 1 it never ends until the timeout). So the
+    // frames are decoded with sharp and handed to ffmpeg as raw video, and the
+    // sticker's sound (native sound sticker: soundPath, Ogg/Opus; older MIAS
+    // stickers: private MSND chunk) is mixed in during the same single ffmpeg run.
+    const nativeSound = soundPath && fs.existsSync(soundPath) && fs.statSync(soundPath).size > 0 ? soundPath : null;
+    const tag = `${Date.now()}_${Math.random().toString(36).slice(2)}`;
+    const rawPath = path.join(os.tmpdir(), `stk_frames_${tag}.rgb`);
+    const legacyAudioPath = path.join(os.tmpdir(), `stk_audio_${tag}.aac`);
     try {
-      const buf = fs.readFileSync(inPath);
-      if (buf.length > 12 && buf.subarray(0, 4).toString("ascii") === "RIFF" && buf.subarray(8, 12).toString("ascii") === "WEBP") {
-        for (let off = 12; off + 8 <= buf.length;) {
-          const tag = buf.subarray(off, off + 4).toString("ascii");
-          const sz = buf.readUInt32LE(off + 4);
-          if (tag === "ANIM" || tag === "ANMF") {
-            animated = true;
-            break;
-          }
-          off += 8 + sz + (sz % 2);
-        }
-      }
-    } catch {}
-
-    const tempCleanups = [];
-    try {
-      if (animated) {
-        const tempGif = path.join(os.tmpdir(), `stk_anim_${Date.now()}_${Math.random().toString(36).slice(2)}.gif`);
-        tempCleanups.push(tempGif);
-        let gifReady = false;
-
-        // 1. Try sharp
+      let audioPath = nativeSound;
+      if (!audioPath) {
         try {
-          const sharp = require("sharp");
-          const gBuf = await sharp(inPath, { animated: true }).gif().toBuffer();
-          if (gBuf && gBuf.length > 0) {
-            fs.writeFileSync(tempGif, gBuf);
-            gifReady = true;
-          }
+          const legacy = readStickerAudio(fs.readFileSync(inPath));
+          if (legacy) { fs.writeFileSync(legacyAudioPath, legacy); audioPath = legacyAudioPath; }
         } catch {}
-
-        // 2. Try ImageMagick
-        if (!gifReady) {
-          for (const bin of ["magick", "convert"]) {
-            try {
-              const res = await runCapture(bin, [inPath, tempGif], 20000);
-              if (res.code === 0 && fs.existsSync(tempGif) && fs.statSync(tempGif).size > 0) {
-                gifReady = true;
-                break;
-              }
-            } catch {}
+      }
+      const frames = await decodeStickerFrames(inPath, rawPath);
+      let soundSeconds = 0;
+      if (audioPath) {
+        try { soundSeconds = Number((await probeFile(audioPath))?.duration) || 0; } catch {}
+      }
+      const seconds = audioPath && soundSeconds > 0 ? soundSeconds : Math.max(3, frames.seconds);
+      const videoIn = ["-f", "rawvideo", "-pix_fmt", "rgb24", "-s", `${frames.width}x${frames.height}`, "-r", String(frames.fps), "-stream_loop", "-1", "-i", rawPath];
+      const enc = ["-vf", scaleEven, "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p"];
+      // One input per ffmpeg run, then a stream-copy mux: each run needs far
+      // fewer threads than decoding frames and sound together, which is what
+      // failed on thread-limited panels.
+      ok = await attempt([...videoIn, ...enc, "-t", seconds.toFixed(2), "-an", "-movflags", "+faststart"]);
+      if (ok && audioPath) {
+        const silentPath = path.join(os.tmpdir(), `stk_silent_${tag}.mp4`);
+        const aacPath = path.join(os.tmpdir(), `stk_sound_${tag}.m4a`);
+        try {
+          fs.renameSync(outPath, silentPath);
+          await runFfmpeg(["-y", "-i", audioPath, "-map", "0:a:0", "-vn", "-c:a", "aac", "-b:a", "128k", "-ac", "2", aacPath], { timeoutMs });
+          await runFfmpeg(["-y", "-i", silentPath, "-i", aacPath, "-map", "0:v:0", "-map", "1:a:0", "-c", "copy",
+            "-t", seconds.toFixed(2), "-movflags", "+faststart", outPath], { timeoutMs });
+        } catch (soundErr) {
+          soundError = lastLine(soundErr?.stderr) || soundErr?.message || "ffmpeg could not mix the sound in";
+          // Still deliver the video, just without sound (cut to the animation's own length).
+          try {
+            await runFfmpeg(["-y", "-i", silentPath, "-c", "copy", "-t", Math.max(3, frames.seconds).toFixed(2), "-movflags", "+faststart", outPath], { timeoutMs });
+          } catch {
+            try { fs.copyFileSync(silentPath, outPath); } catch {}
           }
-        }
-
-        if (gifReady) {
-          ok = await attempt(["-i", tempGif, "-movflags", "+faststart", "-pix_fmt", "yuv420p", "-vf", `${scaleEven},fps=15`, "-c:v", "libx264", "-preset", "veryfast", "-crf", "20"]);
-        }
-      }
-
-      // Static sticker or animated fallback:
-      if (!ok) {
-        ok = await attempt(["-loop", "1", "-t", "3", "-i", inPath, "-movflags", "+faststart", "-pix_fmt", "yuv420p", "-vf", scaleEven, "-c:v", "libx264", "-preset", "veryfast", "-crf", "20"]);
-      }
-
-      if (!ok) {
-        ok = await attempt(["-i", inPath, "-movflags", "+faststart", "-pix_fmt", "yuv420p", "-vf", `${scaleEven},fps=15`, "-c:v", "libx264", "-preset", "veryfast", "-crf", "20"]);
-      }
-
-      // Fallback: convert static webp to PNG first
-      if (!ok) {
-        const tempPng = path.join(os.tmpdir(), `stk_stat_${Date.now()}_${Math.random().toString(36).slice(2)}.png`);
-        tempCleanups.push(tempPng);
-        let pngReady = false;
-        for (const bin of ["dwebp", "magick", "convert"]) {
-          try {
-            const r = await runCapture(bin, bin === "dwebp" ? [inPath, "-o", tempPng] : [inPath, tempPng], 10000);
-            if (r.code === 0 && fs.existsSync(tempPng) && fs.statSync(tempPng).size > 0) {
-              pngReady = true;
-              break;
-            }
-          } catch {}
-        }
-        if (pngReady) {
-          ok = await attempt(["-loop", "1", "-t", "3", "-i", tempPng, "-movflags", "+faststart", "-pix_fmt", "yuv420p", "-vf", scaleEven, "-c:v", "libx264", "-preset", "veryfast", "-crf", "20"]);
-        }
-      }
-      // A sound sticker carries its audio in a private WebP chunk (see stickerMedia.js);
-      // put it back under the frames so the MP4 plays with sound.
-      if (ok) {
-        // Native WhatsApp sound stickers send their sound separately (soundPath, Ogg/Opus);
-        // older MIAS stickers keep it in a private chunk inside the WebP.
-        const nativeSound = soundPath && fs.existsSync(soundPath) && fs.statSync(soundPath).size > 0 ? soundPath : null;
-        let stickerAudio = null;
-        if (!nativeSound) {
-          try { stickerAudio = readStickerAudio(fs.readFileSync(inPath)); } catch {}
-        }
-        if (nativeSound || stickerAudio) {
-          const tag = `${Date.now()}_${Math.random().toString(36).slice(2)}`;
-          const audioPath = nativeSound || path.join(os.tmpdir(), `stk_audio_${tag}.aac`);
-          const silentPath = path.join(os.tmpdir(), `stk_silent_${tag}.mp4`);
-          if (!nativeSound) tempCleanups.push(audioPath);
-          tempCleanups.push(silentPath);
-          try {
-            if (!nativeSound) fs.writeFileSync(audioPath, stickerAudio);
-            fs.renameSync(outPath, silentPath);
-            // "-shortest" alone doesn't stop a looped, stream-copied video, so the
-            // MP4 came out several times longer than the sound. Cut it at the
-            // sound's length.
-            let soundSeconds = 0;
-            try { soundSeconds = Number((await probeFile(audioPath))?.duration) || 0; } catch {}
-            try {
-              await runFfmpeg(["-y", "-stream_loop", "-1", "-i", silentPath, "-i", audioPath,
-                "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy",
-                ...(nativeSound ? ["-c:a", "aac", "-b:a", "128k", "-ac", "2"] : ["-c:a", "copy"]), "-shortest",
-                ...(soundSeconds > 0 ? ["-t", soundSeconds.toFixed(2)] : []),
-                "-movflags", "+faststart", outPath], { timeoutMs });
-            } catch (muxErr) {
-              lastErr = lastLine(muxErr?.stderr) || muxErr?.message || "";
-              soundError = lastErr || "ffmpeg could not mix the sound in";
-              try { fs.copyFileSync(silentPath, outPath); } catch {}
-            }
-          } catch (soundErr) {
-            soundError = soundErr?.message || String(soundErr);
-            if (!fs.existsSync(outPath) && fs.existsSync(silentPath)) {
-              try { fs.copyFileSync(silentPath, outPath); } catch {}
-            }
+        } finally {
+          for (const f of [silentPath, aacPath]) {
+            try { fs.unlinkSync(f); } catch {}
           }
         }
       }
+    } catch (e) {
+      if (e?.code === "ENOENT") throw e;
+      lastErr = "couldn't read the sticker (" + String(e?.message || e).split("\n")[0].slice(0, 120) + ")";
+      ok = false;
     } finally {
-      for (const f of tempCleanups) {
+      for (const f of [rawPath, legacyAudioPath]) {
         try { fs.unlinkSync(f); } catch {}
       }
     }

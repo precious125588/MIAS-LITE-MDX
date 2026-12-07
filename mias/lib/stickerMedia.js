@@ -11,6 +11,17 @@ import path from "path";
 import { spawn } from "child_process";
 import { runChecked } from "./ffmpegRunner.js";
 
+// sharp (used here through wa-sticker-formatter and by .tomp4) opens one libvips
+// worker thread per CPU core by default and keeps them inside the bot process.
+// On a 24-core panel host that alone eats the thread limit, and every ffmpeg run
+// after it fails with "Resource temporarily unavailable". One worker is plenty
+// for 512x512 stickers.
+if (!process.env.VIPS_CONCURRENCY) process.env.VIPS_CONCURRENCY = "1";
+import("sharp").then((m) => {
+  const sharp = m.default || m;
+  try { sharp.concurrency(1); sharp.cache(false); } catch {}
+}).catch(() => {});
+
 const MAX_VIDEO_SECONDS = 6;
 const MAX_VIDEO_FPS = 10;
 const MAX_DIMENSION = 512;
@@ -324,6 +335,9 @@ export async function createStickerFromBuffer(buffer, options = {}) {
         if (encoded.length <= MAX_ANIMATED_STICKER_BYTES - 8192) break;
       } catch (error) {
         lastError = error;
+        // Smaller settings won't help when the server is out of threads or the
+        // file can't be read; stop instead of making the user wait for 6 failures.
+        if (/out of free (threads|processes)|Invalid data found|could not find codec|does not contain any stream/i.test(String(error?.stderr || error?.message || ""))) break;
       } finally {
         cleanup(dir);
       }
