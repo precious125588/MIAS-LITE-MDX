@@ -697,8 +697,10 @@ async function trimVideo(buffer) {
     } catch {}
     await fs.promises.writeFile(input, buffer);
     const cut = (codecArgs) => execFileAsync(ffmpeg, [
-      "-hide_banner", "-loglevel", "error", "-y", "-i", input,
+      "-hide_banner", "-loglevel", "error", "-y",
+      "-filter_threads", "1", "-filter_complex_threads", "1", "-threads", "2", "-i", input,
       "-t", String(MAX_DURATION_SECONDS), "-map", "0:v:0", "-map", "0:a:0?",
+      "-threads", "2",
       ...codecArgs, "-movflags", "+faststart", output,
     ], { timeout: 120000, maxBuffer: 1024 * 1024 });
     // A normal TikTok MP4 is only cut and remuxed, so the bot's HD encode is the one lossy step.

@@ -174,7 +174,9 @@ function bufferToStreamPayload(buf, ext) {
 async function normalizeVideoOnDisk(inPath) {
   const { spawn } = require('child_process');
   const outPath = tmpFile(DIR_OUT, '.mp4');
-  const args = ['-y', '-i', inPath,
+  // Thread caps: thread-limited panels (Pterodactyl / Kerm) refuse to start x264 otherwise.
+  const args = ['-y', '-filter_threads', '1', '-filter_complex_threads', '1', '-threads', '2', '-i', inPath,
+    '-threads', '2',
     '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '26',
     '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '128k',
     '-movflags', '+faststart', outPath];

@@ -57,15 +57,23 @@ function isHighQualitySource(probe) {
 }
 
 // Encoder threads scale with the host (2 to 4). Output settings are unchanged.
-const HD_THREADS = Math.max(2, Math.min(4, (os.cpus() || []).length || 2));
+// Panels (Pterodactyl / Kerm and similar) cap threads per server. Without explicit caps ffmpeg
+// starts decoder, filter and x264 threads per CPU core (72 threads measured on a 16-core box),
+// x264 fails to open on a thread-capped panel, and the source went out untouched.
+// Every thread pool is capped here; FFMPEG_THREADS overrides the count.
+const HD_THREADS = Math.max(1, Math.min(4, Number(process.env.FFMPEG_THREADS) || (os.cpus() || []).length || 2));
 
-const HD_ARGS = (inPath, outPath, kbps = HD_REFERENCE_KBPS, opts = {}) => [
+const HD_ARGS = (inPath, outPath, kbps = HD_REFERENCE_KBPS, opts = {}) => {
+  const threads = String(opts.threads || (opts.lowMemory ? Math.min(2, HD_THREADS) : HD_THREADS));
+  return [
   "-y", "-v", "error",
-  ...(opts.lowMemory ? ["-filter_threads", "1"] : []),
-  "-threads", String(opts.lowMemory ? 2 : HD_THREADS),
+  "-filter_threads", opts.lowMemory || opts.threads === 1 ? "1" : "2",
+  "-filter_complex_threads", "1",
+  "-threads", threads,
   "-i", inPath,
   "-map", "0:v:0", "-map", "0:a:0?",
   "-vf", opts.vf || HD_VIDEO_FILTER,
+  "-threads", threads,
   "-c:v", "libx264", "-preset", opts.preset || (opts.lowMemory ? "superfast" : "veryfast"),
   "-b:v", `${Math.round(kbps)}k`,
   "-maxrate", `${Math.round(Math.min(HD_MAX_KBPS, Math.max(kbps * 1.5, 6000)))}k`,
@@ -86,7 +94,8 @@ const HD_ARGS = (inPath, outPath, kbps = HD_REFERENCE_KBPS, opts = {}) => [
   "-shortest",
   "-movflags", "+faststart", "-f", "mp4",
   outPath,
-];
+  ];
+};
 
 function ensureWorkDir() {
   fs.mkdirSync(WORK_DIR, { recursive: true });
@@ -273,6 +282,14 @@ async function reencodeHdForWhatsApp(input, {
       ? kbps
       : Math.min(kbps, HD_REFERENCE_KBPS);
     if (remaining > 0) run = await runFfmpeg(HD_ARGS(inPath, out, retryKbps, { ...encodeOpts, lowMemory: true }), remaining);
+  }
+  // Any other failure (thread cap on the panel, audio copy refused by the muxer): the same encode
+  // once more on a single thread with AAC audio, so the video is still re-encoded, not sent raw.
+  if (!run.timedOut && (run.error ? run.error.code !== "ENOENT" : run.code !== 0)) {
+    console.warn(`[HD re-encode] first attempt failed (${(run.error && run.error.message) || `code ${run.code}${run.signal ? ` ${run.signal}` : ""}: ${String(run.stderr || "").trim().slice(0, 160)}`}), retrying on 1 thread`);
+    await fsp.rm(out, { force: true }).catch(() => {});
+    const remaining = deadline - Date.now();
+    if (remaining > 0) run = await runFfmpeg(HD_ARGS(inPath, out, kbps, { copyAudio: false, lowMemory: true, threads: 1 }), remaining);
   }
   if (run.error || run.timedOut || run.code !== 0) {
     const killed = run.signal ? ` (killed by ${run.signal}${run.signal === "SIGKILL" ? ", usually out of memory" : ""})` : "";

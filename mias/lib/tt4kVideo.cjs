@@ -84,10 +84,15 @@ function buildFfmpegArgs(inputPath, outputPath, opts, profile) {
   const copyAudio = opts.copyAudio !== undefined
     ? Boolean(opts.copyAudio)
     : Boolean(!opts.sourceProbe || !opts.sourceProbe.audioCodec || opts.sourceProbe.audioCodec === "aac" || opts.sourceProbe.audioCodec === "mp3");
+  const maxThreads = Math.max(1, Math.min(4, Number(process.env.FFMPEG_THREADS) || 4));
+  const threadCount = String(opts.threads || (lowMemory ? Math.min(2, maxThreads) : maxThreads));
   return [
     "-y",
     "-v", "error",
-    ...(lowMemory ? ["-filter_threads", "1"] : []),
+    // Cap every ffmpeg thread pool: thread-capped panels (Pterodactyl / Kerm) refuse to open x264 otherwise.
+    "-filter_threads", lowMemory || opts.threads === 1 ? "1" : "2",
+    "-filter_complex_threads", "1",
+    "-threads", threadCount,
     "-i", inputPath,
     "-map", "0:v:0",
     "-map", "0:a:0?",
@@ -98,7 +103,7 @@ function buildFfmpegArgs(inputPath, outputPath, opts, profile) {
     "-level", level,
     "-maxrate", maxrate,
     "-bufsize", bufsize,
-    "-threads", lowMemory ? "2" : "4",
+    "-threads", threadCount,
     "-x264-params", lowMemory
       ? "sliced-threads=1:ref=1:bframes=0:rc-lookahead=0"
       : "sliced-threads=1:ref=2:bframes=2:rc-lookahead=10",
@@ -251,6 +256,16 @@ async function processVideoTo4k(input, opts = {}) {
         const remaining = deadline - Date.now();
         if (remaining > 0) {
           run = await runFfmpeg(ffmpegBin, buildFfmpegArgs(inputPath, outputPath, processingOpts, "low-memory"), remaining);
+        }
+      }
+
+      // Still failing (thread cap on the panel): the same 4K encode once more on a single thread.
+      if (!run.timedOut && (run.error ? run.error.code !== "ENOENT" : run.code !== 0)) {
+        console.warn(`[4K video] encode failed (${(run.error && run.error.message) || `code ${run.code}: ${String(run.stderr || "").slice(0, 160)}`}), retrying on 1 thread`);
+        removeFile(outputPath);
+        const remaining = deadline - Date.now();
+        if (remaining > 0) {
+          run = await runFfmpeg(ffmpegBin, buildFfmpegArgs(inputPath, outputPath, { ...processingOpts, copyAudio: false, threads: 1 }, "low-memory"), remaining);
         }
       }
 
