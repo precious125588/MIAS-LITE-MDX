@@ -1619,8 +1619,12 @@ _0x4a8c7e["defaults"]["maxRedirects"] = 0x5;
 _0x4a8c7e['defaults']["decompress"] = !![];
 _0x4a8c7e['defaults']["headers"]["common"]['Accept-Encoding'] = "gzip, deflate, br";
 _0x4a8c7e["defaults"]["headers"]['common']["Connection"] = "keep-alive";
+// Keep Node's own worker pool at its default size (4). Forcing 16 here added 12
+// idle threads to the bot process, and on thread-limited panels that left no
+// room for ffmpeg: .sticker, sound stickers and .tomp4 then failed with
+// "the server is out of free threads". A value set by the host is kept.
 if (!process.env.UV_THREADPOOL_SIZE) {
-  process.env.UV_THREADPOOL_SIZE = '16';
+  process.env.UV_THREADPOOL_SIZE = '4';
 }
 async function prexzyGet(_0xd876d, _0x570940 = {}, _0x11776c = 0x61a8) {
   try {
@@ -22998,8 +23002,8 @@ cmd(['sticker', 's'], {
   }
   const _0x1f4602 = _0x4dfe1c?.['key'] || null;
   const _stkEdit = async (_s, _j, _k, _t) => {
-    if (!_k) return;
-    try { await editMessage(_s, _j, _k, _t); } catch {}
+    if (!_k) return false;
+    try { await editMessage(_s, _j, _k, _t); return true; } catch { return false; }
   };
   try {
     const _0x668711 = _0x16f32c || _0xe338fa;
@@ -23050,11 +23054,17 @@ cmd(['sticker', 's'], {
     await _stkEdit(_0x583515, _0x5dcf49, _0x1f4602, "✨ *MIAS MDX Sticker*\n\n⬢ Downloading media... ✅\n⬢ Converting to sticker... ✅\n\n✅ *Done!*" + (_stkNativeSound ? "\n🔊 Sound sticker sent — tap the sound icon on it to play. Reply " + CONFIG["PREFIX"] + "tomp4 to it to get a video with sound." : _stkSoundProblem ? "\n⚠️ Sent without sound: " + _stkSoundProblem : _stkHasSound ? "\n🔊 Sound saved inside the sticker. Reply " + CONFIG["PREFIX"] + "tomp4 to it to play it as a video with sound." : ""));
     try { await react(_0x583515, _0x31b4d8, '✅'); } catch {}
   } catch (_0x2eee5c) {
+    console["error"]("[sticker] failed:", _0x2eee5c?.["message"] || _0x2eee5c);
     try { await react(_0x583515, _0x31b4d8, '❌'); } catch {}
-    if (!_0x1f4602) {
-      try { await sendReply(_0x583515, _0x31b4d8, "❌ Sticker failed: " + String(_0x2eee5c?.["message"] || _0x2eee5c).slice(0, 240)); } catch {}
+    // Always say why: edit the progress note, and if there is no note or the edit
+    // doesn't go through, send the reason as a reply instead of a bare ❌.
+    const _stkWhy = String(_0x2eee5c?.["message"] || _0x2eee5c).slice(0, 240);
+    const _stkEdited = await _stkEdit(_0x583515, _0x5dcf49, _0x1f4602, "✨ *MIAS MDX Sticker*\n\n❌ Sticker failed: " + _stkWhy + "\n\n💡 Reply to a supported image or short video and try again.");
+    if (!_stkEdited) {
+      try { await sendReply(_0x583515, _0x31b4d8, "❌ Sticker failed: " + _stkWhy); } catch (_stkReplyErr) {
+        console["error"]("[sticker] could not send the failure reason:", _stkReplyErr?.["message"] || _stkReplyErr);
+      }
     }
-    await _stkEdit(_0x583515, _0x5dcf49, _0x1f4602, "✨ *MIAS MDX Sticker*\n\n❌ Sticker failed: " + (_0x2eee5c?.["message"] || _0x2eee5c)["toString"]()["slice"](0x0, 0xf0) + "\n\n💡 Reply to a supported image or short video and try again.");
   }
 });
 cmd("toimg", {

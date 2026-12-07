@@ -22,7 +22,9 @@ import("sharp").then((m) => {
   try { sharp.concurrency(1); sharp.cache(false); } catch {}
 }).catch(() => {});
 
-const MAX_VIDEO_SECONDS = 6;
+// WhatsApp's limit for an animated sticker (and for a sound sticker's clip) is
+// 10 seconds. Longer videos are cut to their first 10 s; the rest is ignored.
+const MAX_VIDEO_SECONDS = 10;
 const MAX_VIDEO_FPS = 10;
 const MAX_DIMENSION = 512;
 const MAX_INPUT_BYTES = 40 * 1024 * 1024;
@@ -168,12 +170,13 @@ async function ffmpegPath() {
   );
 }
 
-async function runFfmpeg(input, output, { animated, fps = MAX_VIDEO_FPS, seconds = MAX_VIDEO_SECONDS, quality }) {
+async function runFfmpeg(input, output, { animated, fps = MAX_VIDEO_FPS, seconds = MAX_VIDEO_SECONDS, quality, size = MAX_DIMENSION }) {
   const binary = await ffmpegPath();
+  const box = Math.max(64, Math.min(MAX_DIMENSION, Math.floor(Number(size) || MAX_DIMENSION)));
   const vf = animated
     ? [
         `fps=${fps}`,
-        `scale=${MAX_DIMENSION}:${MAX_DIMENSION}:force_original_aspect_ratio=decrease`,
+        `scale=${box}:${box}:force_original_aspect_ratio=decrease`,
         `pad=${MAX_DIMENSION}:${MAX_DIMENSION}:(ow-iw)/2:(oh-ih)/2:color=0x00000000`,
         "format=yuva420p",
       ].join(",")
@@ -185,6 +188,9 @@ async function runFfmpeg(input, output, { animated, fps = MAX_VIDEO_FPS, seconds
 
   const args = [
     "-hide_banner", "-loglevel", "error", "-y",
+    // Animated: read only the first `seconds` of the video (input option), so a
+    // long video isn't decoded to the end just to be thrown away.
+    ...(animated ? ["-t", String(seconds)] : []),
     "-i", input,
     "-vf", vf,
     "-c:v", "libwebp",
@@ -304,18 +310,22 @@ export async function createStickerFromBuffer(buffer, options = {}) {
     // "video → sticker" silently never delivered. Encode progressively
     // smaller versions until one fits, and keep the smallest attempt as a
     // last resort instead of failing.
+    // Every attempt keeps the full clip (up to 10 s); only frame rate, quality
+    // and, at the very end, the picture size inside the 512x512 canvas go down.
     const attempts = [
-      { fps: MAX_VIDEO_FPS, seconds: MAX_VIDEO_SECONDS, quality: 58 },
-      { fps: 10, seconds: 5, quality: 45 },
-      { fps: 8,  seconds: 5, quality: 38 },
-      { fps: 8,  seconds: 4, quality: 30 },
-      { fps: 6,  seconds: 3, quality: 22 },
-      { fps: 5,  seconds: 3, quality: 15 },
+      { fps: MAX_VIDEO_FPS, quality: 58 },
+      { fps: 10, quality: 40 },
+      { fps: 8,  quality: 30 },
+      { fps: 6,  quality: 20 },
+      { fps: 5,  quality: 12, size: 448 },
+      { fps: 5,  quality: 10, size: 384 },
+      { fps: 4,  quality: 8,  size: 320 },
     ];
+    const limit = MAX_ANIMATED_STICKER_BYTES - 8192; // headroom for the EXIF chunk
     let smallest = null;
-    let smallestSeconds = MAX_VIDEO_SECONDS;
     let lastError = null;
-    for (const attempt of attempts) {
+    for (let i = 0; i < attempts.length; i++) {
+      const attempt = { ...attempts[i], seconds: MAX_VIDEO_SECONDS };
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mias-sticker-"));
       try {
         const input = path.join(dir, `input.${safeExt(mediaType)}`);
@@ -327,12 +337,14 @@ export async function createStickerFromBuffer(buffer, options = {}) {
           lastError = new Error("ffmpeg produced a non-animated WebP");
           continue;
         }
-        if (!smallest || encoded.length < smallest.length) {
-          smallest = encoded;
-          smallestSeconds = attempt.seconds;
-        }
-        // Leave headroom for the EXIF metadata chunk added below.
-        if (encoded.length <= MAX_ANIMATED_STICKER_BYTES - 8192) break;
+        if (!smallest || encoded.length < smallest.length) smallest = encoded;
+        if (encoded.length <= limit) break;
+        // Far too big: skip steps that can't get under the limit, so a busy
+        // video doesn't cost seven encodes.
+        // The last (smallest) setting is always tried before giving up.
+        const ratio = encoded.length / limit;
+        const skip = ratio > 4 ? 2 : ratio > 2.5 ? 1 : 0;
+        i = Math.min(i + skip, attempts.length - 2);
       } catch (error) {
         lastError = error;
         // Smaller settings won't help when the server is out of threads or the
@@ -344,7 +356,6 @@ export async function createStickerFromBuffer(buffer, options = {}) {
     }
     if (!smallest) throw lastError || new Error("could not encode an animated sticker");
     sticker = smallest;
-    stickerSeconds = smallestSeconds;
   }
 
   if (!isWebp(sticker)) throw new Error("sticker encoder did not produce WebP");
