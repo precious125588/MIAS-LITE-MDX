@@ -753,7 +753,9 @@ async function knownPeopleOf(sock, extra = []) {
  */
 export async function buildStatusAudience(sock, extra = []) {
   void extra;
+  const audienceStartedAt = Date.now();
   const privacy = await getStatusPrivacy(sock);
+  console.log(`[status] status privacy "${privacy.type}" (${privacy.source || "?"}) read in ${Date.now() - audienceStartedAt}ms`);
   const self = statusUserJid(sock?.user?.id);
   const selfLid = statusUserJid(sock?.user?.lid);
   const isSelf = (j) => j === self || (selfLid && j === selfLid);
@@ -834,6 +836,7 @@ export async function buildStatusAudience(sock, extra = []) {
   }
   const selfJid = useLid && selfLid ? selfLid : self;
   const jids = selfJid ? [...recipients, selfJid] : recipients;
+  console.log(`[status] audience ready: ${recipients.length} recipients (${basis}) in ${Date.now() - audienceStartedAt}ms`);
   return {
     jids,
     recipients: recipients.length,
@@ -1142,6 +1145,48 @@ export function describeStatusError(error) {
   }
 }
 
+const STATUS_PREWARM_BUDGET_MS = 60000;
+const STATUS_PREWARM_CHUNK = 150;
+
+/**
+ * Look up every recipient's devices and set up missing encryption sessions BEFORE the status is sent.
+ * Baileys otherwise does all of this inside sendMessage while holding the key-store lock that replies and
+ * reactions also need, so with a few hundred contacts every other send (including the ✅ reaction) waited
+ * minutes behind it. Done here, outside that lock, the send itself only has to encrypt. Never throws:
+ * whatever is not ready in time is simply done by Baileys during the send, as before.
+ */
+export async function prewarmStatusRecipients(sock, jids, budgetMs = STATUS_PREWARM_BUDGET_MS) {
+  const t0 = Date.now();
+  const left = () => budgetMs - (Date.now() - t0);
+  const out = { devices: 0, sessionsChecked: 0, ms: 0, skipped: false };
+  if (typeof sock?.getUSyncDevices !== "function") { out.skipped = true; return out; }
+  const deviceJids = [];
+  try {
+    for (let i = 0; i < jids.length && left() > 0; i += STATUS_PREWARM_CHUNK) {
+      const part = jids.slice(i, i + STATUS_PREWARM_CHUNK);
+      const devs = await withStatusTimeout(Promise.resolve(sock.getUSyncDevices(part, true, false)), Math.max(1, Math.min(30000, left())), "device lookup").catch((e) => {
+        console.warn("[status] device lookup skipped:", e?.message || e);
+        return [];
+      });
+      for (const d of devs || []) if (d?.jid && d.device !== 99) deviceJids.push(d.jid);
+    }
+    out.devices = deviceJids.length;
+    if (typeof sock.assertSessions === "function") {
+      for (let i = 0; i < deviceJids.length && left() > 0; i += STATUS_PREWARM_CHUNK) {
+        const part = deviceJids.slice(i, i + STATUS_PREWARM_CHUNK);
+        await withStatusTimeout(Promise.resolve(sock.assertSessions(part, false)), Math.max(1, Math.min(30000, left())), "session setup").catch((e) => {
+          console.warn("[status] session setup skipped:", e?.message || e);
+        });
+        out.sessionsChecked += part.length;
+      }
+    }
+  } catch (e) {
+    console.warn("[status] recipient prewarm failed:", e?.message || e);
+  }
+  out.ms = Date.now() - t0;
+  return out;
+}
+
 /**
  * Post one status. It is sent exactly once: a slow or failed send is never retried, and never
  * re-sent without its audience. Resolves after WhatsApp's server ack; throws StatusPostError with
@@ -1226,7 +1271,12 @@ export async function publishStatus(sock, content, opts = {}) {
 
     const envSend = Number(process.env.MIAS_STATUS_SEND_TIMEOUT_MS);
     const sendTimeout = Number.isFinite(opts.sendTimeoutMs) ? opts.sendTimeoutMs : (envSend > 0 ? envSend : STATUS_SEND_TIMEOUT_MS);
+    if (opts.prewarm !== false) {
+      const pw = await prewarmStatusRecipients(sock, statusJidList, Number.isFinite(opts.prewarmMs) ? opts.prewarmMs : STATUS_PREWARM_BUDGET_MS);
+      if (!pw.skipped) console.log(`[status] recipients ready: ${statusJidList.length} people, ${pw.devices} devices (${pw.ms}ms)`);
+    }
     let sendPromise;
+    const sendStartedAt = Date.now();
     try {
       const shaped = shapeStatusMessage(prepared.content, statusJidList);
       sendPromise = Promise.resolve().then(() => sock.sendMessage(STATUS_JID, shaped.content, shaped.options));
@@ -1262,6 +1312,7 @@ export async function publishStatus(sock, content, opts = {}) {
       console.warn(`[status] send still running after ${Math.round(sendTimeout / 1000)}s; no longer blocking the command`);
       throw new StatusPostError("uncertain", `WhatsApp is still processing the status. It was sent once and will not be sent again automatically, so check your status before posting it again.`, { stillSending: true });
     }
+    console.log(`[status] sent to WhatsApp in ${Date.now() - sendStartedAt}ms, waiting for confirmation`);
     // The upload is done once sendMessage returns: the temp files are no longer needed.
     await cleanupMedia();
     const id = sent?.key?.id;

@@ -3582,7 +3582,11 @@ async function connectToWA(_0x4ec381 = ![]) {
         _0x50009e = _0x47a940?.["version"];
       }
     } catch {}
+    // App-state downloads run inside Baileys' send lock; give them idle timeouts so a stall cannot freeze
+    // every reply/reaction (see lib/boundedFetch.mjs).
+    const _miasBoundedDispatcher = await import('./lib/boundedFetch.mjs').then(_m => _m.getBoundedDispatcher()).catch(() => null);
     _0x5ec14e = makeWASocket({
+      ...(_miasBoundedDispatcher ? { 'options': { 'dispatcher': _miasBoundedDispatcher } } : {}),
       'version': _0x50009e,
       'logger': logger,
       'printQRInTerminal': ![],
@@ -4448,10 +4452,18 @@ async function connectToWA(_0x4ec381 = ![]) {
             } catch {}
           }
         } catch {}
-        setTimeout(() => {
+        setTimeout(async () => {
+          // One collection per call: each resyncAppState holds Baileys' send lock for its whole run, so syncing
+          // all five in one call blocked every reply and reaction (commands stuck on 🌀) until the end.
+          // Separate calls let queued sends go out between collections.
           try {
-            if (typeof _0x5ec14e["resyncAppState"] === "function") {
-              _0x5ec14e["resyncAppState"](['critical_block', "critical_unblock_low", "regular", 'regular_low', "regular_high"], ![])["catch"](() => {});
+            if (typeof _0x5ec14e["resyncAppState"] !== "function") return;
+            for (const _col of ['critical_block', 'regular_high', 'regular', 'regular_low', 'critical_unblock_low']) {
+              if (sockGlobal && sockGlobal !== _0x5ec14e) return;
+              const _t0 = Date.now();
+              await _0x5ec14e["resyncAppState"]([_col], ![])["catch"](_e => console.warn("[app-state] startup sync of " + _col + " failed:", _e?.["message"] || _e));
+              const _took = Date.now() - _t0;
+              if (_took > 5000) console.log("[app-state] startup sync of " + _col + " took " + Math.round(_took / 1000) + "s");
             }
           } catch {}
         }, 0x1388);
