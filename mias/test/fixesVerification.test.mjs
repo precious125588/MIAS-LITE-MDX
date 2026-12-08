@@ -6,6 +6,7 @@ import { EventEmitter } from "node:events";
 import { createExternalPluginSystem } from "../lib/externalPlugins.js";
 import { createMessage } from "../lib/eplugins/messageApi.js";
 import { readStatusMedia, installFakeFfmpeg } from "./helpers/statusMedia.mjs";
+import { installAppState } from "./helpers/appStateFake.mjs";
 
 installFakeFfmpeg();
 
@@ -18,21 +19,8 @@ function ackingWs() {
 // WhatsApp app state for a socket double: the phone has no status privacy set (so the server's
 // "My contacts" stands) and the given contacts are the saved contacts.
 function withSavedContacts(sock, jids) {
-  const versions = {};
   sock.ev = new EventEmitter();
-  sock.authState = {
-    keys: {
-      set: async (d) => { Object.assign(versions, d["app-state-sync-version"] || {}); },
-      get: async (type, ids) => (type === "app-state-sync-version" ? Object.fromEntries(ids.map((i) => [i, versions[i]])) : {}),
-    },
-  };
-  sock.resyncAppState = async (collections) => {
-    for (const c of collections) {
-      versions[c] = { version: 2 };
-      if (c === "critical_unblock_low") sock.ev.emit("contacts.upsert", jids.map((id) => ({ id, name: "Saved" })));
-    }
-  };
-  return sock;
+  return installAppState(sock, { contacts: jids.map((id) => ({ id, name: "Saved" })) });
 }
 function ackStatus(ws, id) {
   setTimeout(() => ws.emit("CB:ack,class:message", { attrs: { id, class: "message" } }), 1);

@@ -11,6 +11,7 @@ import { pathToFileURL } from "node:url";
 import { buildStatusAudience, publishStatus, StatusPostError, _resetAddressBooksForTests } from "../lib/eplugins/messageApi.js";
 import * as miasState from "../lib/eplugins/miasState.js";
 import { readStatusMedia, installFakeFfmpeg } from "./helpers/statusMedia.mjs";
+import { installAppState } from "./helpers/appStateFake.mjs";
 
 const fakeFfmpeg = installFakeFfmpeg();
 process.env.STATUS_ADDRESS_BOOK_FILE = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "mias-alias-book-")), "book.json");
@@ -24,26 +25,8 @@ function withAppState(sock, contacts = {}, phonePrivacy = null) {
   // each socket double is a fresh account state: no saved-contacts list cached from an earlier test
   _resetAddressBooksForTests();
   fs.rmSync(process.env.STATUS_ADDRESS_BOOK_FILE, { force: true });
-  const versions = {};
-  const ev = sock.ev || new EventEmitter();
-  sock.ev = ev;
-  const keys = sock.authState?.keys || {};
-  const origGet = keys.get;
-  sock.authState = {
-    keys: {
-      ...keys,
-      set: async (data) => { for (const [k, v] of Object.entries(data["app-state-sync-version"] || {})) versions[k] = v; },
-      get: async (type, ids) => (type === "app-state-sync-version" ? Object.fromEntries(ids.map((id) => [id, versions[id]])) : origGet ? origGet(type, ids) : {}),
-    },
-  };
-  sock.resyncAppState = async (collections) => {
-    for (const c of collections) {
-      versions[c] = { version: 5 };
-      if (c === "regular_high" && phonePrivacy) ev.emit("settings.update", { setting: "statusPrivacy", value: phonePrivacy });
-      if (c === "critical_unblock_low") ev.emit("contacts.upsert", Object.keys(contacts).map((id) => ({ id, name: contacts[id]?.name || "Saved " + id.split("@")[0] })));
-    }
-  };
-  return sock;
+  sock.ev = sock.ev || new EventEmitter();
+  return installAppState(sock, { contacts: Object.keys(contacts).map((id) => ({ id, name: contacts[id]?.name || "Saved " + id.split("@")[0] })), phonePrivacy });
 }
 
 // A socket double for status tests. Like the real Baileys socket, sendMessage returns a key it made itself,

@@ -24,6 +24,7 @@ import {
   isOggOpus,
 } from "../lib/eplugins/messageApi.js";
 import { execFileSync } from "node:child_process";
+import { installAppState } from "./helpers/appStateFake.mjs";
 
 process.env.STATUS_COLOR_FILE = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "mias-color-")), "c.json");
 process.env.MIAS_STATUS_TEMP_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "mias-status-t-"));
@@ -46,16 +47,14 @@ const privacyNode = (lists) => ({
   }],
 });
 
-// A socket double. Its app state works like WhatsApp's: resyncing "regular_high" emits the phone's
-// status_privacy action (settings.update) when `phonePrivacy` is set, and resyncing "critical_unblock_low"
-// emits the saved contacts (contacts with a name) from `contacts`. appState: false = app state unavailable.
+// A socket double. Its app state works like WhatsApp's: reading "regular_high" gives the phone's
+// status_privacy action when `phonePrivacy` is set, and reading "critical_unblock_low" gives the saved
+// contacts (contacts with a name) from `contacts`. appState: false = app state unavailable.
 function sock({ privacy, queryError, contacts = {}, groups = {}, lid = null, lidPairs = {}, ack = true, phonePrivacy = null, appState = true } = {}) {
   const ws = new EventEmitter();
   const ev = new EventEmitter();
   const sends = [];
   const queries = [];
-  const resyncs = [];
-  const versions = {};
   let n = 0;
   const s = {
     user: { id: "123:4@s.whatsapp.net", ...(lid ? { lid } : {}) },
@@ -82,24 +81,9 @@ function sock({ privacy, queryError, contacts = {}, groups = {}, lid = null, lid
     },
   };
   if (appState) {
-    s.authState = {
-      keys: {
-        set: async (data) => { for (const [k, v] of Object.entries(data["app-state-sync-version"] || {})) versions[k] = v; },
-        get: async (type, ids) => Object.fromEntries(ids.map((id) => [id, versions[id]])),
-      },
-    };
-    s.resyncAppState = async (collections, initial) => {
-      resyncs.push({ collections, initial });
-      for (const c of collections) {
-        versions[c] = { version: 7 };
-        if (c === "regular_high" && phonePrivacy) ev.emit("settings.update", { setting: "statusPrivacy", value: phonePrivacy });
-        if (c === "critical_unblock_low") {
-          ev.emit("contacts.upsert", Object.entries(contacts).map(([id, c2]) => ({ id, ...c2 })));
-        }
-      }
-    };
+    installAppState(s, { contacts: Object.entries(contacts).map(([id, c2]) => ({ id, ...c2 })), phonePrivacy });
   }
-  return { sock: s, sends, queries, resyncs };
+  return { sock: s, sends, queries, get resyncs() { return (s.appStateReads || []).map((r) => ({ collections: [r.name], initial: r.snapshot })); } };
 }
 
 test("status privacy is read from WhatsApp with the status IQ when the phone never synced one", async () => {
@@ -290,25 +274,17 @@ test("text and voice status backgrounds change on every post", () => {
 
 test("the whole saved-contacts list is loaded at once and stored on disk", async () => {
   _resetAddressBooksForTests();
-  const ev = new EventEmitter();
-  const keySets = [];
-  const f = sock({ privacy: [{ type: "contacts", isDefault: true }] });
-  f.sock.ev = ev;
-  f.sock.authState = { keys: { set: async (data) => keySets.push(data), get: async () => ({ regular_high: { version: 3 } }) } };
-  f.sock.resyncAppState = async (collections, initial) => {
-    assert.equal(initial, true);
-    if (collections[0] === "regular_high") return;
-    assert.deepEqual(collections, ["critical_unblock_low"]);
-    // a full snapshot: every saved contact at once (contactAction gives the phone number id and the LID)
-    ev.emit("contacts.upsert", Array.from({ length: 1200 }, (_, i) => ({ id: `${1000 + i}@s.whatsapp.net`, lid: `${5000 + i}@lid`, name: `C${i}` })));
-    ev.emit("contacts.upsert", [{ id: "777@s.whatsapp.net" }]); // no saved name: not an address-book contact
-  };
+  const f = sock({ privacy: [{ type: "contacts", isDefault: true }], appState: false });
+  // a full snapshot: every saved contact at once (contactAction gives the phone number id and the LID)
+  const contacts = Array.from({ length: 1200 }, (_, i) => ({ id: `${1000 + i}@s.whatsapp.net`, lid: `${5000 + i}@lid`, name: `C${i}` }));
+  contacts.push({ id: "777@s.whatsapp.net" }); // no saved name: not an address-book contact
+  installAppState(f.sock, { contacts });
   assert.equal(addressBookIsStale(f.sock), true);
   const r = await syncFullAddressBook(f.sock);
   assert.equal(r.ok, true);
   assert.equal(r.count, 2400);
-  // the stored version of only that collection was cleared, to get a full snapshot
-  assert.deepEqual(keySets, [{ "app-state-sync-version": { critical_unblock_low: null } }]);
+  // read straight from WhatsApp as a fresh snapshot of only that collection; Baileys' resync is never used
+  assert.deepEqual(f.sock.appStateReads, [{ name: "critical_unblock_low", snapshot: true }]);
   assert.equal(savedContactsOf(f.sock).has("777@s.whatsapp.net"), false);
   assert.equal(addressBookIsStale(f.sock), false);
   await new Promise((r2) => setTimeout(r2, 2300));
@@ -331,15 +307,11 @@ test("the whole saved-contacts list is loaded at once and stored on disk", async
 
 test("a status audience loads the contact list first when it is missing", async () => {
   _resetAddressBooksForTests();
-  const ev = new EventEmitter();
-  const f = sock({ privacy: [{ type: "contacts", isDefault: true }], lid: "555:1@lid" });
+  const f = sock({ privacy: [{ type: "contacts", isDefault: true }], lid: "555:1@lid", appState: false });
   f.sock.user.id = "124:1@s.whatsapp.net"; // a session with no saved list yet
-  f.sock.ev = ev;
-  f.sock.authState = { keys: { set: async () => {}, get: async () => ({ regular_high: { version: 3 } }) } };
-  let calls = 0;
-  f.sock.resyncAppState = async (collections) => { if (collections[0] === "regular_high") return; calls++; ev.emit("contacts.upsert", [{ id: "111@s.whatsapp.net", lid: "811@lid", name: "A" }, { id: "222@s.whatsapp.net", lid: "822@lid", name: "B" }]); };
+  installAppState(f.sock, { contacts: [{ id: "111@s.whatsapp.net", lid: "811@lid", name: "A" }, { id: "222@s.whatsapp.net", lid: "822@lid", name: "B" }], delayMs: 20 });
   const [a, b] = await Promise.all([buildStatusAudience(f.sock), buildStatusAudience(f.sock)]);
-  assert.equal(calls, 1, "one download shared by both posts");
+  assert.equal(f.sock.appStateReads.filter((r) => r.name === "critical_unblock_low").length, 1, "one download shared by both posts");
   assert.deepEqual(new Set(a.jids), new Set(["811@lid", "822@lid", "555@lid"]));
   assert.equal(a.recipients, 2);
   assert.deepEqual(a.jids, b.jids);

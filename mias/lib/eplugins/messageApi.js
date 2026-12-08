@@ -5,7 +5,7 @@
  * Methods call the Baileys socket directly. `host.baileys` supplies
  * generateWAMessageFromContent and proto from the bot's own Baileys import.
  */
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, createDecipheriv, hkdfSync } from "node:crypto";
 import fs from "node:fs/promises";
 import { readFileSync, existsSync } from "node:fs";
 import os from "node:os";
@@ -103,7 +103,8 @@ const nodeChildren = (node) => (Array.isArray(node?.content) ? node.content : []
 // answer can still say "My contacts" while the phone is set to "Only share with...", so the phone's
 // setting is read first and the server answer is used only when the phone has never synced one.
 const STATUS_PRIVACY_COLLECTION = "regular_high";
-const STATUS_PRIVACY_SYNC_TIMEOUT_MS = 45000;
+const STATUS_PRIVACY_SYNC_TIMEOUT_MS = 30000;
+const STATUS_PRIVACY_QUICK_TIMEOUT_MS = 15000;
 const statusPrivacyEventWaitMs = () => Number(process.env.STATUS_PRIVACY_EVENT_WAIT_MS) || 1500;
 const DISTRIBUTION_MODES = { 0: "ALLOW_LIST", 1: "DENY_LIST", 2: "CONTACTS", 3: "CLOSE_FRIENDS", 4: "CUSTOM_LIST" };
 const statusPrivacyFile = () => process.env.STATUS_PRIVACY_FILE || path.join(process.cwd(), "nexstore", "status_privacy.json");
@@ -182,151 +183,187 @@ export function storedStatusPrivacyAction(sock) {
   return statusPrivacyActions.get(selfKeyOf(sock))?.action || null;
 }
 
-// ── Reading app state reliably ──
-// Baileys runs resyncAppState as a "buffered function": the contacts it decodes are held in its event buffer
-// and only released 100 ms after no other buffered work is running. On a busy bot (messages arriving, a
-// history sync) that can be many seconds later, and a buffered contact can even be folded into a history-sync
-// event instead of contacts.upsert. So the events are tapped as Baileys emits them, before the buffer, and
-// the buffer is released right after the resync for the bot's other listeners.
-// When the phone never shared the key a collection is encrypted with, Baileys does not throw: it parks the
-// collection and resolves with nothing. That case is detected from the stored version and the missing key
-// is requested from the phone (the way WhatsApp Web does), then the download is tried once more.
+// ── Reading app state directly ──
+// The status privacy and the saved contacts are read straight from WhatsApp: one query for a fresh snapshot
+// of the collection (plus any patches after it), decrypted here with the app-state keys the phone shared.
+// Baileys' own resyncAppState is NOT used for this: it holds the same lock every outgoing message needs
+// (sendMessage, reactions, replies) for the whole download, so while it ran every command stayed on 🌀.
+// This reader takes no Baileys lock, writes nothing to Baileys' app-state store, and every step is bounded
+// by a deadline, so a post (or any other command) can never hang on it.
 const requireCjs = createRequire(import.meta.url);
-const appStateKeyWaitMs = () => Number(process.env.STATUS_APP_STATE_KEY_WAIT_MS) || 10000;
+const appStateKeyWaitMs = () => Number(process.env.STATUS_APP_STATE_KEY_WAIT_MS) || 8000;
+const APP_STATE_MAX_PAGES = 60;
+const SYNC_OP_REMOVE = 1;
+let appStateLibOverride = null;
 
-/** Calls `handler(event, data)` for every event the socket emits, before Baileys' buffer. Returns an untap function. */
-function tapSocketEvents(sock, handler) {
-  const ev = sock?.ev;
-  if (!ev || typeof ev.emit !== "function") return () => {};
-  if (!ev.__miasEmitTaps) {
-    const taps = new Set();
-    const original = ev.emit;
+/** Tests only: the Baileys functions the reader uses ({ proto, extractSyncdPatches, downloadExternalPatch }). */
+export function _setAppStateLibForTests(lib) { appStateLibOverride = lib || null; }
+
+async function loadBaileysLib() {
+  if (appStateLibOverride) return appStateLibOverride;
+  const ok = (b) => (b && typeof b.extractSyncdPatches === "function" && b.proto?.SyncActionData ? b : null);
+  const g = ok(globalThis.Baileys) || ok(globalThis.Baileys?.default);
+  if (g) return g;
+  for (const name of ["@whiskeysockets/baileys", "@itsliaaa/baileys"]) {
     try {
-      Object.defineProperty(ev, "__miasEmitTaps", { value: taps, configurable: true });
-      ev.emit = function tappedEmit(event, data, ...rest) {
-        for (const t of taps) {
-          try {
-            if (event === "event" && data && typeof data === "object") for (const [k, v] of Object.entries(data)) t(k, v);
-            else t(event, data);
-          } catch {}
-        }
-        return original.call(this, event, data, ...rest);
-      };
-    } catch {
-      return () => {};
-    }
+      const m = await import(name);
+      const b = ok(m) || ok(m?.default);
+      if (b) return b;
+    } catch {}
   }
-  ev.__miasEmitTaps.add(handler);
-  return () => ev.__miasEmitTaps.delete(handler);
+  return null;
 }
 
-/** Records the app-state key ids Baileys looked up and did not find, while it is installed. */
-function watchMissingAppStateKeys(sock) {
-  const keys = sock?.authState?.keys;
+const toNum = (v) => (v == null ? 0 : typeof v === "number" ? v : typeof v.toNumber === "function" ? v.toNumber() : Number(v) || 0);
+const b64 = (buf) => (buf && buf.length ? Buffer.from(buf).toString("base64") : "");
+/** The time a status may wait for app state; STATUS_APP_STATE_TIMEOUT_MS caps it (tests, slow hosts). */
+const appStateTimeout = (ms) => Math.min(ms, Number(process.env.STATUS_APP_STATE_TIMEOUT_MS) || ms);
+const msLeft = (deadline) => Math.max(0, deadline - Date.now());
+
+function expandMutationKeys(keyData) {
+  const out = Buffer.from(hkdfSync("sha256", Buffer.from(keyData), Buffer.alloc(0), "WhatsApp Mutation Keys", 160));
+  return { valueEncryptionKey: out.subarray(32, 64) };
+}
+
+/**
+ * Reads one app-state collection from WhatsApp.
+ * Resolves { ok, entries: Map(index -> { index, value }), missingKeys, error }. ok is true only when the
+ * whole collection was received; missingKeys lists keys the phone has not shared (their records are skipped).
+ */
+export async function readAppStateCollection(sock, name, { deadline = Date.now() + 30000 } = {}) {
+  const entries = new Map();
   const missing = new Set();
-  if (!keys || typeof keys.get !== "function") return { missing, stop: () => {} };
-  if (!keys.__miasGetTaps) {
-    const taps = new Set();
-    const original = keys.get;
-    try {
-      Object.defineProperty(keys, "__miasGetTaps", { value: taps, configurable: true });
-      keys.get = async function tappedGet(type, ids, ...rest) {
-        const result = await original.call(this, type, ids, ...rest);
-        if (type === "app-state-sync-key" && taps.size) for (const t of taps) { try { t(ids, result); } catch {} }
-        return result;
-      };
-    } catch {
-      return { missing, stop: () => {} };
-    }
+  const B = await loadBaileysLib();
+  if (!B || typeof sock?.query !== "function" || typeof sock?.authState?.keys?.get !== "function") {
+    return { ok: false, entries, missingKeys: [], error: "this connection cannot read app state" };
   }
-  const tap = (ids, result) => {
-    for (const id of Array.isArray(ids) ? ids : []) if (id && !result?.[id]) missing.add(String(id));
+  const keyCache = new Map();
+  const keyFor = async (id) => {
+    if (!keyCache.has(id)) {
+      let keys = null;
+      try {
+        const r = await withStatusTimeout(Promise.resolve(sock.authState.keys.get("app-state-sync-key", [id])), Math.max(1, Math.min(5000, msLeft(deadline))), "key lookup");
+        const kd = r?.[id]?.keyData || r?.[id]?.inMemory?.keyData;
+        if (kd && kd.length) keys = expandMutationKeys(kd);
+      } catch {}
+      keyCache.set(id, keys);
+    }
+    return keyCache.get(id);
   };
-  keys.__miasGetTaps.add(tap);
-  return { missing, stop: () => keys.__miasGetTaps.delete(tap) };
+  const apply = async (record, op) => {
+    const id = b64(record?.keyId?.id);
+    const blob = record?.value?.blob;
+    if (!id || !blob || blob.length <= 48) return;
+    const keys = await keyFor(id);
+    if (!keys) { missing.add(id); return; }
+    let action;
+    try {
+      const enc = Buffer.from(blob).subarray(0, -32);
+      const d = createDecipheriv("aes-256-cbc", keys.valueEncryptionKey, enc.subarray(0, 16));
+      action = B.proto.SyncActionData.decode(Buffer.concat([d.update(enc.subarray(16)), d.final()]));
+    } catch { return; }
+    let indexStr;
+    let index;
+    try { indexStr = Buffer.from(action.index).toString(); index = JSON.parse(indexStr); } catch { return; }
+    if (op === SYNC_OP_REMOVE) entries.delete(indexStr);
+    else entries.set(indexStr, { index, value: action.value || {} });
+  };
+  const opts = sock.__miasSyncOptions || {};
+  let version = 0;
+  let haveSnapshot = false;
+  try {
+    for (let page = 0; page < APP_STATE_MAX_PAGES; page++) {
+      if (!msLeft(deadline)) throw new Error(`${name} download timed out`);
+      const result = await withStatusTimeout(Promise.resolve(sock.query({
+        tag: "iq",
+        attrs: { to: "s.whatsapp.net", xmlns: "w:sync:app:state", type: "set" },
+        content: [{ tag: "sync", attrs: {}, content: [{ tag: "collection", attrs: { name, version: String(version), return_snapshot: String(!haveSnapshot) } }] }],
+      })), Math.max(1, msLeft(deadline)), `${name} download`);
+      const col = (await withStatusTimeout(Promise.resolve(B.extractSyncdPatches(result, opts)), Math.max(1, msLeft(deadline)), `${name} download`))?.[name];
+      if (!col) return { ok: page > 0 || haveSnapshot, entries, missingKeys: [...missing], error: page > 0 || haveSnapshot ? null : `WhatsApp sent no ${name} data` };
+      if (col.snapshot) {
+        haveSnapshot = true;
+        entries.clear();
+        for (const rec of col.snapshot.records || []) await apply(rec, 0);
+        version = toNum(col.snapshot.version?.version);
+      }
+      for (const patch of col.patches || []) {
+        const v = toNum(patch.version?.version);
+        if (v && v <= version) continue;
+        let muts = Array.isArray(patch.mutations) ? patch.mutations : [];
+        if (patch.externalMutations && typeof B.downloadExternalPatch === "function") {
+          const ext = await withStatusTimeout(Promise.resolve(B.downloadExternalPatch(patch.externalMutations, opts)), Math.max(1, msLeft(deadline)), `${name} download`);
+          muts = muts.concat(ext?.mutations || []);
+        }
+        for (const m of muts) await apply(m?.record, m?.operation === SYNC_OP_REMOVE ? SYNC_OP_REMOVE : 0);
+        if (v) version = v;
+      }
+      if (!col.hasMorePatches) return { ok: true, entries, missingKeys: [...missing], error: null };
+    }
+    return { ok: false, entries, missingKeys: [...missing], error: `WhatsApp did not send the whole ${name} list` };
+  } catch (e) {
+    return { ok: false, entries, missingKeys: [...missing], error: String(e?.message || e) };
+  }
 }
 
-/** Releases the events Baileys is holding in its buffer, so the bot's own listeners get them now. */
-function releaseBufferedEvents(sock) {
-  try { if (typeof sock?.ev?.flush === "function") sock.ev.flush(); } catch {}
-}
-
-/** Asks the phone to share app-state keys (the missing ones first) and resolves true once one arrived. */
-async function askPhoneForAppStateKeys(sock, keyIds = []) {
+/** Asks the phone to share app-state keys (the missing ones first); true once one arrived. Never resyncs. */
+async function askPhoneForAppStateKeys(sock, keyIds = [], deadline = Date.now() + appStateKeyWaitMs()) {
+  const wait = Math.min(appStateKeyWaitMs(), msLeft(deadline) - 500);
+  if (wait < 1000) return false;
   try {
     const mgr = requireCjs("../../../lib/appStateKeyManager.cjs");
     if (typeof mgr?.refreshKeysFromPhone !== "function") return false;
-    return !!(await mgr.refreshKeysFromPhone(sock, [...keyIds], appStateKeyWaitMs()));
+    return !!(await withStatusTimeout(Promise.resolve(mgr.refreshKeysFromPhone(sock, [...keyIds], wait, { resync: false })), wait + 500, "key request"));
   } catch {
     return false;
   }
 }
 
-/**
- * Downloads one app-state collection as a full snapshot.
- * Resolves { loaded, error, missingKeys }: loaded is true when WhatsApp's snapshot was decoded and stored.
- */
-async function downloadAppStateSnapshot(sock, collection, timeoutMs, label) {
-  const watch = watchMissingAppStateKeys(sock);
-  let error = null;
-  try {
-    await sock.authState.keys.set({ "app-state-sync-version": { [collection]: null } });
-    await withStatusTimeout(Promise.resolve(sock.resyncAppState([collection], true)), timeoutMs, label);
-  } catch (e) {
-    error = String(e?.message || e);
-  } finally {
-    watch.stop();
-    releaseBufferedEvents(sock);
+/** Reads a collection, asking the phone once for keys it has not shared when time allows. */
+async function readWithKeyRetry(sock, name, deadline, requestKeys, done) {
+  let r = await readAppStateCollection(sock, name, { deadline });
+  if (r.missingKeys.length && !done(r) && msLeft(deadline) > 3000) {
+    if (await requestKeys(sock, r.missingKeys, deadline)) {
+      const again = await readAppStateCollection(sock, name, { deadline });
+      if (again.ok || again.entries.size >= r.entries.size) r = again;
+    }
   }
-  let loaded = false;
-  try {
-    const state = typeof sock?.authState?.keys?.get === "function"
-      ? (await sock.authState.keys.get("app-state-sync-version", [collection]))?.[collection]
-      : null;
-    loaded = Number(state?.version) > 0;
-  } catch {}
-  return { loaded, error, missingKeys: [...watch.missing] };
+  return r;
+}
+
+function statusPrivacyFromEntries(entries) {
+  for (const { value } of entries.values()) {
+    const a = value?.statusPrivacy ? plainStatusPrivacyAction(value.statusPrivacy) : null;
+    if (a) return a;
+  }
+  return null;
 }
 
 /**
- * Reads the status privacy fresh from the phone's app state: the "regular_high" collection is downloaded
- * as a full snapshot, which always carries the status_privacy action when the phone has one.
- * Resolves { synced, action }: synced false when the snapshot could not be loaded.
+ * Reads the status privacy fresh from the phone's app state ("regular_high" collection, status_privacy action).
+ * Resolves { synced, action }: synced false (with a reason) when it could not be read in time.
+ * Concurrent calls share one read; it always settles within timeoutMs.
  */
 export function syncStatusPrivacyFromPhone(sock, { timeoutMs = STATUS_PRIVACY_SYNC_TIMEOUT_MS, requestKeys = askPhoneForAppStateKeys } = {}) {
   const key = selfKeyOf(sock);
   if (statusPrivacySyncs.has(key)) return statusPrivacySyncs.get(key);
-  const run = (async () => {
-    if (typeof sock?.resyncAppState !== "function" || typeof sock?.authState?.keys?.set !== "function" || typeof sock?.authState?.keys?.get !== "function" || typeof sock?.ev?.on !== "function") {
-      return { synced: false, action: null, reason: "this connection cannot read app state" };
+  const deadline = Date.now() + timeoutMs;
+  const work = (async () => {
+    const r = await readWithKeyRetry(sock, STATUS_PRIVACY_COLLECTION, deadline, requestKeys, (x) => !!statusPrivacyFromEntries(x.entries));
+    const action = statusPrivacyFromEntries(r.entries);
+    if (action) {
+      rememberStatusPrivacyAction(sock, action);
+      return { synced: true, action };
     }
-    let seen = null;
-    const untap = tapSocketEvents(sock, (event, u) => {
-      if (event === "settings.update" && u?.setting === "statusPrivacy") seen = plainStatusPrivacyAction(u.value) || seen;
-    });
-    try {
-      let r = await downloadAppStateSnapshot(sock, STATUS_PRIVACY_COLLECTION, timeoutMs, "status privacy sync");
-      for (let waited = 0; !seen && !r.error && waited < statusPrivacyEventWaitMs() && r.loaded; waited += 100) await new Promise((res) => setTimeout(res, 100));
-      if (!seen && !r.loaded && !/timed out/.test(r.error || "")) {
-        // The phone never shared the key this collection is encrypted with: ask for it, then try again.
-        if (await requestKeys(sock, r.missingKeys)) {
-          r = await downloadAppStateSnapshot(sock, STATUS_PRIVACY_COLLECTION, timeoutMs, "status privacy sync");
-          for (let waited = 0; !seen && !r.error && waited < statusPrivacyEventWaitMs() && r.loaded; waited += 100) await new Promise((res) => setTimeout(res, 100));
-        }
-      }
-      if (seen) {
-        rememberStatusPrivacyAction(sock, seen);
-        return { synced: true, action: seen };
-      }
-      if (r.error) return { synced: false, action: null, reason: r.error };
-      if (!r.loaded) {
-        return { synced: false, action: null, reason: "WhatsApp did not send the settings snapshot (your phone has not shared the key this linked device needs to read it)" };
-      }
-      return { synced: true, action: null };
-    } finally {
-      untap();
+    if (!r.ok) return { synced: false, action: null, reason: r.error || "WhatsApp did not send your settings" };
+    if (r.missingKeys.length) {
+      return { synced: false, action: null, reason: "your phone has not shared the key this linked device needs to read your status privacy" };
     }
-  })().finally(() => statusPrivacySyncs.delete(key));
+    return { synced: true, action: null };
+  })();
+  const run = withStatusTimeout(work, timeoutMs + 1000, "status privacy sync")
+    .catch((error) => ({ synced: false, action: null, reason: String(error?.message || error) }))
+    .finally(() => statusPrivacySyncs.delete(key));
   statusPrivacySyncs.set(key, run);
   return run;
 }
@@ -359,7 +396,9 @@ function privacyFromAction(action, source) {
  * When neither can be confirmed, the post is refused instead of falling back to "My contacts".
  */
 export async function getStatusPrivacy(sock) {
-  const phone = await syncStatusPrivacyFromPhone(sock).catch((error) => ({ synced: false, action: null, reason: error?.message }));
+  // With a privacy the phone synced before, a slow read falls back to it quickly instead of keeping you waiting.
+  const timeoutMs = appStateTimeout(storedStatusPrivacyAction(sock) ? STATUS_PRIVACY_QUICK_TIMEOUT_MS : STATUS_PRIVACY_SYNC_TIMEOUT_MS);
+  const phone = await syncStatusPrivacyFromPhone(sock, { timeoutMs }).catch((error) => ({ synced: false, action: null, reason: error?.message }));
   if (phone.action) return privacyFromAction(phone.action, "phone");
   const stored = storedStatusPrivacyAction(sock);
   if (!phone.synced && stored) return privacyFromAction(stored, "phone-saved");
@@ -536,7 +575,8 @@ export function _resetAddressBooksForTests() {
 const CONTACTS_COLLECTION = "critical_unblock_low";
 const ADDRESS_BOOK_MAX_AGE_MS = 12 * 60 * 60 * 1000;
 const STATUS_CONTACTS_REFRESH_MS = 5 * 60 * 1000;
-const ADDRESS_BOOK_SYNC_TIMEOUT_MS = 60 * 1000;
+const ADDRESS_BOOK_SYNC_TIMEOUT_MS = 40 * 1000;
+const ADDRESS_BOOK_QUICK_TIMEOUT_MS = 15 * 1000;
 const addressBookSyncs = new Map();
 
 /** True when the saved contacts for this session are missing or older than 12 hours. */
@@ -555,48 +595,54 @@ export function addressBookIsStale(sock, maxAgeMs = ADDRESS_BOOK_MAX_AGE_MS) {
 export function syncFullAddressBook(sock, { timeoutMs = ADDRESS_BOOK_SYNC_TIMEOUT_MS, requestKeys = askPhoneForAppStateKeys } = {}) {
   const key = selfKeyOf(sock);
   if (addressBookSyncs.has(key)) return addressBookSyncs.get(key);
-  const run = (async () => {
-    if (typeof sock?.resyncAppState !== "function" || typeof sock?.authState?.keys?.set !== "function" || typeof sock?.ev?.on !== "function") {
-      return { ok: false, count: 0, reason: "this connection cannot download the contact list" };
-    }
+  const deadline = Date.now() + timeoutMs;
+  const work = (async () => {
     loadAddressBooks();
+    const r = await readWithKeyRetry(sock, CONTACTS_COLLECTION, deadline, requestKeys, () => false);
     const fresh = new Set();
     const freshPairs = new Map();
-    // Contacts are taken as Baileys emits them (before its event buffer), so a busy bot or a running
-    // history sync can never hold them back or fold them into another event.
-    const untap = tapSocketEvents(sock, (event, list) => {
-      if (event !== "contacts.upsert") return;
-      for (const c of Array.isArray(list) ? list : [list]) {
-        if (!isSavedContact(c)) continue;
-        for (const j of contactJidForms(c)) fresh.add(j);
-        const pair = contactPair(c);
-        if (pair) freshPairs.set(pair.pn, pair.lid);
-      }
-    });
-    let r;
-    try {
-      r = await downloadAppStateSnapshot(sock, CONTACTS_COLLECTION, timeoutMs, "contact list download");
-      if (!fresh.size && !r.loaded && !/timed out/.test(r.error || "")) {
-        // The phone never shared the key your contact list is encrypted with: ask for it, then try again.
-        if (await requestKeys(sock, r.missingKeys)) r = await downloadAppStateSnapshot(sock, CONTACTS_COLLECTION, timeoutMs, "contact list download");
-      }
-      // anything emitted asynchronously right after the resync
-      await new Promise((res) => setTimeout(res, 100));
-    } finally {
-      untap();
+    const contacts = [];
+    for (const { index, value } of r.entries.values()) {
+      const ca = value?.contactAction;
+      const id = Array.isArray(index) && index[0] === "contact" ? index[1] : null;
+      if (!ca || !id) continue;
+      const c = {
+        id,
+        name: ca.fullName || ca.firstName || ca.username || undefined,
+        lid: ca.lidJid || undefined,
+        phoneNumber: String(id).endsWith("@s.whatsapp.net") ? id : (ca.pnJid || undefined),
+      };
+      if (!isSavedContact(c)) continue;
+      contacts.push(c);
+      for (const j of contactJidForms(c)) fresh.add(j);
+      const pair = contactPair(c);
+      if (pair) freshPairs.set(pair.pn, pair.lid);
     }
-    if (r.error && !r.loaded) return { ok: false, count: fresh.size, reason: r.error };
-    if (!fresh.size) {
-      if (r.loaded) return { ok: false, count: 0, empty: true, reason: "WhatsApp says this account has no saved contacts" };
-      return { ok: false, count: 0, reason: "WhatsApp did not send your contact list: your phone has not shared the key this linked device needs to read it. Open WhatsApp on your phone, keep it online for a minute" };
+    const complete = r.ok && !r.missingKeys.length;
+    if (!complete) {
+      // Part of the list could not be read. A partial list is never written over a complete one; it is only
+      // kept when nothing better is known (it can only hold fewer people than you saved, never extra ones).
+      const why = r.missingKeys.length
+        ? "your phone has not shared the key this linked device needs to read all of your contacts. Open WhatsApp on your phone and keep it online for a minute"
+        : (r.error || "WhatsApp did not send your contact list");
+      if (fresh.size && !addressBooks.get(key)?.size) {
+        addressBooks.set(key, fresh);
+        addressBookPairs.set(key, freshPairs);
+        saveAddressBooksSoon();
+      }
+      return { ok: false, count: fresh.size, partial: fresh.size > 0, reason: why };
     }
+    if (!fresh.size) return { ok: false, count: 0, empty: true, reason: "WhatsApp says this account has no saved contacts" };
     addressBooks.set(key, fresh);
     addressBookPairs.set(key, freshPairs);
     addressBookFullSyncAt.set(key, Date.now());
     saveAddressBooksSoon();
-    console.log(`[status] loaded ${fresh.size} saved contact IDs from WhatsApp`);
+    console.log(`[status] loaded ${contacts.length} saved contacts (${fresh.size} IDs) from WhatsApp`);
     return { ok: true, count: fresh.size };
-  })().finally(() => addressBookSyncs.delete(key));
+  })();
+  const run = withStatusTimeout(work, timeoutMs + 1000, "contact list download")
+    .catch((error) => ({ ok: false, count: 0, reason: String(error?.message || error) }))
+    .finally(() => addressBookSyncs.delete(key));
   addressBookSyncs.set(key, run);
   return run;
 }
@@ -715,7 +761,9 @@ export async function buildStatusAudience(sock, extra = []) {
     let syncNote = "";
     let syncEmpty = false;
     if (addressBookIsStale(sock, STATUS_CONTACTS_REFRESH_MS)) {
-      const r = await syncFullAddressBook(sock).catch((error) => ({ ok: false, reason: error?.message }));
+      // With a saved list on disk a slow download falls back to it quickly; without one it waits longer.
+      const timeoutMs = appStateTimeout(savedContactsOf(sock).size ? ADDRESS_BOOK_QUICK_TIMEOUT_MS : ADDRESS_BOOK_SYNC_TIMEOUT_MS);
+      const r = await syncFullAddressBook(sock, { timeoutMs }).catch((error) => ({ ok: false, reason: error?.message }));
       if (!r.ok && r.reason) {
         syncNote = r.reason;
         syncEmpty = r.empty === true;
