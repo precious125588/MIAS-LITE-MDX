@@ -1,6 +1,6 @@
 {
-  "buildId": "auto-20261208-192525",
-  "builtAt": "2026-12-08T19:25:25.948Z",
+  "buildId": "auto-20261208-202335",
+  "builtAt": "2026-12-08T20:23:35.223Z",
   "files": {
     "server.js": "15ce9c100a951bb0e70d5c5f52e87a024003084980f837823b235a2cc91886ac",
     "mias/index.js": "e873c831173f1bde38ad0011b82012855422437310f644f58f478d76c98714c3",
@@ -16,7 +16,7 @@
   ],
   "timestamp": 1792324803412,
   "target": "precious-v2.1-fix-whois-target-detection",
-  "commit": "2251d684d3831348fb68c2f74cb39e33c3c15c8b",
-  "sha": "2251d684d3831348fb68c2f74cb39e33c3c15c8b",
+  "commit": "ce93999647d1d1f6700188a41f130b2cd05b6dc9",
+  "sha": "ce93999647d1d1f6700188a41f130b2cd05b6dc9",
   "stamp": "auto-20261109-073907"
 }
