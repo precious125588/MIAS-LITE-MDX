@@ -39788,22 +39788,26 @@ cmd(["scstatus", "schedulestatus"], {
   // My contacts except... / Only share with... / Close friends / a custom audience). Only saved contacts are
   // used for the contact modes; people the bot merely saw in chats or groups never get your status.
   let _statusAudience = null;
-  const _statusDone = () => '_Status updated successfully._' + (_statusAudience ? '\n' + statusApi.describeStatusAudience(_statusAudience) : '');
+  let _statusResult = null;
+  const _statusDone = () => ['_Status updated successfully._', _statusAudience ? statusApi.describeStatusAudience(_statusAudience) : '', statusApi.describeStatusBatches(_statusResult)].filter(Boolean).join('\n');
   const _postStatus = async (payload) => {
     const audience = await statusApi.buildStatusAudience(_sock);
     _statusAudience = audience;
-    return statusApi.publishStatus(_sock, payload, {
+    _statusResult = await statusApi.publishStatus(_sock, payload, {
       statusJidList: audience.jids,
       onSlow: () => sendReply(_sock, _msg, `_Still posting your status to ${audience.recipients} ${audience.recipients === 1 ? 'person' : 'people'} (your status privacy: ${audience.privacyLabel}). Please wait._`).catch(() => {}),
       onLate: async (r) => {
         if (r.ok) {
+          _statusResult = r.value;
           await react(_sock, _msg, '✅').catch(() => {});
           await sendReply(_sock, _msg, _statusDone()).catch(() => {});
         } else {
           await sendReply(_sock, _msg, '❌ Failed to post status: ' + statusApi.describeStatusError(r.error)).catch(() => {});
         }
       },
+      onBatchesDone: (r) => sendReply(_sock, _msg, statusApi.describeStatusBatchesDone(r)).catch(() => {}),
     });
+    return _statusResult;
   };
 
   try {

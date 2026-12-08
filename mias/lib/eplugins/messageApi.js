@@ -868,6 +868,20 @@ export function describeStatusAudience(audience) {
   return `_Shared with ${who} (your status privacy: ${audience.privacyLabel || STATUS_PRIVACY_LABELS[audience.privacy] || "My contacts"})._`;
 }
 
+/** Extra line when a big audience is still being sent in batches; "" otherwise. */
+export function describeStatusBatches(result) {
+  const pending = result?.pendingRecipients || 0;
+  if (!pending) return "";
+  return `_Live for the first ${result.firstBatch} now; the other ${pending} get it over the next few minutes (${result.batches - 1} more batches)._`;
+}
+
+/** Message for when the background batches finish. */
+export function describeStatusBatchesDone(r) {
+  if (!r) return "";
+  if (!r.failed) return `_Status delivered to all ${r.total} people._`;
+  return `⚠️ _Status delivered to ${r.firstBatch + r.sent} of ${r.total} people; ${r.failed} could not be reached (${r.failedBatches === 1 ? "1 batch failed and was" : `${r.failedBatches} batches failed and were`} not re-sent)._`;
+}
+
 function statusFingerprint(content) {
   const h = createHash("sha1");
   for (const key of ["text", "caption", "mimetype"]) h.update(`${key}:${content?.[key] ?? ""}|`);
@@ -1147,6 +1161,55 @@ export function describeStatusError(error) {
 
 const STATUS_PREWARM_BUDGET_MS = 60000;
 const STATUS_PREWARM_CHUNK = 150;
+const STATUS_PREWARM_PARALLEL = 3;
+// Big audiences go out in batches. One stanza for 25,000 people means encrypting for ~40,000 devices while
+// holding Baileys' send lock (minutes, and a huge stanza). In batches, the first one confirms in seconds,
+// replies and reactions get through between batches, and everyone still gets the status exactly once.
+const STATUS_BATCH_SIZE = 1000;
+const statusBatchSize = (opts) => {
+  const v = Number.isFinite(opts?.batchSize) ? opts.batchSize : Number(process.env.MIAS_STATUS_BATCH_SIZE);
+  return v > 0 ? Math.floor(v) : STATUS_BATCH_SIZE;
+};
+const newStatusMessageId = () => "3EB0" + randomBytes(18).toString("hex").toUpperCase();
+
+/** Split the audience: the first batch (with the owner's own number, so the phone shows the status) and the rest. */
+export function splitStatusAudience(sock, jids, size) {
+  const own = new Set([statusUserJid(sock?.user?.id), statusUserJid(sock?.user?.lid)].filter(Boolean));
+  const self = jids.filter((j) => own.has(j));
+  const others = jids.filter((j) => !own.has(j));
+  if (others.length <= size) return { first: jids, rest: [], selfCount: self.length };
+  const rest = [];
+  for (let i = size; i < others.length; i += size) rest.push(others.slice(i, i + size));
+  return { first: [...others.slice(0, size), ...self], rest, selfCount: self.length };
+}
+
+/**
+ * Send the remaining batches in the background, one after another, after the first batch was confirmed.
+ * Each batch is the same status (same uploaded media) with its own message id, and each person is in exactly
+ * one batch, so nobody gets it twice. A failed batch is logged and skipped, never re-sent.
+ */
+async function sendRemainingStatusBatches(sock, message, batches, opts = {}) {
+  const t0 = Date.now();
+  let sent = 0, failed = 0, failedBatches = 0;
+  const ids = [];
+  for (let i = 0; i < batches.length; i++) {
+    const batch = batches[i];
+    try {
+      if (opts.prewarm !== false) await prewarmStatusRecipients(sock, batch, 30000);
+      const messageId = newStatusMessageId();
+      await withStatusTimeout(Promise.resolve(sock.relayMessage(STATUS_JID, message, { messageId, statusJidList: batch, additionalAttributes: {} })), opts.sendTimeoutMs || STATUS_SEND_TIMEOUT_MS, "status batch");
+      ids.push(messageId);
+      sent += batch.length;
+    } catch (e) {
+      failed += batch.length;
+      failedBatches++;
+      console.warn(`[status] batch ${i + 2}/${batches.length + 1} (${batch.length} people) failed, not re-sent:`, e?.message || e);
+    }
+    if ((i + 1) % 5 === 0 || i === batches.length - 1) console.log(`[status] batches: ${i + 2}/${batches.length + 1} done, ${Math.round((Date.now() - t0) / 1000)}s`);
+    if (opts.gapMs !== 0) await sleep(opts.gapMs || 300);
+  }
+  return { sent, failed, failedBatches, ids, ms: Date.now() - t0 };
+}
 
 /**
  * Look up every recipient's devices and set up missing encryption sessions BEFORE the status is sent.
@@ -1162,13 +1225,16 @@ export async function prewarmStatusRecipients(sock, jids, budgetMs = STATUS_PREW
   if (typeof sock?.getUSyncDevices !== "function") { out.skipped = true; return out; }
   const deviceJids = [];
   try {
-    for (let i = 0; i < jids.length && left() > 0; i += STATUS_PREWARM_CHUNK) {
-      const part = jids.slice(i, i + STATUS_PREWARM_CHUNK);
-      const devs = await withStatusTimeout(Promise.resolve(sock.getUSyncDevices(part, true, false)), Math.max(1, Math.min(30000, left())), "device lookup").catch((e) => {
-        console.warn("[status] device lookup skipped:", e?.message || e);
-        return [];
-      });
-      for (const d of devs || []) if (d?.jid && d.device !== 99) deviceJids.push(d.jid);
+    // a few lookups at a time: much faster for big audiences, still gentle on WhatsApp
+    const parts = [];
+    for (let i = 0; i < jids.length; i += STATUS_PREWARM_CHUNK) parts.push(jids.slice(i, i + STATUS_PREWARM_CHUNK));
+    for (let i = 0; i < parts.length && left() > 0; i += STATUS_PREWARM_PARALLEL) {
+      const results = await Promise.all(parts.slice(i, i + STATUS_PREWARM_PARALLEL).map((part) =>
+        withStatusTimeout(Promise.resolve(sock.getUSyncDevices(part, true, false)), Math.max(1, Math.min(30000, left())), "device lookup").catch((e) => {
+          console.warn("[status] device lookup skipped:", e?.message || e);
+          return [];
+        })));
+      for (const devs of results) for (const d of devs || []) if (d?.jid && d.device !== 99) deviceJids.push(d.jid);
     }
     out.devices = deviceJids.length;
     if (typeof sock.assertSessions === "function") {
@@ -1196,8 +1262,11 @@ export async function prewarmStatusRecipients(sock, jids, budgetMs = STATUS_PREW
  *   opts.onLate(result) for an "uncertain" post: called if WhatsApp's ack arrives later
  */
 export async function publishStatus(sock, content, opts = {}) {
-  const statusJidList = Array.isArray(opts.statusJidList) ? opts.statusJidList : [];
-  if (!statusJidList.length) throw new StatusPostError("audience", "the status has no recipients. Nothing was posted.");
+  const fullJidList = Array.isArray(opts.statusJidList) ? opts.statusJidList : [];
+  if (!fullJidList.length) throw new StatusPostError("audience", "the status has no recipients. Nothing was posted.");
+  const { first: statusJidList, rest: restBatches, selfCount } = splitStatusAudience(sock, fullJidList, statusBatchSize(opts));
+  const firstPeople = statusJidList.length - selfCount;
+  const restCount = restBatches.reduce((n, b) => n + b.length, 0);
   if (typeof sock?.sendMessage !== "function") throw new StatusPostError("send", "this WhatsApp connection cannot send messages.");
   const ws = sock?.ws;
   if (typeof ws?.on !== "function") throw new StatusPostError("send", "this WhatsApp connection gives no server acknowledgement, so the status cannot be confirmed. Nothing was posted.");
@@ -1223,6 +1292,7 @@ export async function publishStatus(sock, content, opts = {}) {
   ws.on("CB:ack,class:message", onAck);
 
   let keepListening = false;
+  let keepFingerprint = false;
   let cleanupMedia = async () => {};
   const slowMs = Number.isFinite(opts.slowAfterMs) ? opts.slowAfterMs : STATUS_SLOW_NOTICE_MS;
   const slowTimer = typeof opts.onSlow === "function" ? setTimeout(() => { Promise.resolve().then(opts.onSlow).catch(() => {}); }, slowMs) : null;
@@ -1239,7 +1309,24 @@ export async function publishStatus(sock, content, opts = {}) {
       if (attrs?.error) {
         throw new StatusPostError("rejected", `WhatsApp rejected the status (error ${attrs.error}).`, { id, ack: attrs });
       }
-      return { ...sentMsg, key: sentMsg.key, id, recipients: statusJidList.length, serverAck: true, ack: attrs };
+      startRest(sentMsg);
+      return { ...sentMsg, key: sentMsg.key, id, recipients: fullJidList.length, firstBatch: firstPeople, pendingRecipients: restCount, batches: restBatches.length + 1, serverAck: true, ack: attrs };
+    };
+    // After the first batch is confirmed, the rest go out in the background; a repeat post of the same
+    // status stays blocked until they are done.
+    let restStarted = false;
+    const startRest = (sentMsg) => {
+      if (restStarted || !restBatches.length || !sentMsg?.message) return;
+      restStarted = true;
+      keepFingerprint = true;
+      console.log(`[status] first ${firstPeople} confirmed; sending to the other ${restCount} in ${restBatches.length} batches`);
+      sendRemainingStatusBatches(sock, sentMsg.message, restBatches, opts)
+        .then((r) => {
+          console.log(`[status] all batches done: ${r.sent} sent, ${r.failed} failed (${Math.round(r.ms / 1000)}s)`);
+          if (typeof opts.onBatchesDone === "function") return opts.onBatchesDone({ ...r, total: firstPeople + restCount, firstBatch: firstPeople });
+        })
+        .catch((e) => console.warn("[status] batch sending stopped:", e?.message || e))
+        .finally(() => inflight.delete(fp));
     };
     const reportLate = (result) => {
       if (typeof opts.onLate === "function") Promise.resolve().then(() => opts.onLate(result)).catch(() => {});
@@ -1250,7 +1337,7 @@ export async function publishStatus(sock, content, opts = {}) {
       if (lateTimer) clearTimeout(lateTimer);
       waiting = null;
       off();
-      inflight.delete(fp);
+      if (!keepFingerprint) inflight.delete(fp);
     };
     const keepWaitingLate = () => {
       keepListening = true;
@@ -1273,7 +1360,7 @@ export async function publishStatus(sock, content, opts = {}) {
     const sendTimeout = Number.isFinite(opts.sendTimeoutMs) ? opts.sendTimeoutMs : (envSend > 0 ? envSend : STATUS_SEND_TIMEOUT_MS);
     if (opts.prewarm !== false) {
       const pw = await prewarmStatusRecipients(sock, statusJidList, Number.isFinite(opts.prewarmMs) ? opts.prewarmMs : STATUS_PREWARM_BUDGET_MS);
-      if (!pw.skipped) console.log(`[status] recipients ready: ${statusJidList.length} people, ${pw.devices} devices (${pw.ms}ms)`);
+      if (!pw.skipped) console.log(`[status] recipients ready: ${statusJidList.length}${restCount ? ` of ${fullJidList.length}` : ""} people, ${pw.devices} devices (${pw.ms}ms)`);
     }
     let sendPromise;
     const sendStartedAt = Date.now();
@@ -1336,7 +1423,7 @@ export async function publishStatus(sock, content, opts = {}) {
     await cleanupMedia();
     if (!keepListening) {
       off();
-      inflight.delete(fp);
+      if (!keepFingerprint) inflight.delete(fp);
     }
   }
 }
@@ -1675,7 +1762,8 @@ export function createMessage({ sock, msg, session, text, host = {}, textFilter 
         const sent = await publishStatus(sock, content, {
           statusJidList: audience.jids,
           onSlow: jid ? () => notify(`_Still posting your status to ${audience.recipients} ${audience.recipients === 1 ? "person" : "people"} (your status privacy: ${audience.privacyLabel}). Please wait._`) : undefined,
-          onLate: jid ? (r) => notify(r.ok ? `_Status updated successfully._\n${describeStatusAudience(audience)}` : `❌ ${describeStatusError(r.error)}`) : undefined,
+          onLate: jid ? (r) => notify(r.ok ? [`_Status updated successfully._`, describeStatusAudience(audience), describeStatusBatches(r.value)].filter(Boolean).join("\n") : `❌ ${describeStatusError(r.error)}`) : undefined,
+          onBatchesDone: jid ? (r) => notify(describeStatusBatchesDone(r)) : undefined,
         });
         return { ...sent, audience };
       } catch (error) {
