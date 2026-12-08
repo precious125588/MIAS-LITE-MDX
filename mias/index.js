@@ -7765,11 +7765,18 @@ function setWorkModeState(_0x2686d4, _0xcc6ebf = "private") {
   _0x2686d4['privateMode'] = _0x4b2b81 === "private";
   return _0x2686d4;
 }
-function _miasWorkModeAlready(_m) {
+function _miasWorkModeAlready(_m, _chatJid) {
   try {
-    const _s = getSettings(getOwnerJid()) || {};
-    const _cur = _s.privateMode || _s.workMode === 'private' ? 'private' : String(_s.workMode || 'public').toLowerCase();
-    return _cur === String(_m).toLowerCase();
+    const _want = String(_m).toLowerCase();
+    const _modeOf = _s => _s.privateMode || _s.workMode === 'private' ? 'private' : String(_s.workMode || 'public').toLowerCase();
+    if (_modeOf(getSettings(getOwnerJid()) || {}) !== _want) {
+      return false;
+    }
+    // A group keeps its own saved mode, so it must match too before saying "already".
+    if (_chatJid && String(_chatJid).endsWith('@g.us')) {
+      return _modeOf(getSettings(_chatJid) || {}) === _want;
+    }
+    return true;
   } catch (_e) {
     return false;
   }
@@ -14297,18 +14304,8 @@ cmd("mode", {
     await sendReply(_0x4ad69a, _0x561900, "Usage: " + CONFIG["PREFIX"] + "mode public/private\n\nCurrent: *" + (getSettings(getOwnerJid())?.['privateMode'] ? "PRIVATE 🔒" : "PUBLIC 🌐") + '*');
     return;
   }
-  const _0x310b1a = getSettings(getOwnerJid());
-  const _0x6df48e = !!_0x310b1a?.["privateMode"];
-  if (_0x3ddf6e === 'private' && _0x6df48e) {
-    await sendReply(_0x4ad69a, _0x561900, "𝓑𝓸𝓽 𝓐𝓬𝓬𝓮𝓼𝓼 𝓢𝓮𝓵𝓯");
-    return;
-  }
-  if (_0x3ddf6e === "public" && !_0x6df48e) {
-    await sendReply(_0x4ad69a, _0x561900, "𝓑𝓸𝓽 𝓐𝓬𝓬𝓮𝓼𝓼 𝓟𝓾𝓫𝓵𝓲𝓬");
-    return;
-  }
-  if (_miasWorkModeAlready(_0x3ddf6e)) {
-    await sendReply(_0x4ad69a, _0x561900, _0x3ddf6e === 'private' ? "𝓑𝓸𝓽 𝓐𝓬𝓬𝓮𝓼𝓼 𝓢𝓮𝓵𝓯" : "𝓑𝓸𝓽 𝓐𝓬𝓬𝓮𝓼𝓼 𝓟𝓾𝓫𝓵𝓲𝓬");
+  if (_miasWorkModeAlready(_0x3ddf6e, _0x561900["key"]["remoteJid"])) {
+    await sendReply(_0x4ad69a, _0x561900, _0x3ddf6e === 'private' ? "𝓑𝓸𝓽 𝓘𝓼 𝓐𝓵𝓻𝓮𝓪𝓭𝔂 𝓢𝓮𝓵𝓯" : "𝓑𝓸𝓽 𝓘𝓼 𝓐𝓵𝓻𝓮𝓪𝓭𝔂 𝓟𝓾𝓫𝓵𝓲𝓬");
     return;
   }
   const _0x5895f9 = getOwnerJid();
@@ -14332,8 +14329,8 @@ cmd(["self", 'selfmode', 'ownermode', "solobot", "private", "privatemode"], {
     await sendReply(_0x1b2d02, _0x243897, "🔒 *Owner only.* Only the bot owner can switch to private.");
     return;
   }
-  if (_miasWorkModeAlready('private')) {
-    await sendReply(_0x1b2d02, _0x243897, "𝓑𝓸𝓽 𝓐𝓬𝓬𝓮𝓼𝓼 𝓢𝓮𝓵𝓯");
+  if (_miasWorkModeAlready('private', _0x243897["key"]["remoteJid"])) {
+    await sendReply(_0x1b2d02, _0x243897, "𝓑𝓸𝓽 𝓘𝓼 𝓐𝓵𝓻𝓮𝓪𝓭𝔂 𝓢𝓮𝓵𝓯");
     return;
   }
   const _0x1feaa8 = getOwnerJid();
@@ -14357,8 +14354,8 @@ cmd(["public", "publicmode", "openbot", 'goopen'], {
     await sendReply(_0x332601, _0x101104, '\ud83d\udd12\x20*Owner\x20only.*\x20Only\x20the\x20bot\x20owner\x20can\x20switch\x20to\x20public.');
     return;
   }
-  if (_miasWorkModeAlready('public')) {
-    await sendReply(_0x332601, _0x101104, "𝓑𝓸𝓽 𝓐𝓬𝓬𝓮𝓼𝓼 𝓟𝓾𝓫𝓵𝓲𝓬");
+  if (_miasWorkModeAlready('public', _0x101104["key"]["remoteJid"])) {
+    await sendReply(_0x332601, _0x101104, "𝓑𝓸𝓽 𝓘𝓼 𝓐𝓵𝓻𝓮𝓪𝓭𝔂 𝓟𝓾𝓫𝓵𝓲𝓬");
     return;
   }
   const _0x3daa3d = getOwnerJid();
