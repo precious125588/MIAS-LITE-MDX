@@ -52770,59 +52770,173 @@ globalThis.__miasChatSyncFailText = __miasChatSyncFailText;
           try {
             updateLidMappingsFromMeta(_0x50b18c);
           } catch {}
-          const _0x208848 = _0x4e1a40["store"] && _0x4e1a40["store"]['contacts'] || {};
-          const _0x3b6cfb = _0x1f5196 => {
-            const _0x2a5884 = _0x208848[_0x1f5196] || {};
-            return [_0x2a5884["name"], _0x2a5884["notify"], _0x2a5884["verifiedName"]]["map"](_0x1b9cad => typeof _0x1b9cad === "string" ? _0x1b9cad["trim"]() : '')["find"](_0xa9014 => _0xa9014 && !/^\+?[\d\s()-]+$/["test"](_0xa9014)) || '';
+          const _vcfIsName = _v => {
+            const _t = typeof _v === "string" ? _v.replace(/\s+/g, " ").trim() : '';
+            if (!_t || _t.includes('@') || /^(?:no\s+name|unknown|undefined|null)$/i.test(_t) || /^\+?[\d\s()+.-]+$/.test(_t)) {
+              return '';
+            }
+            return _t;
           };
+          const _vcfCleanUsername = _v => {
+            const _u = String(_v || '').trim().replace(/^@+/, '');
+            return /^[A-Za-z0-9._]{2,35}$/.test(_u) && !/^\d+$/.test(_u) ? _u : '';
+          };
+          const _0x208848 = _0x4e1a40["store"] && _0x4e1a40["store"]['contacts'] || _0x4e1a40["contactStore"]?.['contacts'] || {};
+          const _0x3b6cfb = (_pnJid, _lidJid) => {
+            for (const _k of [_pnJid, _lidJid]) {
+              if (!_k) continue;
+              const _c = _0x208848[_k] || {};
+              const _n = [_c["name"], _c["notify"], _c["verifiedName"]].map(_vcfIsName).find(Boolean);
+              if (_n) return _n;
+            }
+            return '';
+          };
+          // 1) Collect every member with a real phone number (LIDs resolved to PN).
           const _0x5c372c = new Set();
-          const _0x1f89ea = [];
-          const _0x5713f3 = {
-            'metadata': 0x0,
-            'live': 0x0,
-            'numbersOnly': 0x0
-          };
+          const _vcfMembers = [];
           for (const _0x20d807 of _0x50b18c["participants"] || []) {
-            const _0x17e4b5 = toStandardJid(resolveLid(_0x20d807['id']));
+            const _rawId = String(_0x20d807['id'] || '');
+            const _0x17e4b5 = toStandardJid(resolveLid(_rawId));
             let _0x9b75c8 = _0x20d807["phoneNumber"] || _0x20d807['pn'] || (String(_0x17e4b5)["endsWith"]("@s.whatsapp.net") ? _0x17e4b5 : '');
-            let _0x2917b4 = String(_0x9b75c8)["split"]('@')[0x0]["replace"](/\D/g, '');
-            if (!_0x2917b4 && String(_0x20d807['id'] || '')['endsWith']("@lid")) {
+            let _0x2917b4 = String(_0x9b75c8)["split"]('@')[0x0]["split"](':')[0x0]["replace"](/\D/g, '');
+            if (!_0x2917b4 && _rawId['endsWith']("@lid")) {
               try {
-                const _0x4900d4 = await _0x4e1a40["signalRepository"]?.["lidMapping"]?.["getPNForLID"]?.(String(_0x20d807['id'])["split"]('@')[0x0]);
-                _0x2917b4 = String(_0x4900d4 || '')["split"]('@')[0x0]["replace"](/\D/g, '');
+                const _0x4900d4 = await _0x4e1a40["signalRepository"]?.["lidMapping"]?.["getPNForLID"]?.(_rawId);
+                _0x2917b4 = String(_0x4900d4 || '')["split"]('@')[0x0]["split"](':')[0x0]["replace"](/\D/g, '');
               } catch {}
             }
             if (_0x2917b4["length"] < 0x6 || _0x2917b4["length"] > 0xf || _0x5c372c["has"](_0x2917b4)) {
               continue;
             }
             _0x5c372c["add"](_0x2917b4);
-            const _0x1e6ef8 = _0x2917b4 + '@s.whatsapp.net';
-            const _0x3b421c = _0x2d89bd(_0x20d807);
-            const _0x523101 = _0x3b421c ? '' : senderProfileName(_0x1e6ef8, _0x20d807);
-            const _0xc744e1 = _0x3b421c || _0x523101 ? '' : _0x3b6cfb(_0x1e6ef8);
-            const _0x3824ed = _0x3b421c || _0x523101 || _0xc744e1 || 'User\x20' + _0x2917b4;
-            if (_0x3b421c) {
-              _0x5713f3["metadata"]++;
-            } else {
-              if (_0x523101 || _0xc744e1) {
-                _0x5713f3["live"]++;
-              } else {
-                _0x5713f3["numbersOnly"]++;
-              }
-            }
-            _0x1f89ea['push']("BEGIN:VCARD\nVERSION:3.0\nFN:" + escapeVcardName(_0x3824ed) + '\x0aTEL;type=CELL;type=VOICE;waid=' + _0x2917b4 + ':+' + _0x2917b4 + '\x0aEND:VCARD');
+            const _lid = _rawId['endsWith']("@lid") ? _rawId : String(_0x20d807['lid'] || '')['endsWith']("@lid") ? String(_0x20d807['lid']) : '';
+            _vcfMembers.push({
+              'p': _0x20d807,
+              'num': _0x2917b4,
+              'pnJid': _0x2917b4 + '@s.whatsapp.net',
+              'lid': _lid
+            });
           }
-          if (!_0x1f89ea["length"]) {
+          if (!_vcfMembers["length"]) {
             throw new Error("No contact phone numbers are available in this group");
           }
-          await _0x4e1a40["sendMessage"](_0x2c3f60, {
-            'document': Buffer['from'](_0x1f89ea["join"]('\x0a') + '\x0a', "utf8"),
-            'fileName': groupVcfFileName(_0x50b18c["subject"]),
-            'mimetype': "text/vcard"
-          }, {
-            'quoted': _0x1b2630
-          });
-          console["log"]("[vcf] " + (_0x50b18c["subject"] || _0x2c3f60) + ':\x20' + _0x1f89ea['length'] + " contacts (names: metadata " + _0x5713f3["metadata"] + ',\x20live\x20' + _0x5713f3["live"] + ',\x20number\x20only\x20' + _0x5713f3['numbersOnly'] + ')');
+          // 2) Fetch the WhatsApp username of every member (USync username protocol), in batches.
+          const _vcfUsernames = new Map();
+          const _vcfKeyOf = _j => _cleanNum(String(_j || ''));
+          let _vcfByLid = new Map();
+          for (const _m of _vcfMembers) {
+            if (_m.lid) _vcfByLid.set(_vcfKeyOf(_m.lid), _m.num);
+            const _metaU = _vcfCleanUsername(_m.p["username"]);
+            if (_metaU) _vcfUsernames.set(_m.num, _metaU);
+          }
+          try {
+            const _bl = await import("@whiskeysockets/baileys");
+            const _USyncQuery = _bl["USyncQuery"] || _bl["default"]?.["USyncQuery"];
+            const _USyncUser = _bl["USyncUser"] || _bl["default"]?.["USyncUser"];
+            if (typeof _USyncQuery === "function" && typeof _USyncUser === "function" && typeof _0x4e1a40["executeUSyncQuery"] === "function") {
+              for (let _i = 0x0; _i < _vcfMembers["length"]; _i += 0x32) {
+                const _batch = _vcfMembers.slice(_i, _i + 0x32);
+                const _q = new _USyncQuery()["withContext"]('interactive')["withUsernameProtocol"]();
+                for (const _m of _batch) {
+                  _q["withUser"](new _USyncUser()["withId"](_m.pnJid));
+                }
+                try {
+                  const _res = await globalThis.__miasDeadline(_0x4e1a40["executeUSyncQuery"](_q), 0x3a98, "username fetch");
+                  for (const _row of _res?.["list"] || []) {
+                    const _u = _vcfCleanUsername(_row?.["username"]);
+                    if (!_u) continue;
+                    const _rid = String(_row?.['id'] || '');
+                    let _n = _vcfKeyOf(_rid);
+                    if (_rid['endsWith']("@lid")) {
+                      _n = _vcfByLid.get(_n) || _vcfKeyOf(resolveLid(_rid));
+                    }
+                    if (_n && _0x5c372c.has(_n)) _vcfUsernames.set(_n, _u);
+                  }
+                } catch (_ue) {
+                  console["log"]("[vcf] username batch failed: " + (_ue?.["message"] || _ue));
+                }
+                await new Promise(_r => setImmediate(_r));
+              }
+            } else {
+              console["log"]("[vcf] USync username protocol unavailable on this Baileys build");
+            }
+          } catch (_ue) {
+            console["log"]("[vcf] username fetch skipped: " + (_ue?.["message"] || _ue));
+          }
+          _vcfByLid = null;
+          // 3) Build one card per member: real name first, username kept with it.
+          const _0x1f89ea = [];
+          const _0x5713f3 = {
+            'named': 0x0,
+            'usernames': 0x0,
+            'numbersOnly': 0x0
+          };
+          for (const _m of _vcfMembers) {
+            const _p = _m.p;
+            const _pNoUser = {
+              ..._p,
+              'username': undefined
+            };
+            let _name = ["name", "notify", "verifiedName", "pushName", "pushname", 'displayName', "contactName"].map(_k => _vcfIsName(_p?.[_k])).find(Boolean) || '';
+            if (!_name) {
+              try { _name = _vcfIsName(senderProfileName(_m.pnJid, _pNoUser)); } catch {}
+            }
+            if (!_name && _m.lid) {
+              try { _name = _vcfIsName(senderProfileName(_m.lid, _pNoUser)); } catch {}
+            }
+            if (!_name) {
+              try { _name = _vcfIsName(getSavedContactName(_m.num)); } catch {}
+            }
+            if (!_name) {
+              _name = _0x3b6cfb(_m.pnJid, _m.lid);
+            }
+            const _user = _vcfUsernames.get(_m.num) || '';
+            let _fn;
+            if (_name && _user) {
+              _fn = _name + " (@" + _user + ')';
+            } else if (_name) {
+              _fn = _name;
+            } else if (_user) {
+              _fn = '@' + _user;
+            } else {
+              _fn = 'User\x20' + _m.num;
+            }
+            if (_name) {
+              _0x5713f3["named"]++;
+              try { saveContact(_m.num, _name); } catch {}
+            }
+            if (_user) {
+              _0x5713f3["usernames"]++;
+            }
+            if (!_name && !_user) {
+              _0x5713f3["numbersOnly"]++;
+            }
+            const _card = ["BEGIN:VCARD", "VERSION:3.0", "FN:" + escapeVcardName(_fn)];
+            if (_user) {
+              _card.push("NICKNAME:" + escapeVcardName('@' + _user));
+            }
+            _card.push('TEL;type=CELL;type=VOICE;waid=' + _m.num + ':+' + _m.num, 'END:VCARD');
+            _0x1f89ea['push'](_card.join('\x0a'));
+          }
+          // 4) Deliver from a temp file on disk, then always delete it.
+          const _vcfTmp = _0xf9fd94["join"](_0x49291b["tmpdir"](), "vcf_" + Date["now"]() + '_' + Math["random"]()["toString"](0x24)["slice"](0x2, 0x8) + ".vcf");
+          try {
+            await _0x2a74f2["promises"]["writeFile"](_vcfTmp, _0x1f89ea["join"]('\x0a') + '\x0a', "utf8");
+            _0x1f89ea["length"] = 0x0;
+            await _0x4e1a40["sendMessage"](_0x2c3f60, {
+              'document': {
+                'url': _vcfTmp
+              },
+              'fileName': groupVcfFileName(_0x50b18c["subject"]),
+              'mimetype': "text/vcard",
+              'caption': "📇 *" + _vcfMembers["length"] + "* contacts saved\n👤 Named: *" + _0x5713f3["named"] + "*\n🔖 With username: *" + _0x5713f3["usernames"] + "*\n🔢 Number only: *" + _0x5713f3["numbersOnly"] + '*'
+            }, {
+              'quoted': _0x1b2630
+            });
+          } finally {
+            await _0x2a74f2["promises"]["unlink"](_vcfTmp)["catch"](() => {});
+          }
+          console["log"]("[vcf] " + (_0x50b18c["subject"] || _0x2c3f60) + ':\x20' + _vcfMembers['length'] + " contacts (named " + _0x5713f3["named"] + ', usernames ' + _0x5713f3["usernames"] + ', number only ' + _0x5713f3['numbersOnly'] + ')');
         }
         await react(_0x4e1a40, _0x1b2630, '✅')['catch'](() => {});
       } catch (_0x843912) {
