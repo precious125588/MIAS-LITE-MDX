@@ -55,8 +55,8 @@ test('mute and unmute only mute/unmute chats and never touch jail', () => {
 
 test('kick and promote report WhatsApp participant operation failures', () => {
   assert.match(source, /_kickResult\.every\(_result => String\(_result\?\.status\) === '200'\)/);
-  assert.match(source, /_promoteResult\.find\(_result => String\(_result\?\.status\) !== '200'\)/);
-  assert.match(source, /Make sure the bot is a group admin/);
+  assert.match(source, /_res\.filter\(r => r && r\.status != null && String\(r\.status\) !== '200'\)/);
+  assert.match(source, /Make sure I am a group admin/);
 });
 
 test("incoming messages from jailed users trigger auto-delete with participant key and multiple candidate formats", () => {

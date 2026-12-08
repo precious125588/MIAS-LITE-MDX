@@ -11532,22 +11532,100 @@ function sameAnswer(_0x5d52b4, _0x3c5b6f) {
   return !!_0x44e7fb && !!_0x36d89d && (_0x44e7fb === _0x36d89d || _0x44e7fb['includes'](_0x36d89d) || _0x36d89d["includes"](_0x44e7fb));
 }
 const ADMIN_ALLOWED_CMDS = new Set(["tagall", "everyone", 'botall', 'hidetag', "tag", 'mention', 'mentionall', "antilink", "antic", 'allowlink', "denylink", "antisticker", "antibad", "addbadword", "removebadword", "listbadwords", "warn", "warning", "warns", 'warnlist', "resetwarn", "kick", "tkick", 'tempkick', 'tk', "timedkick", "jail", "unjail", "promote", "demote", "link", "revoke", "autodelete", "autodel", "ephemeral", 'pinchat', 'unpinchat', 'group', 'closetime', "opentime", 'approval', "disapproval", 'listrequest', 'antispam', "antiraid", "lockmedia", "nomedia", 'medlock', "medialocked"]);
-async function isBotGroupAdmin(_0x108d08, _0x152878) {
+// Bot-admin detector. Matches the bot against every identity a participant can
+// carry (phone JID, @lid, pn/phoneNumber) and every identity the bot can have
+// (user.id, user.lid, creds.me, LID map, and the participant id the bot's own
+// messages were sent with in groups). Works for phone- and LID-addressed groups.
+function __miasBotIds(_sock) {
+  const _ids = new Set();
+  const _add = _v => {
+    if (!_v) return;
+    const _s = String(_v).toLowerCase().replace(/:\d+(?=@)/, '');
+    const _d = _cleanNum(_s);
+    if (!_d) return;
+    _ids.add(_d);
+    const _keys = _s.includes('@') ? [_d + '@' + _s.split('@')[1]] : [_d + '@lid', _d + '@s.whatsapp.net'];
+    for (const _k of _keys) {
+      try {
+        const _m = getLidMapping(_k);
+        if (_m) _ids.add(_cleanNum(_m));
+      } catch {}
+    }
+  };
   try {
-    const _0x1ac388 = _cleanNum(_0x108d08["user"]?.['id'] || _botJid || '');
-    const _0x41ada7 = _0x3aeafb => (_0x3aeafb?.["participants"] || [])['some'](_0x51c3a0 => (_cleanNum(_0x51c3a0['id']) === _0x1ac388 || _cleanNum(_0x51c3a0['lid'] || '') === _0x1ac388) && (_0x51c3a0['admin'] === 'admin' || _0x51c3a0['admin'] === "superadmin"));
-    const _0x3e2585 = _groupMetaCache["get"](_0x152878);
-    if (_0x3e2585 && _0x41ada7(_0x3e2585)) {
-      return !![];
+    _add(_sock?.user?.id);
+    _add(_sock?.user?.lid);
+    _add(_sock?.user?.phoneNumber);
+    _add(_sock?.authState?.creds?.me?.id);
+    _add(_sock?.authState?.creds?.me?.lid);
+    _add(typeof _botJid !== 'undefined' ? _botJid : '');
+  } catch {}
+  try {
+    let _seen = 0;
+    for (const _v of _msgRetryStore.values()) {
+      if (_v?._fromMe && _v._participant && String(_v._jid || '').endsWith('@g.us') && _v._participant !== _v._jid) {
+        const _before = _ids.size;
+        _add(_v._participant);
+        if (_ids.size > _before && ++_seen >= 4) break;
+      }
     }
-    const _0x518ce8 = await _0x108d08["groupMetadata"](_0x152878);
-    if (_0x518ce8) {
-      _groupMetaCache["set"](_0x152878, _0x518ce8);
-    }
-    return _0x41ada7(_0x518ce8);
-  } catch {
-    return ![];
+  } catch {}
+  return _ids;
+}
+function __miasParticipantIds(_p) {
+  return [_p?.id, _p?.lid, _p?.pn, _p?.phoneNumber, _p?.jid].filter(Boolean);
+}
+function __miasIsAdminParticipant(_p) {
+  return !!_p && (_p.admin === 'admin' || _p.admin === 'superadmin' || _p.isAdmin === true || _p.isSuperAdmin === true);
+}
+function __miasFindBotParticipant(_sock, _meta, _extraIds) {
+  const _ids = __miasBotIds(_sock);
+  for (const _x of [].concat(_extraIds || [])) {
+    const _d = _cleanNum(_x);
+    if (_d) _ids.add(_d);
   }
+  return (_meta?.participants || []).find(_p => __miasParticipantIds(_p).some(_v => {
+    if (_ids.has(_cleanNum(_v))) return true;
+    try {
+      const _m = getLidMapping(String(_v).toLowerCase().replace(/:\d+(?=@)/, ''));
+      return !!_m && _ids.has(_cleanNum(_m));
+    } catch {
+      return false;
+    }
+  })) || null;
+}
+// Fresh lookup: { meta, bot, isAdmin, known }. known=false means the bot could
+// not be matched to any participant, so callers should not claim "not admin".
+async function __miasGetBotAdminState(_sock, _gid, _msg) {
+  let _meta = null;
+  try {
+    _meta = await _sock.groupMetadata(_gid);
+  } catch {}
+  if (!_meta) {
+    try { _meta = _groupMetaCache.get(_gid) || null; } catch {}
+  }
+  if (_meta) {
+    try { updateLidMappingsFromMeta(_meta); } catch {}
+    try { _groupMetaCache.set(_gid, _meta); } catch {}
+  }
+  const _extra = _msg?.key?.fromMe ? [_msg.key.participant, _msg.participant] : [];
+  const _bot = _meta ? __miasFindBotParticipant(_sock, _meta, _extra) : null;
+  return { meta: _meta, bot: _bot, isAdmin: __miasIsAdminParticipant(_bot), known: !!_bot };
+}
+async function __miasIsBotGroupAdminCore(_sock, _gid) {
+  try {
+    const _cached = _groupMetaCache.get(_gid);
+    if (_cached && __miasIsAdminParticipant(__miasFindBotParticipant(_sock, _cached))) {
+      return true;
+    }
+    const _st = await __miasGetBotAdminState(_sock, _gid);
+    return _st.isAdmin;
+  } catch {
+    return false;
+  }
+}
+async function isBotGroupAdmin(_0x108d08, _0x152878) {
+  return __miasIsBotGroupAdminCore(_0x108d08, _0x152878);
 }
 function getLockMediaLabel(_0x18a3cd) {
   const _0x16cb03 = (typeof __unwrapWaMsg === "function" ? __unwrapWaMsg(_0x18a3cd) : _0x18a3cd) || {};
@@ -24359,127 +24437,126 @@ cmd("getlid", {
     await sendReply(_0x1115be, _0x532a30, "❌ Failed: " + _0x2cffc7["message"]);
   }
 });
-cmd(["promote", "👑"], {
-  'desc': "Promote a member to admin — tag or reply, or send .👑",
-  'category': "GROUP",
-  'ownerOnly': !![]
-}, async (_sock, _msg) => {
+// Promote/demote: 🌀 while working, ✅ on success, ❌ plus one clear error line
+// on failure. No progress or success text.
+async function __miasAdminChange(_sock, _msg, _args, _action) {
   const _chat = _msg.key.remoteJid;
+  const _label = _action === 'promote' ? 'Promote' : 'Demote';
   const _react = async e => {
     try {
-      await _sock.sendMessage(_chat, {
-        react: {
-          text: e,
-          key: _msg.key
-        }
-      });
+      await _sock.sendMessage(_chat, { react: { text: e, key: _msg.key } });
     } catch (_) {}
   };
   const _text = async t => {
     try {
-      await _sock.sendMessage(_chat, {
-        text: t
-      }, {
-        quoted: _msg
-      });
+      await _sock.sendMessage(_chat, { text: t }, { quoted: _msg });
     } catch (_) {}
   };
   const _fail = async t => {
     await _react('❌');
-    await _text(t);
+    await _text('❌ ' + _label + ' failed: ' + t);
   };
-  if (!requireGroup(_msg)) {
-    return;
+  if (!String(_chat || '').endsWith('@g.us')) {
+    return _fail('use this command inside a group.');
   }
+  await _react('🌀');
   const _ctx = _msg.message?.extendedTextMessage?.contextInfo || Object.values(_msg.message || {}).find(v => v && v.contextInfo)?.contextInfo || null;
   let _targets = (_ctx?.mentionedJid || []).slice();
   if (!_targets.length && _ctx?.participant) {
     _targets = [_ctx.participant];
   }
   if (!_targets.length) {
-    return _fail('❌ Promote failed: tag or reply to the member you want to promote.');
+    for (const _a of (_args || []).join(' ').split(/[\s,]+/)) {
+      const _d = String(_a || '').replace(/\D/g, '');
+      if (_d.length >= 7) _targets.push(_d + '@s.whatsapp.net');
+    }
   }
-  await _react('🌀');
-  let _meta;
-  try {
-    _meta = await _sock.groupMetadata(_chat);
-  } catch (e) {
-    return _fail('❌ Promote failed: could not load the group info (' + (e?.message || 'unknown error') + ').');
+  _targets = Array.from(new Set(_targets.filter(Boolean)));
+  if (!_targets.length) {
+    return _fail('tag, reply to, or type the number of the member you want to ' + _action + '.');
   }
-  const _parts = _meta?.participants || [];
+  const _st = await __miasGetBotAdminState(_sock, _chat, _msg);
+  if (!_st.meta) {
+    return _fail("I couldn't load this group's info. Try again in a moment.");
+  }
+  if (_st.known && !_st.isAdmin) {
+    return _fail("I'm not an admin in this group. Make me admin first.");
+  }
+  const _parts = _st.meta.participants || [];
   const _same = (x, y) => !!x && !!y && _cleanNum(x) === _cleanNum(y);
-  const _find = jid => _parts.find(p => _same(p.id, jid) || p.lid && _same(p.lid, jid) || p.phoneNumber && _same(p.phoneNumber, jid));
+  const _find = jid => {
+    const _alt = (() => { try { return getLidMapping(String(jid).toLowerCase().replace(/:\d+(?=@)/, '')); } catch { return null; } })();
+    return _parts.find(p => __miasParticipantIds(p).some(v => _same(v, jid) || (_alt && _same(v, _alt))));
+  };
   const _ok = [];
   const _errs = [];
   for (const jid of _targets) {
-    const num = _cleanNum(jid);
     const p = _find(jid);
+    const num = '+' + _cleanNum((p && (p.phoneNumber || p.pn)) || jid);
     if (!p) {
-      _errs.push('+' + num + ' is not in this group');
+      _errs.push(num + ' is not in this group');
       continue;
     }
-    if (p.admin) {
-      _errs.push('+' + num + ' is already an admin');
+    if (_action === 'promote' && __miasIsAdminParticipant(p)) {
+      _errs.push(num + ' is already an admin');
       continue;
+    }
+    if (_action === 'demote') {
+      if (!__miasIsAdminParticipant(p)) {
+        _errs.push(num + ' is not an admin');
+        continue;
+      }
+      if (p.admin === 'superadmin' || p.isSuperAdmin === true) {
+        _errs.push(num + " is the group creator and can't be demoted");
+        continue;
+      }
     }
     _ok.push(p.id);
   }
   if (!_ok.length) {
-    return _fail('❌ Promote failed: ' + _errs.join('; ') + '.');
+    return _fail(_errs.join('; ').replace(/\.?$/, '.'));
   }
+  const _why = code => {
+    const c = String(code);
+    if (c === '401' || c === '403') return "WhatsApp didn't allow it (status " + c + '). Make sure I am a group admin.';
+    if (c === '404') return 'that member is no longer in the group (status 404).';
+    if (c === '406') return "WhatsApp won't change that member's role (status 406).";
+    if (c === '408' || c === '500') return 'WhatsApp timed out (status ' + c + '). Try again.';
+    return 'WhatsApp rejected the request (status ' + c + ').';
+  };
+  let _done = _ok.length;
   try {
-    const _promoteResult = await _sock.groupParticipantsUpdate(_chat, _ok, 'promote');
-    const _promoteFailure = Array.isArray(_promoteResult) && _promoteResult.find(_result => String(_result?.status) !== '200');
-    if (_promoteFailure) {
-      return _fail('❌ Promote failed: WhatsApp rejected the request (status ' + _promoteFailure.status + '). Make sure the bot is a group admin.');
+    const _res = await _sock.groupParticipantsUpdate(_chat, _ok, _action);
+    const _bad = Array.isArray(_res) ? _res.filter(r => r && r.status != null && String(r.status) !== '200') : [];
+    if (_bad.length) {
+      _done -= _bad.length;
+      for (const r of _bad) {
+        _errs.push('+' + _cleanNum(r.jid || r.content?.attrs?.jid || '') + ': ' + _why(r.status));
+      }
     }
   } catch (e) {
-    return _fail('❌ Promote failed: WhatsApp rejected the request (' + (e?.message || 'unknown error') + ').');
+    const m = String(e?.message || e || 'unknown error');
+    const code = e?.output?.statusCode || e?.data || (m.match(/\b(40[0-9]|500)\b/) || [])[1];
+    return _fail(code ? _why(code) : 'WhatsApp rejected the request (' + m + ').');
+  }
+  if (_done <= 0) {
+    return _fail(_errs.join('; ').replace(/\.?$/, '.'));
   }
   await _react('✅');
   if (_errs.length) {
-    await _text('❌ Promote partly failed: ' + _errs.join('; ') + '.');
+    await _text('❌ ' + _label + ' partly failed: ' + _errs.join('; ').replace(/\.?$/, '.'));
   }
-});
-cmd("demote", {
-  'desc': "Remove admin",
+}
+cmd(["promote", "👑"], {
+  'desc': "Promote a member to admin — tag, reply, or .promote <number>",
   'category': "GROUP",
   'ownerOnly': !![]
-}, async (_0x42aaf6, _0x47404b) => {
-  if (!requireGroup(_0x47404b)) {
-    return;
-  }
-  const _0x2e6e8b = _0x47404b["message"]?.["extendedTextMessage"]?.['contextInfo'];
-  let _0xb03f0a = _0x2e6e8b?.["mentionedJid"] || [];
-  if (!_0xb03f0a['length'] && _0x2e6e8b?.["participant"]) {
-    const _0x13c5df = _0x47404b["key"]["remoteJid"];
-    const _0x3e8167 = _cleanNum(_0x2e6e8b["participant"]);
-    try {
-      const _0x197550 = await _0x42aaf6["groupMetadata"](_0x13c5df);
-      const _0x552a35 = _0x197550["participants"]['find'](_0x5e2b67 => _cleanNum(_0x5e2b67['id']) === _0x3e8167);
-      _0xb03f0a = [_0x552a35?.['id'] || _0x2e6e8b["participant"]];
-    } catch {
-      _0xb03f0a = [_0x2e6e8b["participant"]];
-    }
-  }
-  if (!_0xb03f0a["length"]) {
-    await sendReply(_0x42aaf6, _0x47404b, '❌\x20Tag\x20or\x20reply\x20to\x20someone.');
-    return;
-  }
-  const _0x52ee25 = _0x47404b["key"]["remoteJid"];
-  const _0x4851a0 = await _0x42aaf6['sendMessage'](_0x52ee25, {
-    'text': '⬇️\x20*MIAS\x20MDX\x20Demote*\x0a\x0a⬡\x20Demoting\x20' + _0xb03f0a["length"] + " member(s)..."
-  }, {
-    'quoted': _0x47404b
-  });
-  const _0x104c5f = _0x4851a0["key"];
-  try {
-    await _0x42aaf6['groupParticipantsUpdate'](_0x52ee25, _0xb03f0a, "demote");
-    await editMessage(_0x42aaf6, _0x52ee25, _0x104c5f, '⬇️\x20*MIAS\x20MDX\x20Demote*\x0a\x0a⬢\x20Demoting\x20' + _0xb03f0a["length"] + " member(s)... ✅\n\n✅ Demoted successfully!");
-  } catch (_0x47007a) {
-    await editMessage(_0x42aaf6, _0x52ee25, _0x104c5f, "⬇️ *MIAS MDX Demote*\n\n⬢ Demoting... ❌\n\n❌ Failed: " + _0x47007a["message"]);
-  }
-});
+}, (_sock, _msg, _args) => __miasAdminChange(_sock, _msg, _args, 'promote'));
+cmd("demote", {
+  'desc': "Remove admin — tag, reply, or .demote <number>",
+  'category': "GROUP",
+  'ownerOnly': !![]
+}, (_sock, _msg, _args) => __miasAdminChange(_sock, _msg, _args, 'demote'));
 cmd('add', {
   'desc': 'Add\x20member(s)\x20—\x20.add\x20<number>\x20or\x20.add\x20num1,num2,num3',
   'category': "GROUP",
@@ -30329,12 +30406,7 @@ cmd('cleanlast', {
     let _0x40a992 = ![];
     if (_0x1b0cbd) {
       try {
-        const _0x175441 = await _0x2d3962['groupMetadata'](_0x3702ae);
-        const _0x7367e1 = (_0x2d3962["user"]?.['id'] || '')['split'](':')[0x0]['split']('@')[0x0];
-        _0x40a992 = _0x175441["participants"]['some'](_0x3c6d0f => {
-          const _0x17b626 = (_0x3c6d0f['id'] || '')["split"]('@')[0x0]["split"](':')[0x0];
-          return _0x17b626 === _0x7367e1 && (_0x3c6d0f["admin"] === "admin" || _0x3c6d0f["admin"] === "superadmin");
-        });
+        _0x40a992 = (await __miasGetBotAdminState(_0x2d3962, _0x3702ae, _0x526ab5)).isAdmin;
       } catch {}
     }
     const _0x47b867 = Date["now"]();
@@ -61952,22 +62024,7 @@ try {
     }
   };
   isBotGroupAdmin = async function (_0x1ac1f3, _0x2d0994) {
-    try {
-      const _0x184724 = _0x14b6e4(_0x1ac1f3["user"]?.['id'] || _botJid || '');
-      const _0x170468 = _0xadc4ee => (_0xadc4ee?.['participants'] || [])['some'](_0x84fe13 => (_0x84fe13['admin'] === "admin" || _0x84fe13["admin"] === "superadmin") && _0x59776f(_0x84fe13)["some"](_0x1655c4 => _0x14b6e4(_0x1655c4) === _0x184724));
-      const _0x1aa36f = _groupMetaCache['get'](_0x2d0994);
-      if (_0x1aa36f && _0x170468(_0x1aa36f)) {
-        return !![];
-      }
-      const _0x439f01 = await _0x1ac1f3["groupMetadata"](_0x2d0994)["catch"](() => null);
-      if (_0x439f01) {
-        _groupMetaCache["set"](_0x2d0994, _0x439f01);
-        return _0x170468(_0x439f01);
-      }
-      return _0x1aa36f ? _0x170468(_0x1aa36f) : ![];
-    } catch {
-      return ![];
-    }
+    return __miasIsBotGroupAdminCore(_0x1ac1f3, _0x2d0994);
   };
   handleSettingsNumericReply = async function (_0x400a0b, _0x137802, _0x27114c) {
     const _0x1833cd = _0x137802["key"]["remoteJid"];
@@ -65025,12 +65082,7 @@ cmd(["cleanlast", "clearlast"], {
     let isBotAdmin = false;
     if (isGrp) {
       try {
-        const metadata = await _0x54bd74.groupMetadata(_0x1260fe);
-        const botDigits = (_0x54bd74.user?.id || '').split(':')[0].replace(/\D/g, '');
-        isBotAdmin = (metadata?.participants || []).some(p => {
-          const pDigits = (p.id || '').split(':')[0].replace(/\D/g, '');
-          return pDigits === botDigits && (p.admin === 'admin' || p.admin === 'superadmin');
-        });
+        isBotAdmin = (await __miasGetBotAdminState(_0x54bd74, _0x1260fe, _0x22dbfb)).isAdmin;
       } catch {}
     }
 
@@ -65075,7 +65127,6 @@ cmd(["cleanlast", "clearlast"], {
 
     try {
       await _0x54bd74.sendMessage(_0x1260fe, { delete: _0x22dbfb.key });
-      deletedCount++;
     } catch {}
 
     await react(_0x54bd74, _0x22dbfb, '✅')['catch'](() => {});
