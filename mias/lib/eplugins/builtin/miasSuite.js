@@ -217,6 +217,32 @@ bot(
 )
 
 // 9. Poll
+// WhatsApp silently drops polls that have blank or repeated options, or more
+// than 12 options: the send succeeds but nobody sees the poll. Validate first
+// so the user gets a clear message instead of a silent failure.
+const POLL_MAX_OPTIONS = 12
+function parsePollInput(match) {
+  const usage = '_Usage: {cmd} Question,Option 1,Option 2,..._\n_Example: {cmd} Best food?,Rice,Beans,Yam_'
+  const parts = String(match || '').split(',').map(p => p.trim())
+  const question = parts[0] || ''
+  const raw = parts.slice(1).filter(Boolean)
+  if (!question || raw.length < 2) return { error: usage }
+  const seen = new Set()
+  const options = []
+  for (const opt of raw) {
+    const key = opt.toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    options.push({ optionName: opt })
+  }
+  if (options.length < 2) {
+    return { error: '_Poll options must be different. WhatsApp won\'t show a poll with repeated options._\n' + usage }
+  }
+  if (options.length > POLL_MAX_OPTIONS) {
+    return { error: `_A poll can have at most ${POLL_MAX_OPTIONS} options (you gave ${options.length})._` }
+  }
+  return { question, options }
+}
 bot(
   {
     pattern: 'poll ?(.*)',
@@ -224,11 +250,9 @@ bot(
     type: 'group',
   },
   async (message, match) => {
-    const parts = (match || '').split(',')
-    if (parts.length < 3) return await message.send('Usage: .poll Question,Option 1,Option 2,...')
-    const question = parts[0].trim()
-    const options = parts.slice(1).map(p => ({ optionName: p.trim() }))
-    await message.send({ name: question, options, selectableOptionsCount: 1 }, {}, 'poll')
+    const parsed = parsePollInput(match)
+    if (parsed.error) return await message.send(parsed.error.replaceAll('{cmd}', '.poll'))
+    await message.send({ name: parsed.question, options: parsed.options, selectableOptionsCount: 1 }, {}, 'poll')
   }
 )
 
@@ -239,11 +263,9 @@ bot(
     type: 'group',
   },
   async (message, match) => {
-    const parts = (match || '').split(',')
-    if (parts.length < 3) return await message.send('Usage: .multipoll Question,Option 1,Option 2,...')
-    const question = parts[0].trim()
-    const options = parts.slice(1).map(p => ({ optionName: p.trim() }))
-    await message.send({ name: question, options, selectableOptionsCount: options.length }, {}, 'poll')
+    const parsed = parsePollInput(match)
+    if (parsed.error) return await message.send(parsed.error.replaceAll('{cmd}', '.multipoll'))
+    await message.send({ name: parsed.question, options: parsed.options, selectableOptionsCount: parsed.options.length }, {}, 'poll')
   }
 )
 
