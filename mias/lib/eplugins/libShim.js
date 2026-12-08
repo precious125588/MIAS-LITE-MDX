@@ -128,6 +128,15 @@ export function isAdmin(participants, jid, lang = LANG) {
     const want = jidToNum(jid);
     user = list.find((p) => [p.id, p.phoneNumber, p.lid].filter(Boolean).some((x) => jidToNum(x) === want));
   }
+  if (!user && typeof globalThis.__miasBotIds === "function") {
+    // The bot itself in a LID group: match its hidden @lid ID as well.
+    try {
+      if (globalThis.__miasBotIds(null).has(String(jidToNum(jid)).replace(/\D/g, ""))) {
+        user = globalThis.__miasFindBotParticipant(null, { participants: list.map((p) => ({ ...p, id: p.rawId || p.id })) });
+        if (user) user = list.find((p) => (p.rawId || p.id) === user.id) || user;
+      }
+    } catch {}
+  }
   if (!user) {
     throw new Error(lang.plugins.common.group_not_found.format(jidToNum(jid), JSON.stringify(list.slice(0, 3))));
   }

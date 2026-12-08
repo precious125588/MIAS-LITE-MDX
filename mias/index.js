@@ -11555,10 +11555,12 @@ function __miasBotIds(_sock) {
   try {
     _add(_sock?.user?.id);
     _add(_sock?.user?.lid);
+    _add(_sock?.user?.lidUserJid);
     _add(_sock?.user?.phoneNumber);
     _add(_sock?.authState?.creds?.me?.id);
     _add(_sock?.authState?.creds?.me?.lid);
     _add(typeof _botJid !== 'undefined' ? _botJid : '');
+    _add(typeof _ownerLidJid !== 'undefined' ? _ownerLidJid : '');
   } catch {}
   try {
     let _seen = 0;
@@ -11627,6 +11629,13 @@ async function __miasIsBotGroupAdminCore(_sock, _gid) {
 async function isBotGroupAdmin(_0x108d08, _0x152878) {
   return __miasIsBotGroupAdminCore(_0x108d08, _0x152878);
 }
+try {
+  globalThis.__miasBotIds = __miasBotIds;
+  globalThis.__miasFindBotParticipant = __miasFindBotParticipant;
+  globalThis.__miasIsAdminParticipant = __miasIsAdminParticipant;
+  globalThis.__miasGetBotAdminState = __miasGetBotAdminState;
+  globalThis.__miasIsBotGroupAdmin = __miasIsBotGroupAdminCore;
+} catch {}
 function getLockMediaLabel(_0x18a3cd) {
   const _0x16cb03 = (typeof __unwrapWaMsg === "function" ? __unwrapWaMsg(_0x18a3cd) : _0x18a3cd) || {};
   if (_0x16cb03["stickerMessage"]) {
@@ -21027,8 +21036,7 @@ cmd(['groupinfo', "ginfo", "gcinfo"], {
     const _0x224a61 = _0x2de4bd ? '@' + String(_0x2de4bd)["split"]('@')[0x0] : "Unknown";
     let _0x2bba15 = '';
     try {
-      const _0x4c1a47 = (_0x3feead["user"]?.['id'] || '')["split"](':')[0x0] + "@s.whatsapp.net";
-      const _0x227b55 = _0x24026d['participants']["some"](_0x4dace0 => (_0x4dace0['id'] === _0x4c1a47 || _0x4dace0['id']?.['startsWith'](_0x3feead["user"]?.['id']?.['split'](':')[0x0])) && _0x4dace0["admin"]);
+      const _0x227b55 = __miasIsAdminParticipant(__miasFindBotParticipant(_0x3feead, _0x24026d, _0x1d5baa?.key?.fromMe ? [_0x1d5baa.key.participant] : []));
       if (_0x227b55) {
         const _0x3a62b1 = await _0x3feead['groupInviteCode'](_0x24026d['id']);
         _0x2bba15 = "\n🔗 Link: https://chat.whatsapp.com/" + _0x3a62b1;
@@ -30188,8 +30196,8 @@ cmd('kickadmins', {
   const _0x2b69cd = _0x31ec16['key']["remoteJid"];
   try {
     const _0x533abd = await _0xecace2['groupMetadata'](_0x2b69cd);
-    const _0x3c7bf6 = _cleanNum(_0xecace2['user']?.['id'] || '');
-    const _0x52d9b2 = _0x533abd["participants"]["filter"](_0x35ee76 => _0x35ee76['admin'] === "admin" && _cleanNum(_0x35ee76['id']) !== _0x3c7bf6)["map"](_0x33c964 => _0x33c964['id']);
+    const _0x3c7bf6 = __miasFindBotParticipant(_0xecace2, _0x533abd, _0x31ec16?.key?.fromMe ? [_0x31ec16.key.participant] : []);
+    const _0x52d9b2 = _0x533abd["participants"]["filter"](_0x35ee76 => _0x35ee76['admin'] === "admin" && _0x35ee76 !== _0x3c7bf6)["map"](_0x33c964 => _0x33c964['id']);
     if (!_0x52d9b2["length"]) {
       await sendReply(_0xecace2, _0x31ec16, "❌ No regular admins to kick.");
       return;
@@ -30218,8 +30226,8 @@ cmd("demoteall", {
   const _0xcf65e0 = _0x2b057c["key"]["remoteJid"];
   try {
     const _0x2f96d2 = await _0x5a00a3["groupMetadata"](_0xcf65e0);
-    const _0x2941b8 = _cleanNum(_0x5a00a3["user"]?.['id'] || '');
-    const _0x3afadb = _0x2f96d2["participants"]["filter"](_0x1d197d => _0x1d197d["admin"] === 'admin' && _cleanNum(_0x1d197d['id']) !== _0x2941b8)["map"](_0x197b09 => _0x197b09['id']);
+    const _0x2941b8 = __miasFindBotParticipant(_0x5a00a3, _0x2f96d2, _0x2b057c?.key?.fromMe ? [_0x2b057c.key.participant] : []);
+    const _0x3afadb = _0x2f96d2["participants"]["filter"](_0x1d197d => _0x1d197d["admin"] === 'admin' && _0x1d197d !== _0x2941b8)["map"](_0x197b09 => _0x197b09['id']);
     if (!_0x3afadb['length']) {
       await sendReply(_0x5a00a3, _0x2b057c, '❌\x20No\x20regular\x20admins\x20to\x20demote.');
       return;
@@ -30290,8 +30298,8 @@ cmd("promoteall", {
   const _0x1156ea = _0xeaf911["key"]['remoteJid'];
   try {
     const _0x4a93fd = await _0x284c75["groupMetadata"](_0x1156ea);
-    const _0x227c9d = _cleanNum(_0x284c75['user']?.['id'] || '');
-    const _0x793ce6 = _0x4a93fd["participants"]['filter'](_0x29d671 => !_0x29d671['admin'] && _cleanNum(_0x29d671['id']) !== _0x227c9d)['map'](_0x3641f1 => _0x3641f1['id']);
+    const _0x227c9d = __miasFindBotParticipant(_0x284c75, _0x4a93fd, _0xeaf911?.key?.fromMe ? [_0xeaf911.key.participant] : []);
+    const _0x793ce6 = _0x4a93fd["participants"]['filter'](_0x29d671 => !_0x29d671['admin'] && _0x29d671 !== _0x227c9d)['map'](_0x3641f1 => _0x3641f1['id']);
     if (!_0x793ce6['length']) {
       await sendReply(_0x284c75, _0xeaf911, '❌\x20Everyone\x20is\x20already\x20an\x20admin.');
       return;
@@ -50505,6 +50513,9 @@ if (typeof __miasApplyDynamicOwnerName === 'function') {
     _0x5a3478(_0x8b3e72["user"]?.['lid']);
     _0x5a3478(_0x8b3e72["user"]?.['phoneNumber']);
     _0x5a3478(CONFIG?.["OWNER_NUMBER"]);
+    try {
+      for (const _d of __miasBotIds(_0x8b3e72)) _0x30f8c6.add(_d);
+    } catch {}
     return _0x30f8c6;
   }
   function _0x5c7283(_0x501656, _0x9f3af) {
@@ -53582,7 +53593,7 @@ globalThis.__miasChatSyncFailText = __miasChatSyncFailText;
         const _0x799aca = [];
         for (const [_0xa2817c, _0x42c723] of Object['entries'](_0xe06eae || {})) {
           const _0x44181a = _0x42c723["participants"] || [];
-          const _0x1a425e = _0x44181a['find'](_0x553906 => _0x553906['id']['split'](':')[0x0]["split"]('@')[0x0]["replace"](/[^0-9]/g, '') === _0x184357);
+          const _0x1a425e = __miasFindBotParticipant(_0x39ded1, { participants: _0x44181a });
           if (!_0x1a425e) {
             continue;
           }

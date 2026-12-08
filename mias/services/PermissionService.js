@@ -119,7 +119,16 @@ export function isAdmin(groupMeta, participantJid) {
  * @returns {boolean}
  */
 export function isBotAdmin(groupMeta, botJid) {
-  return isAdmin(groupMeta, botJid);
+  if (isAdmin(groupMeta, botJid)) return true;
+  // LID-aware fallback: the bot may be listed under its hidden @lid ID.
+  try {
+    if (typeof globalThis.__miasFindBotParticipant === "function") {
+      return !!globalThis.__miasIsAdminParticipant(
+        globalThis.__miasFindBotParticipant(botJid ? { user: { id: botJid } } : null, groupMeta)
+      );
+    }
+  } catch {}
+  return false;
 }
 
 /**
