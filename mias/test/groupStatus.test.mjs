@@ -181,6 +181,17 @@ test("no fix pack replaces the group status command: every alias runs the built-
   assert.ok(src.includes(`for (const _n of ['gst', "gstatus", "groupstatus", "gcstatus", "gcstory"])`));
 });
 
+test("the v36/v37 packs no longer wrap the group status command (they sent broken, unconverted audio)", () => {
+  const v36 = fs.readFileSync(path.join(here, "..", "precious-fixes-v36.cjs"), "utf8");
+  assert.ok(!/wrapGst/.test(v36), "v36 has no gst wrapper");
+  assert.ok(!/for \(const n of \['gst'/.test(v36), "v36 does not touch the gst commands");
+  const v37 = fs.readFileSync(path.join(here, "..", "precious-fixes-v37.cjs"), "utf8");
+  assert.ok(!/^\s*try \{ installGstTargetResolution\(/m.test(v37), "v37 does not wrap gst");
+  // v36 is loaded inline from index.js after the built-in handler, so it must not reassign it.
+  const src = fs.readFileSync(path.join(here, "..", "index.js"), "utf8");
+  assert.ok(src.indexOf('require("./precious-fixes-v36.cjs")') > src.indexOf('for (const _0x540bbd of ["gst", "gstatus", "groupstatus", "gcstatus", "gcstory"])'));
+});
+
 test(".gst refuses audio that cannot be converted, posts nothing, and cleans up", async () => {
   const make = loadGstHandler();
   const msg = { extendedTextMessage: { text: ".gst", contextInfo: { quotedMessage: { audioMessage: { mimetype: "audio/mpeg" } } } } };

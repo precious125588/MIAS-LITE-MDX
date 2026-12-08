@@ -489,7 +489,7 @@ module.exports = function installV37(ctx) {
     if (!sock) return;
     try { installAnonymousReceiptFix(sock); } catch (e) { console.error('[v37-anon]', e?.message || e); }
     try { installSettingsQuotedFix(sock); } catch (e) { console.error('[v37-set-fix]', e?.message || e); }
-    try { installGstTargetResolution(sock); } catch (e) { console.error('[v37-gst]', e?.message || e); }
+    // Group status target resolution lives in the built-in .gst handler; it is not wrapped here.
     try { installPinFix(sock); } catch (e) { console.error('[v37-pin]', e?.message || e); }
     try { installStatusReplyBadge(sock); } catch (e) { console.error('[v37-status]', e?.message || e); }
     try {
