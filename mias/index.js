@@ -3600,11 +3600,21 @@ async function connectToWA(_0x4ec381 = ![]) {
       // the phone keeps showing "Syncing" forever. Accept the small essential types and
       // skip only the heavy FULL archive and ON_DEMAND requests. HISTORY_SYNC=off restores
       // the old behaviour.
+      // SPEED: RECENT is old chat messages the bot never replies to. On big accounts it
+      // arrives in many large chunks that are downloaded and decoded inside the incoming
+      // message lock, and accepting it makes Baileys hold every event until the sync ends,
+      // so new commands waited minutes after a deploy. INITIAL_BOOTSTRAP, PUSH_NAME and the
+      // other small types (contacts, LID mappings) are still accepted, history receipts are
+      // still sent, and the bot runs its own app-state resync after connect.
+      // HISTORY_SYNC=full restores the old behaviour.
       'shouldSyncHistoryMessage': _0xhs => {
-        if (String(process.env.HISTORY_SYNC || '').toLowerCase() === 'off') return ![];
+        const _hsMode = String(process.env.HISTORY_SYNC || '').toLowerCase();
+        if (_hsMode === 'off') return ![];
         const _hsT = proto?.HistorySync?.HistorySyncType || {};
         const _hsType = _0xhs?.syncType;
-        return _hsType !== (_hsT.FULL ?? 0x2) && _hsType !== (_hsT.ON_DEMAND ?? 0x6);
+        if (_hsType === (_hsT.FULL ?? 0x2) || _hsType === (_hsT.ON_DEMAND ?? 0x6)) return ![];
+        if (_hsType === (_hsT.RECENT ?? 0x3) && _hsMode !== 'full' && _hsMode !== 'on') return ![];
+        return !![];
       },
       'generateHighQualityLinkPreview': ![],
       'connectTimeoutMs': 0x15f90,
@@ -11506,9 +11516,17 @@ async function isGroupAdmin(_0x4213c2, _0x20cf22, _0x3c68d2) {
     };
     const _0x1661da = _groupMetaCache["get"](_0x20cf22);
     if (_0x1661da) {
-      _0x4213c2["groupMetadata"](_0x20cf22)["then"](_0x2a2d6a => {
-        _0x2a2d6a && (updateLidMappingsFromMeta(_0x2a2d6a), _groupMetaCache["set"](_0x20cf22, _0x2a2d6a));
-      })["catch"](() => {});
+      // SPEED: the cache is kept fresh by group events; refresh it in the background at most
+      // once a minute per group instead of downloading the member list on every group command.
+      const _gaRefresh = isGroupAdmin._refreshAt || (isGroupAdmin._refreshAt = new Map());
+      const _gaNow = Date.now();
+      if (_gaNow - (_gaRefresh.get(_0x20cf22) || 0) >= 60000) {
+        _gaRefresh.set(_0x20cf22, _gaNow);
+        if (_gaRefresh.size > 2000) _gaRefresh.delete(_gaRefresh.keys().next().value);
+        _0x4213c2["groupMetadata"](_0x20cf22)["then"](_0x2a2d6a => {
+          _0x2a2d6a && (updateLidMappingsFromMeta(_0x2a2d6a), _groupMetaCache["set"](_0x20cf22, _0x2a2d6a));
+        })["catch"](() => {});
+      }
       return _0x4127ba(_0x1661da);
     }
     const _0xb67a26 = await _0x4213c2['groupMetadata'](_0x20cf22);
@@ -14282,15 +14300,15 @@ cmd("mode", {
   const _0x310b1a = getSettings(getOwnerJid());
   const _0x6df48e = !!_0x310b1a?.["privateMode"];
   if (_0x3ddf6e === 'private' && _0x6df48e) {
-    await sendReply(_0x4ad69a, _0x561900, "🔒 Mode is *already set to PRIVATE* — no change made.");
+    await sendReply(_0x4ad69a, _0x561900, "𝓑𝓸𝓽 𝓐𝓬𝓬𝓮𝓼𝓼 𝓢𝓮𝓵𝓯");
     return;
   }
   if (_0x3ddf6e === "public" && !_0x6df48e) {
-    await sendReply(_0x4ad69a, _0x561900, "🌐 Mode is *already set to PUBLIC* — no change made.");
+    await sendReply(_0x4ad69a, _0x561900, "𝓑𝓸𝓽 𝓐𝓬𝓬𝓮𝓼𝓼 𝓟𝓾𝓫𝓵𝓲𝓬");
     return;
   }
   if (_miasWorkModeAlready(_0x3ddf6e)) {
-    await sendReply(_0x4ad69a, _0x561900, (_0x3ddf6e === 'private' ? '🔒' : '🌐') + ' *Bot is already ' + _0x3ddf6e + '.*\n_No action done._');
+    await sendReply(_0x4ad69a, _0x561900, _0x3ddf6e === 'private' ? "𝓑𝓸𝓽 𝓐𝓬𝓬𝓮𝓼𝓼 𝓢𝓮𝓵𝓯" : "𝓑𝓸𝓽 𝓐𝓬𝓬𝓮𝓼𝓼 𝓟𝓾𝓫𝓵𝓲𝓬");
     return;
   }
   const _0x5895f9 = getOwnerJid();
@@ -14302,9 +14320,9 @@ cmd("mode", {
     setWorkModeState(getSettings("bot"), _0x3ddf6e);
   } catch (_0x5c2553) {}
   (globalThis["__saveNowImmediate"] || saveNow)();
-  await sendReply(_0x4ad69a, _0x561900, (_0x3ddf6e === "private" ? '🔒' : '🌐') + " Mode set to *" + _0x3ddf6e["toUpperCase"]() + '*');
+  await sendReply(_0x4ad69a, _0x561900, _0x3ddf6e === "private" ? "𝓑𝓸𝓽 𝓐𝓬𝓬𝓮𝓼𝓼 𝓢𝓮𝓵𝓯" : "𝓑𝓸𝓽 𝓐𝓬𝓬𝓮𝓼𝓼 𝓟𝓾𝓫𝓵𝓲𝓬");
 });
-cmd(["self", 'selfmode', 'ownermode', "solobot"], {
+cmd(["self", 'selfmode', 'ownermode', "solobot", "private", "privatemode"], {
   'desc': '',
   'category': "OWNER",
   'ownerOnly': !![],
@@ -14315,19 +14333,19 @@ cmd(["self", 'selfmode', 'ownermode', "solobot"], {
     return;
   }
   if (_miasWorkModeAlready('private')) {
-    await sendReply(_0x1b2d02, _0x243897, '🔒 *Bot is already private.*\n_No action done._');
+    await sendReply(_0x1b2d02, _0x243897, "𝓑𝓸𝓽 𝓐𝓬𝓬𝓮𝓼𝓼 𝓢𝓮𝓵𝓯");
     return;
   }
   const _0x1feaa8 = getOwnerJid();
   const _0x30b275 = getSettings(_0x1feaa8);
   setWorkModeState(_0x30b275, 'private');
-  getSettings(_0x243897['key']["remoteJid"])['workMode'] = "private";
+  setWorkModeState(getSettings(_0x243897['key']["remoteJid"]), "private");
   try {
     setWorkModeState(getSettings('bot'), "private");
   } catch (_0x1eafc0) {}
   (globalThis["__saveNowImmediate"] || saveNow)();
   await react(_0x1b2d02, _0x243897, '🔒');
-  await sendReply(_0x1b2d02, _0x243897, "🔒 *Self Mode ON*\n\n_Bot now responds only to you._\n\nTo go public: *" + CONFIG['PREFIX'] + "public*");
+  await sendReply(_0x1b2d02, _0x243897, "𝓑𝓸𝓽 𝓐𝓬𝓬𝓮𝓼𝓼 𝓢𝓮𝓵𝓯");
 });
 cmd(["public", "publicmode", "openbot", 'goopen'], {
   'desc': '',
@@ -14340,19 +14358,19 @@ cmd(["public", "publicmode", "openbot", 'goopen'], {
     return;
   }
   if (_miasWorkModeAlready('public')) {
-    await sendReply(_0x332601, _0x101104, '🌐 *Bot is already public.*\n_No action done._');
+    await sendReply(_0x332601, _0x101104, "𝓑𝓸𝓽 𝓐𝓬𝓬𝓮𝓼𝓼 𝓟𝓾𝓫𝓵𝓲𝓬");
     return;
   }
   const _0x3daa3d = getOwnerJid();
   const _0x1fe67d = getSettings(_0x3daa3d);
   setWorkModeState(_0x1fe67d, 'public');
-  getSettings(_0x101104['key']["remoteJid"])['workMode'] = "public";
+  setWorkModeState(getSettings(_0x101104['key']["remoteJid"]), "public");
   try {
     setWorkModeState(getSettings("bot"), "public");
   } catch (_0x12cc7c) {}
   (globalThis['__saveNowImmediate'] || saveNow)();
   await react(_0x332601, _0x101104, '🌐');
-  await sendReply(_0x332601, _0x101104, '🌐\x20*Public\x20Mode\x20ON*\x0a\x0a_Bot\x20now\x20responds\x20to\x20everyone._\x0a\x0aTo\x20go\x20private:\x20*' + CONFIG["PREFIX"] + 'self*');
+  await sendReply(_0x332601, _0x101104, "𝓑𝓸𝓽 𝓐𝓬𝓬𝓮𝓼𝓼 𝓟𝓾𝓫𝓵𝓲𝓬");
 });
 cmd(["buttonsmode", "buttons", "btnmode", "button"], {
   'desc': "Toggle button mode on/off",
