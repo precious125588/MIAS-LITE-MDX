@@ -49,6 +49,11 @@ export const STATUS_JID = "status@broadcast";
 const STATUS_ACK_TIMEOUT_MS = 45000;
 const STATUS_SLOW_NOTICE_MS = 60000;
 const STATUS_LATE_ACK_WINDOW_MS = 10 * 60 * 1000;
+// sendMessage for a status (device lookup + encryption for every recipient) has no limit of its own in Baileys.
+// After this long the command stops waiting so it can finish (and swap 🌀 for a result); the send keeps
+// running in the background and a late confirmation is still reported through opts.onLate.
+const STATUS_SEND_TIMEOUT_MS = 120000;
+const SEND_STILL_RUNNING = Symbol("status-send-still-running");
 
 export class StatusPostError extends Error {
   constructor(stage, message, extra = {}) {
@@ -594,7 +599,12 @@ export function addressBookIsStale(sock, maxAgeMs = ADDRESS_BOOK_MAX_AGE_MS) {
  */
 export function syncFullAddressBook(sock, { timeoutMs = ADDRESS_BOOK_SYNC_TIMEOUT_MS, requestKeys = askPhoneForAppStateKeys } = {}) {
   const key = selfKeyOf(sock);
-  if (addressBookSyncs.has(key)) return addressBookSyncs.get(key);
+  if (addressBookSyncs.has(key)) {
+    // A download is already running (e.g. the one started after connecting). Wait for it only as long as this
+    // caller allows; it keeps running and saves the list when it finishes.
+    return withStatusTimeout(addressBookSyncs.get(key), timeoutMs + 1000, "contact list download")
+      .catch((error) => ({ ok: false, count: 0, reason: String(error?.message || error) }));
+  }
   const deadline = Date.now() + timeoutMs;
   const work = (async () => {
     loadAddressBooks();
@@ -1175,56 +1185,100 @@ export async function publishStatus(sock, content, opts = {}) {
     let sent;
     const prepared = opts.useDisk === false ? { content, cleanup: async () => {} } : await prepareStatusMedia(content, opts.prepare || {});
     cleanupMedia = prepared.cleanup;
+    const sendError = (error) => {
+      const stage = UPLOAD_ERROR.test(String(error?.message || error)) && (content.image || content.video || content.audio) ? "upload" : "send";
+      return new StatusPostError(stage, String(error?.message || error), { cause: error });
+    };
+    const checkAck = (sentMsg, attrs) => {
+      const id = sentMsg?.key?.id;
+      if (attrs?.error) {
+        throw new StatusPostError("rejected", `WhatsApp rejected the status (error ${attrs.error}).`, { id, ack: attrs });
+      }
+      return { ...sentMsg, key: sentMsg.key, id, recipients: statusJidList.length, serverAck: true, ack: attrs };
+    };
+    const reportLate = (result) => {
+      if (typeof opts.onLate === "function") Promise.resolve().then(() => opts.onLate(result)).catch(() => {});
+    };
+    // Keep the ack listener alive for a late confirmation instead of re-sending (the stanza goes out once).
+    let lateTimer = null;
+    const finishLate = () => {
+      if (lateTimer) clearTimeout(lateTimer);
+      waiting = null;
+      off();
+      inflight.delete(fp);
+    };
+    const keepWaitingLate = () => {
+      keepListening = true;
+      lateTimer = setTimeout(finishLate, STATUS_LATE_ACK_WINDOW_MS);
+      if (typeof lateTimer?.unref === "function") lateTimer.unref();
+    };
+    const listenForLateAck = (sentMsg) => {
+      const lateId = sentMsg.key.id;
+      const onLateAck = (late) => {
+        finishLate();
+        let result;
+        try { result = { ok: true, value: checkAck(sentMsg, late) }; } catch (error) { result = { ok: false, error }; }
+        reportLate(result);
+      };
+      if (acks.has(lateId)) return onLateAck(acks.get(lateId));
+      waiting = { id: lateId, resolve: onLateAck };
+    };
+
+    const envSend = Number(process.env.MIAS_STATUS_SEND_TIMEOUT_MS);
+    const sendTimeout = Number.isFinite(opts.sendTimeoutMs) ? opts.sendTimeoutMs : (envSend > 0 ? envSend : STATUS_SEND_TIMEOUT_MS);
+    let sendPromise;
     try {
       const shaped = shapeStatusMessage(prepared.content, statusJidList);
-      sent = await sock.sendMessage(STATUS_JID, shaped.content, shaped.options);
+      sendPromise = Promise.resolve().then(() => sock.sendMessage(STATUS_JID, shaped.content, shaped.options));
+      let sendTimer;
+      sent = await Promise.race([
+        sendPromise,
+        new Promise((resolve) => { sendTimer = setTimeout(() => resolve(SEND_STILL_RUNNING), sendTimeout); }),
+      ]).finally(() => clearTimeout(sendTimer));
     } catch (error) {
-      const stage = UPLOAD_ERROR.test(String(error?.message || error)) && (content.image || content.video || content.audio) ? "upload" : "send";
-      throw new StatusPostError(stage, String(error?.message || error), { cause: error });
-    } finally {
-      // The upload is done (or failed) once sendMessage returns: the temp files are no longer needed.
-      await cleanupMedia();
+      throw sendError(error);
     }
+    if (sent === SEND_STILL_RUNNING) {
+      // WhatsApp/Baileys is still working on the send (often queued behind an app-state sync, or encrypting for
+      // a large audience). Stop waiting so the command can finish; the same send keeps running and is never
+      // repeated. Temp media files are removed only once it settles, so the upload is not cut off.
+      const pendingCleanup = cleanupMedia;
+      cleanupMedia = async () => {};
+      keepWaitingLate();
+      sendPromise.then(
+        (lateSent) => {
+          if (!lateSent?.key?.id) {
+            finishLate();
+            reportLate({ ok: false, error: new StatusPostError("send", "WhatsApp did not take the status (no message was created). Nothing was posted.") });
+            return;
+          }
+          listenForLateAck(lateSent);
+        },
+        (error) => {
+          finishLate();
+          reportLate({ ok: false, error: sendError(error) });
+        },
+      ).finally(() => pendingCleanup().catch(() => {}));
+      console.warn(`[status] send still running after ${Math.round(sendTimeout / 1000)}s; no longer blocking the command`);
+      throw new StatusPostError("uncertain", `WhatsApp is still processing the status. It was sent once and will not be sent again automatically, so check your status before posting it again.`, { stillSending: true });
+    }
+    // The upload is done once sendMessage returns: the temp files are no longer needed.
+    await cleanupMedia();
     const id = sent?.key?.id;
     if (!id) throw new StatusPostError("send", "WhatsApp did not take the status (no message was created). Nothing was posted.");
 
     const envAck = Number(process.env.MIAS_STATUS_ACK_TIMEOUT_MS);
     const ackTimeout = Number.isFinite(opts.ackTimeoutMs) ? opts.ackTimeoutMs : (envAck > 0 ? envAck : STATUS_ACK_TIMEOUT_MS);
-    const checkAck = (attrs) => {
-      if (attrs?.error) {
-        throw new StatusPostError("rejected", `WhatsApp rejected the status (error ${attrs.error}).`, { id, ack: attrs });
-      }
-      return { ...sent, key: sent.key, id, recipients: statusJidList.length, serverAck: true, ack: attrs };
-    };
-    if (acks.has(id)) return checkAck(acks.get(id));
+    if (acks.has(id)) return checkAck(sent, acks.get(id));
     const attrs = await new Promise((resolve) => {
       const t = setTimeout(() => resolve(null), ackTimeout);
       waiting = { id, resolve: (a) => { clearTimeout(t); resolve(a); } };
     });
-    if (attrs) return checkAck(attrs);
+    if (attrs) return checkAck(sent, attrs);
 
     // No ack yet. The stanza went out once; keep listening for a late ack instead of re-sending.
-    keepListening = true;
-    const lateTimer = setTimeout(() => {
-      waiting = null;
-      off();
-      inflight.delete(fp);
-    }, STATUS_LATE_ACK_WINDOW_MS);
-    if (typeof lateTimer?.unref === "function") lateTimer.unref();
-    waiting = {
-      id,
-      resolve: (late) => {
-        clearTimeout(lateTimer);
-        waiting = null;
-        off();
-        inflight.delete(fp);
-        if (typeof opts.onLate === "function") {
-          let result;
-          try { result = { ok: true, value: checkAck(late) }; } catch (error) { result = { ok: false, error }; }
-          Promise.resolve().then(() => opts.onLate(result)).catch(() => {});
-        }
-      },
-    };
+    keepWaitingLate();
+    listenForLateAck(sent);
     throw new StatusPostError("uncertain", `WhatsApp has not confirmed the status yet. It was sent once and will not be sent again automatically, so check your status before posting it again.`, { id, sent });
   } finally {
     if (slowTimer) clearTimeout(slowTimer);

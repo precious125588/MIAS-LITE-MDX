@@ -10702,13 +10702,25 @@ const react = (_0x3bd29f, _0x57a351, _0x4843bb) => {
   if (_0x57a351['key']["participant"]) {
     _0x2283db['participant'] = _0x57a351['key']['participant'];
   }
-  return _0x3bd29f["sendMessage"](_0x57a351["key"]["remoteJid"], {
+  // A reaction must never hold a command open: Baileys queues it behind any send or app-state sync in
+  // progress, so stop waiting after REACT_WAIT_MS (the reaction still goes out once the queue clears).
+  let _reactTimer;
+  const _reactSend = Promise.resolve().then(() => _0x3bd29f["sendMessage"](_0x57a351["key"]["remoteJid"], {
     'react': {
       'text': _0x4843bb,
       'key': _0x2283db
     }
-  })["catch"](() => {});
+  }))["catch"](_reactErr => {
+    console.warn("[react] " + _0x4843bb + " failed in " + _0x57a351?.["key"]?.["remoteJid"] + ":", _reactErr?.["message"] || _reactErr);
+  });
+  return Promise.race([_reactSend, new Promise(_r => {
+    _reactTimer = setTimeout(() => {
+      console.warn("[react] " + _0x4843bb + " still queued after " + REACT_WAIT_MS + "ms in " + _0x57a351?.["key"]?.["remoteJid"] + "; not blocking the command");
+      _r();
+    }, REACT_WAIT_MS);
+  })])["finally"](() => clearTimeout(_reactTimer));
 };
+const REACT_WAIT_MS = Number(process.env.MIAS_REACT_WAIT_MS) > 0 ? Number(process.env.MIAS_REACT_WAIT_MS) : 20000;
 const forceReaction = (_0x7c9d9e, _0x5cfe99, _0x1ce736) => {
   const _0x4fbc33 = {
     'remoteJid': _0x5cfe99['key']["remoteJid"],
