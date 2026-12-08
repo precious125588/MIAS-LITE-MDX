@@ -6716,8 +6716,19 @@ async function connectToWA(_0x4ec381 = ![]) {
                 } catch {}
                 return;
               }
+              // WHATSAPP menu commands: owner-only, PIN/UNPIN/DEL also for group admins inside groups.
+              const __waPolicy = __miasWaCmdPolicy(_0xed1b69, _0x5f440e);
+              if (__waPolicy && !__miasWaCmdAllowed(__waPolicy, {
+                'owner': _0x4618ab,
+                'group': isGroup(_0x1b3ecb),
+                'admin': _0x9846bc,
+                'granted': (() => { try { return !!_grantedInDm(_0x1b3ecb, _0x5f440e["canonical"] || _0xed1b69); } catch { return false; } })()
+              })) {
+                __replyTrace(_0x1b3ecb, "wa-owner-gate", _0xed1b69);
+                return;
+              }
               const _0x2d2ed8 = _0x9846bc && _0x5f440e['category'] === 'GROUP' && !_0x53425a["has"](_0xed1b69);
-              if (_0x5f440e["ownerOnly"] && !_0x4618ab && !_0x2d2ed8 && !_grantedInDm(_0x1b3ecb, _0x5f440e["canonical"] || _0xed1b69)) {
+              if (!__waPolicy && _0x5f440e["ownerOnly"] && !_0x4618ab && !_0x2d2ed8 && !_grantedInDm(_0x1b3ecb, _0x5f440e["canonical"] || _0xed1b69)) {
                 if (!_0x1ef036) {
                   try {
                     const _paidOwnerCmds = new Set(["rentbot", "pair", "pair1", "pair2", "pair4", "paircode", "pairlink", "pairpop", "getbot", "linkme", "selfpair", "ownpair"]);
@@ -11554,7 +11565,7 @@ function sameAnswer(_0x5d52b4, _0x3c5b6f) {
   const _0x36d89d = normalizeAnswerText(_0x3c5b6f);
   return !!_0x44e7fb && !!_0x36d89d && (_0x44e7fb === _0x36d89d || _0x44e7fb['includes'](_0x36d89d) || _0x36d89d["includes"](_0x44e7fb));
 }
-const ADMIN_ALLOWED_CMDS = new Set(["tagall", "everyone", 'botall', 'hidetag', "tag", 'mention', 'mentionall', "antilink", "antic", 'allowlink', "denylink", "antisticker", "antibad", "addbadword", "removebadword", "listbadwords", "warn", "warning", "warns", 'warnlist', "resetwarn", "kick", "tkick", 'tempkick', 'tk', "timedkick", "jail", "unjail", "promote", "demote", "link", "revoke", "autodelete", "autodel", "ephemeral", 'pinchat', 'unpinchat', 'group', 'closetime', "opentime", 'approval', "disapproval", 'listrequest', 'antispam', "antiraid", "lockmedia", "nomedia", 'medlock', "medialocked"]);
+const ADMIN_ALLOWED_CMDS = new Set(["tagall", "everyone", 'botall', 'hidetag', "tag", 'mention', 'mentionall', "antilink", "antic", 'allowlink', "denylink", "antisticker", "antibad", "addbadword", "removebadword", "listbadwords", "warn", "warning", "warns", 'warnlist', "resetwarn", "kick", "tkick", 'tempkick', 'tk', "timedkick", "jail", "unjail", "promote", "demote", "link", "revoke", "autodelete", "autodel", "ephemeral", 'pin', 'unpin', 'del', 'group', 'closetime', "opentime", 'approval', "disapproval", 'listrequest', 'antispam', "antiraid", "lockmedia", "nomedia", 'medlock', "medialocked"]);
 // Bot-admin detector. Matches the bot against every identity a participant can
 // carry (phone JID, @lid, pn/phoneNumber) and every identity the bot can have
 // (user.id, user.lid, creds.me, LID map, and the participant id the bot's own
@@ -11776,9 +11787,16 @@ function jointCommandAllowed(_0x347017, _0x1ddc8a, _0x49c68c) {
   if (_0x1ddc8a["creatorOnly"] && !_0x49c68c['creator']) {
     return ![];
   }
-  const _0x5e4a03 = _0x49c68c["admin"] && (_0x1ddc8a["category"] === 'GROUP' || (_0x49c68c['group'] && __GROUP_ADMIN_CHAT_CMDS.has(_0x132639))) && !["hijack", 'takegroup', "stealgroup", "join", "leave", "leavegc", "deletegc", "out", "left"]["includes"](_0x132639);
-  if (_0x1ddc8a['ownerOnly'] && !_0x49c68c["owner"] && !_0x5e4a03) {
-    return ![];
+  const __waPolicy = __miasWaCmdPolicy(_0x347017, _0x1ddc8a);
+  if (__waPolicy) {
+    if (!__miasWaCmdAllowed(__waPolicy, { 'owner': _0x49c68c["owner"], 'group': _0x49c68c['group'], 'admin': _0x49c68c["admin"] })) {
+      return ![];
+    }
+  } else {
+    const _0x5e4a03 = _0x49c68c["admin"] && _0x1ddc8a["category"] === 'GROUP' && !["hijack", 'takegroup', "stealgroup", "join", "leave", "leavegc", "deletegc", "out", "left"]["includes"](_0x132639);
+    if (_0x1ddc8a['ownerOnly'] && !_0x49c68c["owner"] && !_0x5e4a03) {
+      return ![];
+    }
   }
   if (_0x1ddc8a['adminOnly'] && _0x49c68c["group"] && !_0x49c68c["owner"] && !_0x49c68c["admin"]) {
     return ![];
@@ -11820,9 +11838,46 @@ function __isAdultRegistration(_opts) {
   const _cat = String(_opts?.['category'] || '').trim().toUpperCase();
   return _opts?.['adult'] === true || _cat === 'ADULT' || _cat === 'NSFW' || _cat === 'HENTAI';
 }
-// Chat commands that live in the WHATSAPP menu but that group admins could already run
-// inside groups when they were listed under GROUP. Keeps that admin access.
-const __GROUP_ADMIN_CHAT_CMDS = new Set(["cleanlast"]);
+// WHATSAPP menu commands that group admins may run inside their own group.
+// In DMs they stay owner-only. Everything else in the WHATSAPP menu is owner-only everywhere.
+const __GROUP_ADMIN_CHAT_CMDS = new Set(["pin", "unpin", "del"]);
+// ── WHATSAPP MENU PERMISSIONS (single source of truth) ─────────────────────────
+// Every command in the WHATSAPP menu acts on the bot's own WhatsApp account, so it is
+// owner-only no matter how it was registered (built-in, eplugin, fix pack, alias) and no
+// matter what its own ownerOnly flag says. Exceptions: PIN, UNPIN and DEL also work for
+// group admins, but only inside a group. Sudo users count as owner; a command granted to
+// someone with the grant feature still works for them.
+const __WA_OWNER_CMDS = new Set(["archive", "unarchive", "block", "unblock", "blocklist", "blocked", "channelstatus", "cstatus", "cleanlast", "clearlast", "clear", "clearchat", "del", "forward", "fwd", "ison", "mute", "mutechat", "unmute", "unmutechat", "pin", "pinmsg", "unpin", "unpinmsg", "pinchat", "unpinchat", "scstatus", "schedulestatus", "setstatus", "post", "star", "starmsg", "unstar", "unstarmsg"]);
+const __WA_GROUP_ADMIN_ALIASES = { "pin": "pin", "pinmsg": "pin", "unpin": "unpin", "unpinmsg": "unpin", "del": "del" };
+const __WA_MENU_ROOTS = ["archive", "unarchive", "block", "unblock", "blocklist", "channelstatus", "cleanlast", "clear", "del", "forward", "ison", "mute", "unmute", "pin", "unpin", "pinchat", "unpinchat", "scstatus", "setstatus", "star", "unstar"];
+// Returns null (not a WHATSAPP menu command), 'owner' or 'group-admin'.
+function __miasWaCmdPolicy(_name, _entry) {
+  const _names = [];
+  const _push = _v => { if (_v) _names.push(String(_v).toLowerCase()); };
+  _push(_name);
+  try { _push(aliases.get(String(_name || '').toLowerCase())); } catch {}
+  _push(_entry && _entry.canonical);
+  let _hit = _names.filter(_n => __WA_OWNER_CMDS.has(_n));
+  if (!_hit.length && _entry) {
+    // Alias registered under another name that shares the same entry object.
+    try {
+      for (const _root of __WA_MENU_ROOTS) {
+        if (commands.get(_root) === _entry) { _hit = [_root]; break; }
+      }
+    } catch {}
+  }
+  if (!_hit.length) return null;
+  // The command actually typed decides first, so .pinchat never inherits .pin's admin access.
+  return __WA_GROUP_ADMIN_ALIASES[_hit[0]] ? 'group-admin' : 'owner';
+}
+// isOwner: owner or sudo. isGroupAdminHere: sender is admin of the group the message is in.
+function __miasWaCmdAllowed(_policy, _ctx) {
+  if (!_policy) return true;
+  if (_ctx.owner || _ctx.granted) return true;
+  return _policy === 'group-admin' && !!_ctx.group && !!_ctx.admin;
+}
+globalThis.__miasWaCmdPolicy = __miasWaCmdPolicy;
+globalThis.__miasWaCmdAllowed = __miasWaCmdAllowed;
 function cmd(_0x44932f, _0x587db2, _0x5ed9ad) {
   typeof _0x44932f === "object" && _0x44932f !== null && !Array['isArray'](_0x44932f) && (_0x5ed9ad = _0x587db2, _0x587db2 = _0x44932f, _0x44932f = []);
   const _0x1ca995 = []["concat"](_0x44932f || [])["map"](_0xf2c010 => typeof _0xf2c010 === 'string' ? _0xf2c010['trim']()['toLowerCase']() : '')["filter"](Boolean);
@@ -34544,6 +34599,22 @@ async function __miasPickHandler(_0x42f953, _0x7e636, _0x298ad9) {
       await sendReply(_0x42f953, _0x7e636, "⚡ *Running option " + _0x1f473b + ":* `" + _0xecd0 + '`');
       try {
         const _0x1108e4 = commands["get"](_0x4043c4);
+        // Picking a numbered option must not bypass owner/admin checks.
+        if (_0x1108e4) {
+          const _pkSender = getSender(_0x7e636);
+          const _pkOwner = !!_0x7e636?.["key"]?.["fromMe"] || isOwner(_pkSender) || (typeof isSudo === "function" && typeof isSudoIn === "function" && isSudoIn(_pkSender, _0x212ec1));
+          const _pkPolicy = __miasWaCmdPolicy(_0x4043c4, _0x1108e4);
+          let _pkOk = _pkOwner;
+          if (!_pkOk && (_pkPolicy === 'group-admin' || (!_pkPolicy && _0x1108e4["category"] === 'GROUP')) && _0x212ec1.endsWith('@g.us')) {
+            try { _pkOk = !!(await isGroupAdmin(_0x42f953, _0x212ec1, _pkSender)); } catch {}
+          }
+          if (!_pkOk && !_pkPolicy && !_0x1108e4["ownerOnly"]) {
+            _pkOk = true;
+          }
+          if (!_pkOk) {
+            return;
+          }
+        }
         if (_0x1108e4) {
           const _0x26f28b = {
             ..._0x7e636,

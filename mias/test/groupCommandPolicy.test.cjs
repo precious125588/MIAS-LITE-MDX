@@ -29,7 +29,7 @@ test('group admins can invoke kick, promote, jail and unjail, but not chat unmut
     assert.ok(gate[1].includes(`"${command}"`), `${command} should be in the admin allow-list`);
   }
   assert.ok(!gate[1].includes('"unmute"'), 'unmute is a chat command, not a jail release');
-  assert.match(source, /const __GROUP_ADMIN_CHAT_CMDS = new Set\(\["cleanlast"\]\);/);
+  assert.match(source, /const __GROUP_ADMIN_CHAT_CMDS = new Set\(\["pin", "unpin", "del"\]\);/);
 });
 
 test('jail replaces the mute command and enforces its real bot-admin requirement', () => {
