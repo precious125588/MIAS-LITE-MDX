@@ -211,7 +211,7 @@ function scheduleVerify() {
 /* (was precious-all-packs-boot.cjs installAll) — EVERY runtime command-fix
    pack, in winning order. Later installs win because `commands` is a Map
    keyed by name. Order: v20 (skipped — installed inline by mias/index.js with
-   the marker set) → v21 → gst-picker → v23-rc → v24 → v27 → v28 → v29 →
+   the marker set) → v21 → v23-rc → v24 → v27 → v28 → v29 →
    tt-quote. The fatal require-time v27 block is GONE. */
 function installAll(ctx) {
   ctx = ctx || globalThis.__PRECIOUS__ || {};
@@ -229,10 +229,11 @@ function installAll(ctx) {
   catch (e) { pbad('sessionPaths.ensureSessionRoot: ' + (e && e.message)); result.sessionRoot = false; }
 
   /* [v36 STEP 3] v20, v21, v24, v27, v28, v29 replaced by precious-fixes-v36.cjs
-     Keeping gstPicker and v23rc, disabled conflicting older packs */
+     Keeping v23rc, disabled conflicting older packs */
   result.v20 = false;
   result.v21 = false;
-  result.gstPicker = runPack(multiRequire('./mias/precious-gst-picker.cjs'), ctx, 'precious-gst-picker', 'gstPicker');
+  /* precious-gst-picker removed: it replaced the built-in .gst/.groupstatus handler (mias/index.js) with one
+     that posted audio unconverted, which WhatsApp shows as "something is wrong with the audio file". */
   result.v23rc = runPack(multiRequire('./patches/precious-fixes-v23-rc.cjs'), ctx, 'precious-fixes-v23-rc', 'v23rc');
   result.v24 = false;
   result.v27 = false;

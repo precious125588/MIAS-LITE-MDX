@@ -25,7 +25,7 @@ const hasFfmpeg = (() => { try { execFileSync("ffmpeg", ["-version"], { stdio: "
 function loadGstHandler() {
   const src = fs.readFileSync(path.join(here, "..", "index.js"), "utf8");
   const start = src.indexOf("const _0x9d2ca0 = async (_0x55573d, _0x35b879, _0x3b60ed) => {");
-  const end = src.indexOf('for (const _0x540bbd of ["gst", "gstatus", "groupstatus"])', start);
+  const end = src.indexOf('for (const _0x540bbd of ["gst", "gstatus", "groupstatus", "gcstatus", "gcstory"])', start);
   assert.ok(start > 0 && end > start, "group status handler found in index.js");
   const apiUrl = pathToFileURL(path.join(here, "..", "lib", "eplugins", "messageApi.js")).href;
   const body = src.slice(start, end).replace('import("./lib/eplugins/messageApi.js")', `import(${JSON.stringify(apiUrl)})`);
@@ -47,7 +47,7 @@ function loadGstHandler() {
   return new Function("deps", `const { react, sendReply, CONFIG, _0x43994e } = deps; ${helpers} ${body} return _0x9d2ca0;`);
 }
 
-function fakeSock() {
+function fakeSock({ refuseGroupStatus = false } = {}) {
   const sends = [];
   const relays = [];
   return {
@@ -58,6 +58,7 @@ function fakeSock() {
       relayMessage: async (jid, msg, opts) => { relays.push({ jid, msg, opts }); },
       sendMessage: async (jid, content, opts) => {
         if (content?.react) return;
+        if (refuseGroupStatus && content?.groupStatus) throw new Error("groupStatus not supported");
         const copy = { ...content };
         if (copy.audio?.url) copy.audio = fs.readFileSync(copy.audio.url); // read while the temp file exists
         sends.push({ jid, content: copy, opts });
@@ -67,10 +68,10 @@ function fakeSock() {
   };
 }
 
-const run = async (make, deps, args, message) => {
+const run = async (make, deps, args, message, sockOpts) => {
   const replies = [];
   const handler = make({ react: async () => {}, sendReply: async (_s, _m, t) => replies.push(t), CONFIG: { PREFIX: "." }, ...deps });
-  const f = fakeSock();
+  const f = fakeSock(sockOpts);
   await handler(f.sock, { key: { remoteJid: "123@g.us", id: "M1" }, message }, args);
   return { ...f, replies };
 };
@@ -141,20 +142,43 @@ test(".gst audio is posted as a converted voice note with length, waveform and a
     const r = await run(make, { _0x43994e: async () => mp3Bytes }, [], msg);
     assert.equal(r.sends.length, 1, r.replies.join("\n"));
     const s = r.sends[0];
-    assert.equal(s.jid, "status@broadcast");
+    assert.equal(s.jid, "123@g.us", "posted to the group itself as a group status");
+    assert.equal(s.content.groupStatus, true);
     assert.equal(isOggOpus(s.content.audio), true);
     assert.equal(s.content.ptt, true);
     assert.equal(s.content.mimetype, "audio/ogg; codecs=opus");
     assert.equal(s.content.seconds, 3);
     assert.equal(s.content.waveform.length, 64);
     assert.equal(s.content.contextInfo.isGroupStatus, true);
+    assert.ok(r.replies.some((t) => /Audio uploaded to Test Group/.test(t)));
+  }
+  // fallback: a Baileys build without groupStatus still gets a playable voice status via status@broadcast
+  for (let i = 0; i < 2; i++) {
+    const r = await run(make, { _0x43994e: async () => mp3Bytes }, [], msg, { refuseGroupStatus: true });
+    assert.equal(r.sends.length, 1, r.replies.join("\n"));
+    const s = r.sends[0];
+    assert.equal(s.jid, "status@broadcast");
+    assert.equal(isOggOpus(s.content.audio), true);
+    assert.equal(s.content.seconds, 3);
+    assert.equal(s.content.waveform.length, 64);
     assert.deepEqual(s.opts.statusJidList, ["111@s.whatsapp.net", "222@s.whatsapp.net"]);
     assert.ok(STATUS_BACKGROUND_COLORS.includes(s.opts.backgroundColor));
     colors.push(s.opts.backgroundColor);
-    assert.ok(r.replies.some((t) => /Audio uploaded to Test Group/.test(t)));
   }
   assert.notEqual(colors[0], colors[1], "the background changes each post");
   assert.deepEqual(fs.readdirSync(process.env.MIAS_STATUS_TEMP_DIR), []);
+});
+
+test("no fix pack replaces the group status command: every alias runs the built-in handler", () => {
+  const root = path.join(here, "..", "..");
+  const boot = fs.readFileSync(path.join(root, "precious-master-fix-boot.cjs"), "utf8");
+  assert.ok(!/multiRequire\(['"][^'"]*gst-picker/.test(boot), "precious-gst-picker is not loaded");
+  assert.equal(fs.existsSync(path.join(here, "..", "precious-gst-picker.cjs")), false);
+  const stamp = JSON.parse(fs.readFileSync(path.join(root, "lib", "precious-build-stamp.json"), "utf8"));
+  assert.ok(stamp.mustNotExist.includes("mias/precious-gst-picker.cjs"));
+  const src = fs.readFileSync(path.join(here, "..", "index.js"), "utf8");
+  assert.ok(src.includes('for (const _0x540bbd of ["gst", "gstatus", "groupstatus", "gcstatus", "gcstory"])'));
+  assert.ok(src.includes(`for (const _n of ['gst', "gstatus", "groupstatus", "gcstatus", "gcstory"])`));
 });
 
 test(".gst refuses audio that cannot be converted, posts nothing, and cleans up", async () => {

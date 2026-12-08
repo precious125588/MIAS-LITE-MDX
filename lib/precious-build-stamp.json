@@ -11,7 +11,8 @@
     "mias/lib/nsfwAdultPack.cjs",
     "mias/lib/nsfwPrexzy.cjs",
     "patch-nsfw.cjs",
-    "patches/patch-nsfw.cjs"
+    "patches/patch-nsfw.cjs",
+    "mias/precious-gst-picker.cjs"
   ],
   "timestamp": 1792324803412,
   "target": "precious-v2.1-fix-whois-target-detection",

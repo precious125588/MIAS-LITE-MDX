@@ -58304,7 +58304,19 @@ try {
             'mentionedJid': []
           };
           try {
-            await _0x55573d["sendMessage"]("status@broadcast", _0x2b103c, _gstSendOpts || _0x38595a);
+            // Post it as a real group status (groupStatusMessageV2 sent to the group itself), the way the
+            // WhatsApp app does. Only if this Baileys build refuses that, fall back to status@broadcast.
+            try {
+              await _0x55573d["sendMessage"](_0x1bd5c5, {
+                ..._0x2b103c,
+                'groupStatus': !![]
+              }, {
+                'messageId': _0x38595a["messageId"]
+              });
+            } catch (_gstGroupErr) {
+              console['error']("[gst] group status send failed, using status@broadcast:", _gstGroupErr?.['message'] || _gstGroupErr);
+              await _0x55573d["sendMessage"]("status@broadcast", _0x2b103c, _gstSendOpts || _0x38595a);
+            }
           } finally {
             await _gstCleanup();
           }
@@ -58330,7 +58342,7 @@ try {
         await sendReply(_0x55573d, _0x35b879, '❌\x20GST\x20failed:\x20' + (_0x26db31?.['message'] || _0x26db31));
       }
     };
-    for (const _0x540bbd of ["gst", "gstatus", "groupstatus"]) {
+    for (const _0x540bbd of ["gst", "gstatus", "groupstatus", "gcstatus", "gcstory"]) {
       const _0xcfd90c = commands["get"](_0x540bbd) || {
         'desc': 'Group\x20status',
         'category': "GROUP"
@@ -60644,7 +60656,7 @@ try {
       }
     };
     _wrapped["__gstWatchdog"] = !![];
-    for (const _n of ['gst', "gstatus", "groupstatus"]) {
+    for (const _n of ['gst', "gstatus", "groupstatus", "gcstatus", "gcstory"]) {
       const _e = commands['get'](_n) || {
         'category': "GROUP"
       };
