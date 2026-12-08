@@ -8,11 +8,43 @@ import { createExternalPluginSystem } from "../lib/externalPlugins.js";
 import { EventEmitter } from "node:events";
 import os from "node:os";
 import { pathToFileURL } from "node:url";
-import { buildStatusAudience, publishStatus, StatusPostError } from "../lib/eplugins/messageApi.js";
+import { buildStatusAudience, publishStatus, StatusPostError, _resetAddressBooksForTests } from "../lib/eplugins/messageApi.js";
 import * as miasState from "../lib/eplugins/miasState.js";
 import { readStatusMedia, installFakeFfmpeg } from "./helpers/statusMedia.mjs";
 
 const fakeFfmpeg = installFakeFfmpeg();
+process.env.STATUS_ADDRESS_BOOK_FILE = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "mias-alias-book-")), "book.json");
+process.env.STATUS_PRIVACY_EVENT_WAIT_MS = "100";
+process.env.STATUS_PRIVACY_FILE = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "mias-alias-privacy-")), "privacy.json");
+
+// WhatsApp app state for a socket double: resyncing "regular_high" gives the phone's status privacy
+// (none = never set, so the server's "My contacts" answer stands), and "critical_unblock_low" gives the
+// saved contacts, every listed contact as saved.
+function withAppState(sock, contacts = {}, phonePrivacy = null) {
+  // each socket double is a fresh account state: no saved-contacts list cached from an earlier test
+  _resetAddressBooksForTests();
+  fs.rmSync(process.env.STATUS_ADDRESS_BOOK_FILE, { force: true });
+  const versions = {};
+  const ev = sock.ev || new EventEmitter();
+  sock.ev = ev;
+  const keys = sock.authState?.keys || {};
+  const origGet = keys.get;
+  sock.authState = {
+    keys: {
+      ...keys,
+      set: async (data) => { for (const [k, v] of Object.entries(data["app-state-sync-version"] || {})) versions[k] = v; },
+      get: async (type, ids) => (type === "app-state-sync-version" ? Object.fromEntries(ids.map((id) => [id, versions[id]])) : origGet ? origGet(type, ids) : {}),
+    },
+  };
+  sock.resyncAppState = async (collections) => {
+    for (const c of collections) {
+      versions[c] = { version: 5 };
+      if (c === "regular_high" && phonePrivacy) ev.emit("settings.update", { setting: "statusPrivacy", value: phonePrivacy });
+      if (c === "critical_unblock_low") ev.emit("contacts.upsert", Object.keys(contacts).map((id) => ({ id, name: contacts[id]?.name || "Saved " + id.split("@")[0] })));
+    }
+  };
+  return sock;
+}
 
 // A socket double for status tests. Like the real Baileys socket, sendMessage returns a key it made itself,
 // and WhatsApp's server ack arrives later on sock.ws as "CB:ack,class:message".
@@ -42,6 +74,7 @@ function fakeStatusSock({ ack = "ok", ackDelay = 5, contacts = { "987@s.whatsapp
       return { key: { id: `R${++n}` } };
     },
   };
+  withAppState(sock, contacts);
   return { sock, ws, statusSends, replies, ackLater: (id) => ws.emit("CB:ack,class:message", { tag: "ack", attrs: { id, class: "message" } }) };
 }
 
@@ -135,6 +168,7 @@ test(".post runs the .setstatus plugin for text, quoted text, image, video and a
     const message = quotedMessage
       ? { extendedTextMessage: { text, contextInfo: { stanzaId: "Q1", participant: "123@s.whatsapp.net", quotedMessage } } }
       : { conversation: text };
+    withAppState(sock, sock.store.contacts);
     await commands.get("post").handler(sock, { key: { remoteJid: "123@s.whatsapp.net", id: "M1", fromMe: true }, message });
     return { statuses, replies };
   };
@@ -220,25 +254,25 @@ test("status audience keeps PN and LID JIDs as they are and never comes back emp
     mapping: { "999": "888" },
   });
   const a = await buildStatusAudience(sock, ["222@lid"]);
-  // device parts stripped; groups and broadcast lists excluded; the bot itself added once, by its LID on a LID account
-  assert.deepEqual(new Set(a.jids), new Set(["987@s.whatsapp.net", "111@s.whatsapp.net", "777@lid", "888@lid", "222@lid", "555@lid"]));
+  // only saved contacts: device parts stripped; groups and broadcast lists excluded; group members and
+  // people the bot merely saw are never added; the bot itself added once, by its LID on a LID account
+  assert.deepEqual(new Set(a.jids), new Set(["987@s.whatsapp.net", "111@s.whatsapp.net", "555@lid"]));
   assert.equal(a.privacy, "contacts");
-  // 999 (PN) is the same person as 888@lid per the session's own mapping, so only the LID is kept; no LID became a PN
-  assert.equal(a.jids.includes("999@s.whatsapp.net"), false);
-  assert.equal(a.mappedDupes, 1);
-  assert.equal(a.lid, 3);
+  for (const j of ["777@lid", "888@lid", "999@s.whatsapp.net", "222@lid"]) assert.equal(a.jids.includes(j), false, j);
+  assert.equal(a.lid, 0);
   assert.equal(a.pn, 2);
 
-  // An unmapped PN is kept even when LIDs are present
-  const b = await buildStatusAudience(fakeStatusSock({ contacts: { "999@s.whatsapp.net": {} }, groups: { g: { participants: [{ id: "888@lid" }] } } }).sock);
-  assert.ok(b.jids.includes("999@s.whatsapp.net") && b.jids.includes("888@lid"));
+  // a saved contact's PN is mapped to its LID through the session's own mapping, never listed twice
+  const b = await buildStatusAudience(fakeStatusSock({ contacts: { "999@s.whatsapp.net": {}, "888@lid": {} }, mapping: { "999": "888" } }).sock);
+  assert.deepEqual(new Set(b.jids), new Set(["888@lid", "555@lid"]));
+  assert.equal(b.mappedDupes, 1);
 
-  // A failed group list still uses the other sources
+  // A failed group list does not matter: groups are not used
   const c = await buildStatusAudience(fakeStatusSock({ groups: new Error("rate-overlimit") }).sock);
   assert.ok(c.jids.includes("987@s.whatsapp.net"));
 
-  // Only the bot itself: refuse instead of posting to nobody
-  await assert.rejects(buildStatusAudience(fakeStatusSock({ contacts: {}, groups: new Error("offline") }).sock), (e) => e instanceof StatusPostError && e.stage === "audience" && /offline/.test(e.message));
+  // No saved contacts: refuse instead of posting to group members or to nobody
+  await assert.rejects(buildStatusAudience(fakeStatusSock({ contacts: {}, groups: { g: { participants: [{ id: "777@lid" }] } } }).sock), (e) => e instanceof StatusPostError && e.stage === "audience" && /saved contacts/.test(e.message));
 });
 
 test("publishStatus resolves only on WhatsApp's server ack and sends exactly once", async () => {
@@ -320,7 +354,10 @@ test(".scstatus posts now with an audience, never retries without it, and report
   await h.handler(f.sock, msg({ conversation: ".scstatus hello" }), ["hello"]);
   assert.equal(f.statusSends.length, 1);
   assert.equal(f.statusSends[0].content.text, "hello");
-  assert.ok(f.statusSends[0].opts.statusJidList.includes("321@lid") && f.statusSends[0].opts.statusJidList.includes("444@s.whatsapp.net"));
+  // saved contacts only: a group member (321) and a chat the bot merely saw (444) never get the status
+  assert.ok(f.statusSends[0].opts.statusJidList.includes("987@s.whatsapp.net"));
+  assert.equal(f.statusSends[0].opts.statusJidList.includes("321@lid"), false);
+  assert.equal(f.statusSends[0].opts.statusJidList.includes("444@s.whatsapp.net"), false);
   assert.deepEqual(h.reactions, ["🌀", "✅"]);
   assert.ok(h.replies.some((t) => t.startsWith("_Status updated successfully._") && /your status privacy: My contacts/.test(t)));
 
@@ -449,7 +486,7 @@ test("status schedules survive a restart, are never re-sent mid-post, and are ke
   // Restart: a new socket for the same number connects.
   const b = fakeStatusSock();
   miasState.restoreStatusSchedules(b.sock);
-  await sleep(60);
+  await sleep(900); // the post first reads your status privacy and saved contacts from WhatsApp
   assert.deepEqual(b.statusSends.map((s) => s.content.text), ["after restart"], "only the due one posts; nothing is posted twice");
   const after = await miasState.getScheduleStatus("123@s.whatsapp.net");
   assert.equal(after.find((e) => e.id === midPost.id).status, "unconfirmed");

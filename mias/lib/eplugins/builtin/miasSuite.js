@@ -132,7 +132,7 @@ const statusDoneText = (sent) => {
   const a = sent && sent.audience
   if (!a || !a.recipients) return '_Status updated successfully._'
   const who = a.recipients + (a.recipients === 1 ? ' person' : ' people')
-  const privacy = a.privacy === 'whitelist' ? 'Only share with...' : a.privacy === 'blacklist' ? `My contacts except..., ${a.excluded || 0} excluded` : 'My contacts'
+  const privacy = a.privacy === 'blacklist' ? `My contacts except..., ${a.excluded || 0} excluded` : (a.privacyLabel || (a.privacy === 'whitelist' ? 'Only share with...' : 'My contacts'))
   return `_Status updated successfully._\n_Shared with ${who} (your status privacy: ${privacy})._`
 }
 // .post is a hidden alias of .setstatus (registered in index.js), so both run this handler.

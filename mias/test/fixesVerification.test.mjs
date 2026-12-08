@@ -15,6 +15,25 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 function ackingWs() {
   return new EventEmitter();
 }
+// WhatsApp app state for a socket double: the phone has no status privacy set (so the server's
+// "My contacts" stands) and the given contacts are the saved contacts.
+function withSavedContacts(sock, jids) {
+  const versions = {};
+  sock.ev = new EventEmitter();
+  sock.authState = {
+    keys: {
+      set: async (d) => { Object.assign(versions, d["app-state-sync-version"] || {}); },
+      get: async (type, ids) => (type === "app-state-sync-version" ? Object.fromEntries(ids.map((i) => [i, versions[i]])) : {}),
+    },
+  };
+  sock.resyncAppState = async (collections) => {
+    for (const c of collections) {
+      versions[c] = { version: 2 };
+      if (c === "critical_unblock_low") sock.ev.emit("contacts.upsert", jids.map((id) => ({ id, name: "Saved" })));
+    }
+  };
+  return sock;
+}
 function ackStatus(ws, id) {
   setTimeout(() => ws.emit("CB:ack,class:message", { attrs: { id, class: "message" } }), 1);
 }
@@ -116,6 +135,7 @@ test("scstatus handler processes reply to media without returning usage text", a
     }
   };
 
+  withSavedContacts(mockSock, ["987@s.whatsapp.net"]);
   await scstatus.handler(mockSock, rawMsg, []);
 
   assert.equal(sentMessages.length > 0, true);
@@ -137,6 +157,7 @@ test("messageApi setStatus accepts direct Buffer for video/image", async () => {
     }
   };
 
+  withSavedContacts(mockSock, ["987@s.whatsapp.net"]);
   const msg = createMessage({
     sock: mockSock,
     msg: { key: { remoteJid: "123@s.whatsapp.net", id: "M1", fromMe: true }, message: { conversation: "hello" } },

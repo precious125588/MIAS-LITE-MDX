@@ -3927,13 +3927,112 @@ async function connectToWA(_0x4ec381 = ![]) {
         console['error']("[WA] Could not persist credentials:", _0x15fe15?.["message"] || _0x15fe15);
       });
     });
-    // Contacts that arrive with a history sync are saved for .setstatus/.scstatus as well.
-    _0x5ec14e['ev']['on']("messaging-history.set", (_hs = {}) => {
-      if (Array.isArray(_hs?.contacts) && _hs.contacts.length) {
-        import("./lib/eplugins/messageApi.js").then((m) => m.rememberAddressBookContacts(_0x5ec14e, _hs.contacts)).catch(() => {});
+    // WhatsApp usernames (@handles), kept per person on disk for .vcf. WhatsApp sends them in several places:
+    // saved contacts, history sync, group member lists and every group message (key.participantUsername).
+    if (!globalThis.__miasUsernames) {
+      const _unFile = _0xf9fd94["join"](process.cwd(), "nexstore", "usernames.json");
+      const _unMap = new Map();
+      try {
+        for (const [_k, _v] of Object.entries(JSON.parse(require("fs").readFileSync(_unFile, "utf8")) || {})) {
+          if (typeof _v === "string" && _v) _unMap.set(_k, _v);
+        }
+      } catch {}
+      let _unTimer = null;
+      const _unKey = (_j) => {
+        const _m = String(_j || '').trim().match(/^(\d{5,20})(?::\d+)?@(s\.whatsapp\.net|lid)$/);
+        return _m ? (_m[2] === "lid" ? "lid:" : '') + _m[1] : '';
+      };
+      const _unClean = (_u) => {
+        const _t = (Buffer.isBuffer(_u) || _u instanceof Uint8Array ? Buffer.from(_u).toString("utf8") : typeof _u === "string" ? _u : '').trim().replace(/^@+/, '');
+        return /^[A-Za-z0-9._]{2,35}$/.test(_t) && /[A-Za-z]/.test(_t) ? _t : '';
+      };
+      const _unSave = () => {
+        if (_unTimer) return;
+        _unTimer = setTimeout(async () => {
+          _unTimer = null;
+          try {
+            while (_unMap.size > 60000) _unMap.delete(_unMap.keys().next().value);
+            await require("fs").promises.mkdir(_0xf9fd94["dirname"](_unFile), { 'recursive': true });
+            const _tmp = _unFile + '.' + process.pid + ".tmp";
+            await require("fs").promises.writeFile(_tmp, JSON.stringify(Object.fromEntries(_unMap)));
+            await require("fs").promises.rename(_tmp, _unFile);
+          } catch (_e) {
+            console.log("[usernames] save failed:", _e?.message || _e);
+          }
+        }, 3000);
+        try { _unTimer.unref?.(); } catch {}
+      };
+      globalThis.__miasUsernames = {
+        'clean': _unClean,
+        'keyOf': _unKey,
+        'remember'(_jids, _username) {
+          const _u = _unClean(_username);
+          if (!_u) return false;
+          let _changed = false;
+          for (const _j of Array.isArray(_jids) ? _jids : [_jids]) {
+            const _k = _unKey(String(_j || '').includes('@') ? _j : (String(_j || '').replace(/\D/g, '') + "@s.whatsapp.net"));
+            if (_k && _unMap.get(_k) !== _u) {
+              _unMap.delete(_k);
+              _unMap.set(_k, _u);
+              _changed = true;
+            }
+          }
+          if (_changed) _unSave();
+          return _changed;
+        },
+        'get'(..._jids) {
+          for (const _j of _jids) {
+            const _k = _unKey(_j);
+            if (_k && _unMap.has(_k)) return _unMap.get(_k);
+          }
+          return '';
+        }
+      };
+    }
+    const _unRememberContacts = (_list) => {
+      for (const _c of Array.isArray(_list) ? _list : [_list]) {
+        try {
+          if (!_c?.["username"]) continue;
+          const _pn = _c["phoneNumber"] ? (String(_c["phoneNumber"]).includes('@') ? _c["phoneNumber"] : String(_c["phoneNumber"]).replace(/\D/g, '') + "@s.whatsapp.net") : '';
+          globalThis.__miasUsernames.remember([_c['id'], _c["lid"], _pn].filter(Boolean), _c["username"]);
+        } catch {}
+      }
+    };
+    _0x5ec14e['ev']['on']("messages.upsert", (_unUp = {}) => {
+      for (const _um of _unUp?.["messages"] || []) {
+        try {
+          const _uk = _um?.["key"];
+          if (_uk?.["participantUsername"]) {
+            globalThis.__miasUsernames.remember([_uk["participant"], _uk["participantAlt"]].filter(Boolean), _uk["participantUsername"]);
+          }
+        } catch {}
       }
     });
+    for (const _unEv of ["groups.upsert", "groups.update"]) {
+      _0x5ec14e['ev']['on'](_unEv, (_gl = []) => {
+        for (const _g of Array.isArray(_gl) ? _gl : [_gl]) {
+          for (const _gp of _g?.["participants"] || []) {
+            try {
+              if (_gp?.["username"]) globalThis.__miasUsernames.remember([_gp['id'], _gp["lid"], _gp["phoneNumber"]].filter(Boolean), _gp["username"]);
+            } catch {}
+          }
+        }
+      });
+    }
+    // History sync: only usernames are taken from it. Its chat list names everyone you have chatted with,
+    // saved or not, so it never decides who "My contacts" is for .setstatus/.scstatus.
+    _0x5ec14e['ev']['on']("messaging-history.set", (_hs = {}) => {
+      if (Array.isArray(_hs?.contacts) && _hs.contacts.length) {
+        _unRememberContacts(_hs.contacts);
+      }
+    });
+    // Your WhatsApp status privacy (synced from your phone) is kept on disk, so .setstatus/.scstatus follow it.
+    _0x5ec14e['ev']['on']("settings.update", (_su = {}) => {
+      if (_su?.["setting"] !== "statusPrivacy") return;
+      import("./lib/eplugins/messageApi.js").then((m) => m.rememberStatusPrivacyAction(_0x5ec14e, _su["value"])).catch(() => {});
+    });
     _0x5ec14e['ev']['on']("contacts.upsert", (_0x1c6064 = []) => {
+      _unRememberContacts(_0x1c6064);
       // Saved (address book) contacts decide who "My contacts" is for .setstatus/.scstatus.
       import("./lib/eplugins/messageApi.js").then((m) => m.rememberAddressBookContacts(_0x5ec14e, _0x1c6064)).catch(() => {});
       for (const _0x10f59f of _0x1c6064) {
@@ -3949,6 +4048,7 @@ async function connectToWA(_0x4ec381 = ![]) {
       }
     });
     _0x5ec14e['ev']['on']("contacts.update", (_0x2e176d = []) => {
+      _unRememberContacts(_0x2e176d);
       import("./lib/eplugins/messageApi.js").then((m) => m.rememberAddressBookContacts(_0x5ec14e, _0x2e176d)).catch(() => {});
       for (const _0x46c5ec of _0x2e176d) {
         try {
@@ -39660,16 +39760,13 @@ cmd(["scstatus", "schedulestatus"], {
   const statusApi = await import('./lib/eplugins/messageApi.js');
   // The status is sent once, to its audience, and counts as posted only after WhatsApp's server ack.
   // A slow or failed send is never retried, and never re-sent without its audience.
-  // The audience follows your WhatsApp status privacy (My contacts / My contacts except... / Only share with...).
-  // Contacts the bot has seen are only extra candidates for the contact modes, never for "Only share with".
+  // The audience follows your WhatsApp status privacy, read fresh before every post (My contacts /
+  // My contacts except... / Only share with... / Close friends / a custom audience). Only saved contacts are
+  // used for the contact modes; people the bot merely saw in chats or groups never get your status.
   let _statusAudience = null;
   const _statusDone = () => '_Status updated successfully._' + (_statusAudience ? '\n' + statusApi.describeStatusAudience(_statusAudience) : '');
   const _postStatus = async (payload) => {
-    const extra = [];
-    try {
-      if (typeof _knownContacts !== 'undefined' && _knownContacts) extra.push(..._knownContacts);
-    } catch {}
-    const audience = await statusApi.buildStatusAudience(_sock, extra);
+    const audience = await statusApi.buildStatusAudience(_sock);
     _statusAudience = audience;
     return statusApi.publishStatus(_sock, payload, {
       statusJidList: audience.jids,
@@ -52889,7 +52986,7 @@ globalThis.__miasChatSyncFailText = __miasChatSyncFailText;
           };
           const _vcfCleanUsername = _v => {
             const _u = String(_v || '').trim().replace(/^@+/, '');
-            return /^[A-Za-z0-9._]{2,35}$/.test(_u) && !/^\d+$/.test(_u) ? _u : '';
+            return /^[A-Za-z0-9._]{2,35}$/.test(_u) && /[A-Za-z]/.test(_u) ? _u : '';
           };
           const _0x208848 = _0x4e1a40["store"] && _0x4e1a40["store"]['contacts'] || _0x4e1a40["contactStore"]?.['contacts'] || {};
           const _0x3b6cfb = (_pnJid, _lidJid) => {
@@ -52946,25 +53043,55 @@ globalThis.__miasChatSyncFailText = __miasChatSyncFailText;
             'numbersOnly': 0x0
           };
           try {
-            // 2a) Usernames of every member (USync username protocol), in batches of 50.
+            // 2a) Usernames of every member. Taken from the group member list, from what the bot has already seen
+            //     (saved contacts, history sync, group messages: kept in nexstore/usernames.json), then asked
+            //     from WhatsApp for everyone still missing one, by phone number and by LID.
             const _vcfUsernames = new Map();
             const _vcfKeyOf = _j => _cleanNum(String(_j || ''));
+            const _unStore = globalThis.__miasUsernames;
             let _vcfByLid = new Map();
             for (const _m of _vcfMembers) {
               if (_m.lid) _vcfByLid.set(_vcfKeyOf(_m.lid), _m.num);
               const _metaU = _vcfCleanUsername(_m.p["username"]);
-              if (_metaU) _vcfUsernames.set(_m.num, _metaU);
+              if (_metaU) {
+                _vcfUsernames.set(_m.num, _metaU);
+                try { _unStore?.remember([_m.pnJid, _m.lid].filter(Boolean), _metaU); } catch {}
+                continue;
+              }
+              const _seenU = _vcfCleanUsername(_unStore?.get(_m.pnJid, _m.lid) || '');
+              if (_seenU) _vcfUsernames.set(_m.num, _seenU);
             }
+            const _vcfAsk = _vcfMembers.filter(_m => !_vcfUsernames.has(_m.num));
             try {
               const _bl = await import("@whiskeysockets/baileys");
               const _USyncQuery = _bl["USyncQuery"] || _bl["default"]?.["USyncQuery"];
               const _USyncUser = _bl["USyncUser"] || _bl["default"]?.["USyncUser"];
-              if (typeof _USyncQuery === "function" && typeof _USyncUser === "function" && typeof _0x4e1a40["executeUSyncQuery"] === "function") {
-                for (let _i = 0x0; _i < _vcfMembers["length"]; _i += 0x32) {
-                  const _batch = _vcfMembers.slice(_i, _i + 0x32);
-                  const _q = new _USyncQuery()["withContext"]('interactive')["withUsernameProtocol"]();
-                  for (const _m of _batch) {
-                    _q["withUser"](new _USyncUser()["withId"](_m.pnJid));
+              if (_vcfAsk.length && typeof _USyncQuery === "function" && typeof _USyncUser === "function" && typeof _0x4e1a40["executeUSyncQuery"] === "function") {
+                // WhatsApp sends a username as raw bytes, and answers "error" for a member without one. The
+                // library's own username parser drops bytes and fails the whole batch on one error, so this
+                // reads each member on its own and skips only the ones that have no username.
+                const _vcfUserProto = {
+                  'name': "username",
+                  'getQueryElement': () => ({ 'tag': "username", 'attrs': {} }),
+                  'getUserElement': () => null,
+                  'parser': _node => {
+                    if (_node?.["tag"] !== "username") return null;
+                    const _c = _node["content"];
+                    if (Array.isArray(_c)) return null;
+                    const _u = _vcfCleanUsername(Buffer.isBuffer(_c) || _c instanceof Uint8Array ? Buffer.from(_c).toString("utf8") : typeof _c === "string" ? _c : '');
+                    return _u || null;
+                  }
+                };
+                const _vcfIds = [];
+                for (const _m of _vcfAsk) {
+                  _vcfIds.push(_m.pnJid);
+                  if (_m.lid) _vcfIds.push(_m.lid);
+                }
+                for (let _i = 0x0; _i < _vcfIds["length"]; _i += 0x32) {
+                  const _q = new _USyncQuery()["withContext"]('interactive');
+                  _q["protocols"]["push"](_vcfUserProto);
+                  for (const _id of _vcfIds.slice(_i, _i + 0x32)) {
+                    _q["withUser"](new _USyncUser()["withId"](_id));
                   }
                   try {
                     const _res = await globalThis.__miasDeadline(_0x4e1a40["executeUSyncQuery"](_q), 0x3a98, "username fetch");
@@ -52976,15 +53103,18 @@ globalThis.__miasChatSyncFailText = __miasChatSyncFailText;
                       if (_rid['endsWith']("@lid")) {
                         _n = _vcfByLid.get(_n) || _vcfKeyOf(resolveLid(_rid));
                       }
-                      if (_n && _0x5c372c.has(_n)) _vcfUsernames.set(_n, _u);
+                      if (_n && _0x5c372c.has(_n)) {
+                        _vcfUsernames.set(_n, _u);
+                        try { _unStore?.remember([_n + "@s.whatsapp.net", _rid['endsWith']("@lid") ? _rid : ''].filter(Boolean), _u); } catch {}
+                      }
                     }
                   } catch (_ue) {
                     console["log"]("[vcf] username batch failed: " + (_ue?.["message"] || _ue));
                   }
                   await new Promise(_r => setImmediate(_r));
                 }
-              } else {
-                console["log"]("[vcf] USync username protocol unavailable on this Baileys build");
+              } else if (_vcfAsk.length) {
+                console["log"]("[vcf] USync username lookup unavailable on this Baileys build");
               }
             } catch (_ue) {
               console["log"]("[vcf] username fetch skipped: " + (_ue?.["message"] || _ue));

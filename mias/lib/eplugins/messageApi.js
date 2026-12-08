@@ -72,7 +72,11 @@ export const STATUS_PRIVACY_LABELS = {
   contacts: "My contacts",
   blacklist: "My contacts except...",
   whitelist: "Only share with...",
+  close: "Close friends",
+  custom: "Audience",
 };
+/** Privacy types whose audience is exactly a list of people (nobody outside it ever gets the status). */
+const LIST_ONLY_PRIVACY = new Set(["whitelist", "close", "custom"]);
 const STATUS_PRIVACY_TIMEOUT_MS = 15000;
 const STATUS_LID_LOOKUP_TIMEOUT_MS = 20000;
 
@@ -87,11 +91,180 @@ const withStatusTimeout = (promise, ms, label) => {
 const nodeChildren = (node) => (Array.isArray(node?.content) ? node.content : []);
 
 /**
- * The owner's status privacy, read from WhatsApp: { type: "contacts" | "blacklist" | "whitelist", list, source }.
+ * The status privacy WhatsApp's server keeps: { type: "contacts" | "blacklist" | "whitelist", list, source }.
  * A server "not found" answer means the account never changed it, which is "My contacts".
  * Any other failure throws, so a status is never posted past a privacy setting that could not be read.
  */
+// ── Status privacy synced from the phone (app state) ──
+// Newer WhatsApp phones keep the status privacy in app state ("regular_high" collection, status_privacy
+// action), not only on the server: the mode (My contacts / except / Only share with / Close friends /
+// a custom audience), the people of that mode, and your audiences with the chosen one marked. The server
+// answer can still say "My contacts" while the phone is set to "Only share with...", so the phone's
+// setting is read first and the server answer is used only when the phone has never synced one.
+const STATUS_PRIVACY_COLLECTION = "regular_high";
+const STATUS_PRIVACY_SYNC_TIMEOUT_MS = 45000;
+const statusPrivacyEventWaitMs = () => Number(process.env.STATUS_PRIVACY_EVENT_WAIT_MS) || 1500;
+const DISTRIBUTION_MODES = { 0: "ALLOW_LIST", 1: "DENY_LIST", 2: "CONTACTS", 3: "CLOSE_FRIENDS", 4: "CUSTOM_LIST" };
+const statusPrivacyFile = () => process.env.STATUS_PRIVACY_FILE || path.join(process.cwd(), "nexstore", "status_privacy.json");
+const statusPrivacyActions = new Map();
+let statusPrivacyLoaded = false;
+const statusPrivacySyncs = new Map();
+
+const modeName = (m) => {
+  if (m === null || m === undefined) return "";
+  if (typeof m === "number") return DISTRIBUTION_MODES[m] || "";
+  const t = String(m).toUpperCase();
+  if (/^\d+$/.test(t)) return DISTRIBUTION_MODES[Number(t)] || "";
+  return Object.values(DISTRIBUTION_MODES).includes(t) ? t : "";
+};
+const jidList = (v) => (Array.isArray(v) ? v : []).map((j) => statusUserJid(String(j || ""))).filter(Boolean);
+
+/** A plain copy of a StatusPrivacyAction (proto object or JSON), or null when it has no usable mode. */
+function plainStatusPrivacyAction(value) {
+  if (!value || typeof value !== "object") return null;
+  const mode = modeName(value.mode) || modeName(Array.isArray(value.modes) ? value.modes[0] : undefined) || "CONTACTS";
+  return {
+    mode,
+    userJid: jidList(value.userJid),
+    customLists: (Array.isArray(value.customLists) ? value.customLists : []).map((l) => ({
+      listId: String(l?.listId || ""),
+      name: String(l?.name || ""),
+      isSelected: l?.isSelected === true,
+      userJid: jidList(l?.userJid),
+    })),
+  };
+}
+
+function loadStatusPrivacyActions() {
+  if (statusPrivacyLoaded) return;
+  statusPrivacyLoaded = true;
+  try {
+    const raw = JSON.parse(readTextFile(statusPrivacyFile()) || "{}");
+    for (const [key, v] of Object.entries(raw || {})) {
+      const a = plainStatusPrivacyAction(v?.action);
+      if (a) statusPrivacyActions.set(key, { action: a, at: Number(v?.at) || 0 });
+    }
+  } catch {}
+}
+
+// Saves run one after another, so two quick updates never write the same temp file at once.
+let statusPrivacySaveChain = Promise.resolve();
+function saveStatusPrivacyActions() {
+  statusPrivacySaveChain = statusPrivacySaveChain.then(writeStatusPrivacyActions, writeStatusPrivacyActions);
+  return statusPrivacySaveChain;
+}
+async function writeStatusPrivacyActions() {
+  try {
+    const file = statusPrivacyFile();
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    const tmp = `${file}.${process.pid}.tmp`;
+    await fs.writeFile(tmp, JSON.stringify(Object.fromEntries(statusPrivacyActions)));
+    await fs.rename(tmp, file);
+  } catch (error) {
+    console.error("[status] could not save your status privacy:", error?.message || error);
+  }
+}
+
+/** Keeps the status privacy the phone synced (settings.update, setting "statusPrivacy"). */
+export function rememberStatusPrivacyAction(sock, value) {
+  const a = plainStatusPrivacyAction(value);
+  if (!a) return false;
+  loadStatusPrivacyActions();
+  statusPrivacyActions.set(selfKeyOf(sock), { action: a, at: Date.now() });
+  saveStatusPrivacyActions();
+  return true;
+}
+
+/** The status privacy last synced from the phone for this session, or null. */
+export function storedStatusPrivacyAction(sock) {
+  loadStatusPrivacyActions();
+  return statusPrivacyActions.get(selfKeyOf(sock))?.action || null;
+}
+
+/**
+ * Reads the status privacy fresh from the phone's app state: the "regular_high" collection is downloaded
+ * as a full snapshot, which always carries the status_privacy action when the phone has one.
+ * Resolves { synced, action }: synced false when the snapshot could not be loaded.
+ */
+export function syncStatusPrivacyFromPhone(sock, { timeoutMs = STATUS_PRIVACY_SYNC_TIMEOUT_MS } = {}) {
+  const key = selfKeyOf(sock);
+  if (statusPrivacySyncs.has(key)) return statusPrivacySyncs.get(key);
+  const run = (async () => {
+    if (typeof sock?.resyncAppState !== "function" || typeof sock?.authState?.keys?.set !== "function" || typeof sock?.authState?.keys?.get !== "function" || typeof sock?.ev?.on !== "function") {
+      return { synced: false, action: null, reason: "this connection cannot read app state" };
+    }
+    let seen = null;
+    const onSettings = (u = {}) => {
+      if (u?.setting === "statusPrivacy") seen = plainStatusPrivacyAction(u.value) || seen;
+    };
+    sock.ev.on("settings.update", onSettings);
+    try {
+      await sock.authState.keys.set({ "app-state-sync-version": { [STATUS_PRIVACY_COLLECTION]: null } });
+      await withStatusTimeout(Promise.resolve(sock.resyncAppState([STATUS_PRIVACY_COLLECTION], true)), timeoutMs, "status privacy sync");
+      // Baileys emits the synced settings from its event buffer about 100 ms after the resync resolves
+      // (later while other buffered work runs), so wait for them a little.
+      for (let waited = 0; !seen && waited < statusPrivacyEventWaitMs(); waited += 100) await new Promise((r) => setTimeout(r, 100));
+      const state = (await sock.authState.keys.get("app-state-sync-version", [STATUS_PRIVACY_COLLECTION]))?.[STATUS_PRIVACY_COLLECTION];
+      if (!seen && !(Number(state?.version) > 0)) {
+        return { synced: false, action: null, reason: "WhatsApp did not send the settings snapshot (app state keys may still be syncing)" };
+      }
+    } catch (error) {
+      if (seen) {
+        rememberStatusPrivacyAction(sock, seen);
+        return { synced: true, action: seen };
+      }
+      return { synced: false, action: null, reason: String(error?.message || error) };
+    } finally {
+      try { (sock.ev.off || sock.ev.removeListener).call(sock.ev, "settings.update", onSettings); } catch {}
+    }
+    if (seen) rememberStatusPrivacyAction(sock, seen);
+    return { synced: true, action: seen };
+  })().finally(() => statusPrivacySyncs.delete(key));
+  statusPrivacySyncs.set(key, run);
+  return run;
+}
+
+/** The status privacy a phone action names, as { type, list, label, source }. */
+function privacyFromAction(action, source) {
+  switch (action.mode) {
+    case "ALLOW_LIST":
+      return { type: "whitelist", list: [...new Set(action.userJid)], source };
+    case "DENY_LIST":
+      return { type: "blacklist", list: [...new Set(action.userJid)], source };
+    case "CLOSE_FRIENDS":
+      return { type: "close", list: [...new Set(action.userJid)], source };
+    case "CUSTOM_LIST": {
+      const chosen = action.customLists.find((l) => l.isSelected);
+      if (!chosen) {
+        throw new StatusPostError("audience", "your status privacy is set to a custom audience, but WhatsApp did not say which one is selected. Nothing was posted, so your privacy setting is not bypassed.");
+      }
+      return { type: "custom", list: [...new Set(chosen.userJid)], listName: chosen.name, source };
+    }
+    default:
+      return { type: "contacts", list: [], source };
+  }
+}
+
+/**
+ * The owner's status privacy, checked before every post: { type, list, source }.
+ * 1. The phone's setting, downloaded fresh from app state (or the last one it synced, when the download fails).
+ * 2. Only when the phone has never synced one: the setting WhatsApp's server keeps.
+ * When neither can be confirmed, the post is refused instead of falling back to "My contacts".
+ */
 export async function getStatusPrivacy(sock) {
+  const phone = await syncStatusPrivacyFromPhone(sock).catch((error) => ({ synced: false, action: null, reason: error?.message }));
+  if (phone.action) return privacyFromAction(phone.action, "phone");
+  const stored = storedStatusPrivacyAction(sock);
+  if (!phone.synced && stored) return privacyFromAction(stored, "phone-saved");
+  const server = await getServerStatusPrivacy(sock);
+  if (!phone.synced && server.type === "contacts") {
+    throw new StatusPostError("audience", `could not read your status privacy from your phone (${phone.reason || "no answer"}), so the bot cannot tell whether you limited who sees your status. Nothing was posted. Keep your phone online and try again in a moment.`);
+  }
+  return server;
+}
+
+/** The status privacy WhatsApp's server keeps (the older place for it). */
+async function getServerStatusPrivacy(sock) {
   if (typeof sock?.query !== "function") return { type: "contacts", list: [], source: "default" };
   // Asked fresh from WhatsApp on every post (never cached), so a privacy change made on the phone a moment
   // ago is followed. A failed read is tried once more before the post is refused.
@@ -140,6 +313,7 @@ export async function getStatusPrivacy(sock) {
 // groups carry just a push name (contact.notify). They are remembered per session, on disk,
 // because WhatsApp sends the address book only during a sync, not on every restart.
 const addressBooks = new Map();
+const ADDRESS_BOOK_FORMAT = 2;
 let addressBookLoaded = false;
 let addressBookSaveTimer = null;
 const addressBookFile = () => process.env.STATUS_ADDRESS_BOOK_FILE || path.join(process.cwd(), "nexstore", "status_address_book.json");
@@ -157,7 +331,10 @@ function loadAddressBooks() {
     const raw = JSON.parse(readTextFile(addressBookFile()) || "{}");
     for (const [key, value] of Object.entries(raw || {})) {
       // older files hold a plain list; newer ones { jids, fullSyncAt }
-      const list = Array.isArray(value) ? value : value?.jids;
+      // Lists saved before v2 could hold people from the chat history who are not saved contacts, so
+      // they are dropped; the next post downloads the real saved-contacts list from WhatsApp.
+      if (value?.v !== ADDRESS_BOOK_FORMAT) continue;
+      const list = value?.jids;
       if (Array.isArray(list)) addressBooks.set(key, new Set(list.map(statusUserJid).filter(Boolean)));
       if (Number.isFinite(value?.fullSyncAt)) addressBookFullSyncAt.set(key, value.fullSyncAt);
       if (value?.pairs && typeof value.pairs === "object") addressBookPairs.set(key, new Map(Object.entries(value.pairs)));
@@ -178,7 +355,7 @@ function saveAddressBooksSoon() {
       await fs.mkdir(path.dirname(file), { recursive: true });
       const out = {};
       for (const [key, set] of addressBooks) {
-        out[key] = { jids: [...set], fullSyncAt: addressBookFullSyncAt.get(key) || null, pairs: Object.fromEntries(addressBookPairs.get(key) || []) };
+        out[key] = { v: ADDRESS_BOOK_FORMAT, jids: [...set], fullSyncAt: addressBookFullSyncAt.get(key) || null, pairs: Object.fromEntries(addressBookPairs.get(key) || []) };
       }
       const tmp = `${file}.${process.pid}.tmp`;
       await fs.writeFile(tmp, JSON.stringify(out));
@@ -226,17 +403,11 @@ export function rememberAddressBookContacts(sock, contacts = []) {
 }
 
 /** The saved contacts known for this session: remembered ones plus any in the socket's contact store. */
+// Only contacts WhatsApp sent as saved contacts (app state) count. A contact store can also hold names from
+// the chat history of people who are not saved, so it is not used here.
 export function savedContactsOf(sock) {
   loadAddressBooks();
-  const out = new Set(addressBooks.get(selfKeyOf(sock)) || []);
-  const store = sock?.store?.contacts || globalThis.store?.contacts;
-  try {
-    const values = store instanceof Map ? [...store.entries()] : Object.entries(store || {});
-    for (const [id, c] of values) {
-      if (isSavedContact(c)) for (const j of contactJidForms({ id, ...c })) out.add(j);
-    }
-  } catch {}
-  return out;
+  return new Set(addressBooks.get(selfKeyOf(sock)) || []);
 }
 
 export function _resetAddressBooksForTests() {
@@ -245,6 +416,9 @@ export function _resetAddressBooksForTests() {
   addressBookPairs.clear();
   addressBookLoaded = false;
   addressBookSyncs.clear();
+  statusPrivacyActions.clear();
+  statusPrivacyLoaded = false;
+  statusPrivacySyncs.clear();
 }
 
 // ── Loading the whole address book at once ──
@@ -394,19 +568,20 @@ async function knownPeopleOf(sock, extra = []) {
 }
 
 /**
- * The status audience, built from the owner's WhatsApp status privacy the way the phone app does:
- *  - "Only share with...": exactly the people on that list.
+ * The status audience, built from the owner's WhatsApp status privacy the way the phone app does. The
+ * privacy is checked first, every time, and nothing is posted when it cannot be confirmed.
+ *  - "Only share with...", "Close friends" or a custom audience: exactly the people on that list.
  *  - "My contacts except...": saved contacts, minus everyone on the except list.
  *  - "My contacts": saved contacts.
- * When no saved contacts are known yet for this session (WhatsApp only sends the address book during a
- * sync), the contact modes use the people the bot knows from chats and groups instead; WhatsApp still shows
- * a status only to people who have the owner's number saved. `extra` only adds candidates in those modes;
- * it never adds anyone to an "Only share with" audience.
+ * Saved contacts are the ones WhatsApp sends as your address book. People the bot only knows from chats
+ * or groups are never used: when the saved contacts cannot be loaded, nothing is posted. `extra` is kept
+ * for callers and ignored.
  * PN and LID JIDs for the same person are merged; on a LID account every recipient is addressed by LID
  * where WhatsApp knows it, so the list is not a PN/LID mix. The bot's own number is always included so its
  * other devices (the phone) show the status under "My status".
  */
 export async function buildStatusAudience(sock, extra = []) {
+  void extra;
   const privacy = await getStatusPrivacy(sock);
   const self = statusUserJid(sock?.user?.id);
   const selfLid = statusUserJid(sock?.user?.lid);
@@ -414,29 +589,28 @@ export async function buildStatusAudience(sock, extra = []) {
 
   let candidates;
   let basis;
-  let groupCount = 0;
-  let groupError = null;
-  if (privacy.type === "whitelist") {
+  const groupCount = 0;
+  const groupError = null;
+  if (LIST_ONLY_PRIVACY.has(privacy.type)) {
     candidates = new Set(privacy.list);
     basis = "privacy-list";
   } else {
     // "My contacts" / "My contacts except...": the saved-contacts list is refreshed from WhatsApp when it is
     // more than 5 minutes old, so contacts added or removed on the phone are followed on the next post.
+    let syncNote = "";
     if (addressBookIsStale(sock, STATUS_CONTACTS_REFRESH_MS)) {
       const r = await syncFullAddressBook(sock).catch((error) => ({ ok: false, reason: error?.message }));
-      if (!r.ok && r.reason) console.warn("[status] could not load the full contact list:", r.reason);
+      if (!r.ok && r.reason) {
+        syncNote = r.reason;
+        console.warn("[status] could not load the full contact list:", r.reason);
+      }
     }
     const saved = savedContactsOf(sock);
-    if (saved.size) {
-      candidates = saved;
-      basis = "saved-contacts";
-    } else {
-      const known = await knownPeopleOf(sock, extra);
-      candidates = known.set;
-      groupCount = known.groupCount;
-      groupError = known.groupError;
-      basis = "known-chats";
+    if (!saved.size) {
+      throw new StatusPostError("audience", `your status privacy is "${STATUS_PRIVACY_LABELS[privacy.type]}", but the bot could not load your saved contacts from WhatsApp${syncNote ? ` (${syncNote})` : ""}. It never posts to people from your chats or groups instead. Nothing was posted. Try again in a moment.`);
     }
+    candidates = saved;
+    basis = "saved-contacts";
   }
   candidates = new Set([...candidates].filter((j) => j && !isSelf(j)));
 
@@ -475,9 +649,9 @@ export async function buildStatusAudience(sock, extra = []) {
   const recipients = [...set];
   if (!recipients.length) {
     let why;
-    if (privacy.type === "whitelist") why = `your status privacy is "Only share with..." and nobody is selected`;
-    else if (privacy.type === "blacklist" && excludedCount) why = `your status privacy "My contacts except..." excludes everyone the bot knows`;
-    else why = `no status recipients were found for this WhatsApp session${groupError ? ` (group list failed: ${groupError?.message || groupError})` : ""}`;
+    if (LIST_ONLY_PRIVACY.has(privacy.type)) why = `your status privacy is "${privacyLabelOf(privacy)}" and nobody is on that list`;
+    else if (privacy.type === "blacklist" && excludedCount) why = `your status privacy "My contacts except..." excludes all of your saved contacts`;
+    else why = "no saved contacts were found for this WhatsApp session";
     throw new StatusPostError("audience", `${why}. Nothing was posted.`);
   }
   const selfJid = useLid && selfLid ? selfLid : self;
@@ -492,10 +666,16 @@ export async function buildStatusAudience(sock, extra = []) {
     excluded: excludedCount,
     groupError: groupError ? String(groupError?.message || groupError) : null,
     privacy: privacy.type,
-    privacyLabel: STATUS_PRIVACY_LABELS[privacy.type],
+    privacyLabel: privacyLabelOf(privacy),
     privacySource: privacy.source,
     basis,
   };
+}
+
+/** The name of a status privacy setting, as the phone shows it. */
+export function privacyLabelOf(privacy) {
+  if (privacy?.type === "custom") return privacy.listName ? `Audience "${privacy.listName}"` : "Custom audience";
+  return STATUS_PRIVACY_LABELS[privacy?.type] || "My contacts";
 }
 
 /** One line for the owner: who the status went to and why. */
@@ -503,9 +683,8 @@ export function describeStatusAudience(audience) {
   if (!audience?.recipients) return "";
   const n = audience.recipients;
   const who = `${n} ${n === 1 ? "person" : "people"}`;
-  if (audience.privacy === "whitelist") return `_Shared with ${who} (your status privacy: Only share with...)._`;
   if (audience.privacy === "blacklist") return `_Shared with ${who} (your status privacy: My contacts except..., ${audience.excluded || 0} excluded)._`;
-  return `_Shared with ${who} (your status privacy: My contacts)._`;
+  return `_Shared with ${who} (your status privacy: ${audience.privacyLabel || STATUS_PRIVACY_LABELS[audience.privacy] || "My contacts"})._`;
 }
 
 function statusFingerprint(content) {
