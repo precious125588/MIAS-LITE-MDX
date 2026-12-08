@@ -22,12 +22,14 @@ test('join stays owner-only and group admins cannot bypass its gate', () => {
   assert.match(source, /new Set\(\["hijack", "takegroup", "stealgroup", "join"\]\)/);
 });
 
-test('group admins can invoke kick, promote, jail and release commands', () => {
+test('group admins can invoke kick, promote, jail and unjail, but not chat unmute', () => {
   const gate = source.match(/const ADMIN_ALLOWED_CMDS = new Set\(\[([^\]]+)\]\)/);
   assert.ok(gate, 'admin allowed command registry should exist');
-  for (const command of ['kick', 'promote', 'jail', 'unmute', 'unjail']) {
+  for (const command of ['kick', 'promote', 'jail', 'unjail']) {
     assert.ok(gate[1].includes(`"${command}"`), `${command} should be in the admin allow-list`);
   }
+  assert.ok(!gate[1].includes('"unmute"'), 'unmute is a chat command, not a jail release');
+  assert.match(source, /const __GROUP_ADMIN_CHAT_CMDS = new Set\(\["cleanlast"\]\);/);
 });
 
 test('jail replaces the mute command and enforces its real bot-admin requirement', () => {
@@ -35,7 +37,20 @@ test('jail replaces the mute command and enforces its real bot-admin requirement
   assert.doesNotMatch(source, /cmd\("mute", \{/);
   assert.match(source, /isBotGroupAdmin\(_0x2fb5af, _0x11a2a9\)/);
   assert.match(source, /_jailedUsers/);
-  assert.match(source, /cmd\(\["unmute", "unjail"\], \{/);
+  assert.match(source, /cmd\("unjail", \{/);
+  assert.doesNotMatch(source, /cmd\(\[[^\]]*"unmute"[^\]]*"unjail"[^\]]*\]/);
+});
+
+test('mute and unmute only mute/unmute chats and never touch jail', () => {
+  assert.match(source, /cmd\(\['mute', 'mutechat'\], \{/);
+  assert.match(source, /cmd\(\['unmute', 'unmutechat'\], \{/);
+  const start = source.indexOf("cmd(['unmute', 'unmutechat'], {");
+  const block = source.slice(start, source.indexOf('});', start));
+  assert.match(block, /__runChatMute\(_sock, _msg, _args, true\)/);
+  assert.doesNotMatch(block, /_jailedUsers/);
+  const unjail = source.slice(source.indexOf('cmd("unjail", {'), source.indexOf('cmd(["autodelete"'));
+  assert.doesNotMatch(unjail, /__runChatMute/);
+  assert.match(unjail, /'category': "GROUP"/);
 });
 
 test('kick and promote report WhatsApp participant operation failures', () => {

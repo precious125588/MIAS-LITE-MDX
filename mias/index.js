@@ -10436,7 +10436,7 @@ globalThis["__saveNowImmediate"] = function () {
     console["error"]("[saveNow:immediate]", _0x4807b0?.["message"] || _0x4807b0);
   }
 };
-const RISKY_CMDS = new Set(["kickall", "kickinactive", 'killgc', "newgroup", "newgroup2", "tkick", "leave", 'destroy', "reset", 'resetgroup', "tagall", 'everyone', 'botall', "hidetag", "tag", 'mention', 'mentionall', "broadcast", "bcast", 'bc', 'sendall', "dmall", "spam", "sms", "ban", "unban", "banall", "jail", "unmute", "unjail", "muteall", "warnall", "resetwarn", 'promote', 'demote', "add", "kick", 'report', "gban", "ungban", "antiraid", "antidemote", "antipromote", "update", "restart", "reboot", "shutdown", "nuke", "wipe", "cleardb", "scrapegroup", "scrape", 'getvcf', "vcf", "listghost", "listactive", 'crash', "flood", 'prank', 'zalgo', "crack", "nsfw", 'adult', 'hentai', "explicit", "rule34", "xnxx", "porn"]);
+const RISKY_CMDS = new Set(["kickall", "kickinactive", 'killgc', "newgroup", "newgroup2", "tkick", "leave", 'destroy', "reset", 'resetgroup', "tagall", 'everyone', 'botall', "hidetag", "tag", 'mention', 'mentionall', "broadcast", "bcast", 'bc', 'sendall', "dmall", "spam", "sms", "ban", "unban", "banall", "jail", "unjail", "muteall", "warnall", "resetwarn", 'promote', 'demote', "add", "kick", 'report', "gban", "ungban", "antiraid", "antidemote", "antipromote", "update", "restart", "reboot", "shutdown", "nuke", "wipe", "cleardb", "scrapegroup", "scrape", 'getvcf', "vcf", "listghost", "listactive", 'crash', "flood", 'prank', 'zalgo', "crack", "nsfw", 'adult', 'hentai', "explicit", "rule34", "xnxx", "porn"]);
 const _lastAdultResults = new Map();
 async function sendAdultVideo(_0x217be2, _0x55d973, _0x2b4c4b, _0x309345, _0x5567b2 = {}) {
   const _0x597eae = (_0x5567b2["captionPrefix"] || '🔞') + "\n\n*" + (_0x309345["title"] || '') + '*' + (_0x309345["duration"] ? "\n⏱ " + _0x309345["duration"] : '') + (_0x309345["views"] ? "\n👁 " + _0x309345["views"] : '');
@@ -11531,7 +11531,7 @@ function sameAnswer(_0x5d52b4, _0x3c5b6f) {
   const _0x36d89d = normalizeAnswerText(_0x3c5b6f);
   return !!_0x44e7fb && !!_0x36d89d && (_0x44e7fb === _0x36d89d || _0x44e7fb['includes'](_0x36d89d) || _0x36d89d["includes"](_0x44e7fb));
 }
-const ADMIN_ALLOWED_CMDS = new Set(["tagall", "everyone", 'botall', 'hidetag', "tag", 'mention', 'mentionall', "antilink", "antic", 'allowlink', "denylink", "antisticker", "antibad", "addbadword", "removebadword", "listbadwords", "warn", "warning", "warns", 'warnlist', "resetwarn", "kick", "tkick", 'tempkick', 'tk', "timedkick", "jail", "unmute", "unjail", "promote", "demote", "link", "revoke", "autodelete", "autodel", "ephemeral", 'pinchat', 'unpinchat', 'group', 'closetime', "opentime", 'approval', "disapproval", 'listrequest', 'antispam', "antiraid", "lockmedia", "nomedia", 'medlock', "medialocked"]);
+const ADMIN_ALLOWED_CMDS = new Set(["tagall", "everyone", 'botall', 'hidetag', "tag", 'mention', 'mentionall', "antilink", "antic", 'allowlink', "denylink", "antisticker", "antibad", "addbadword", "removebadword", "listbadwords", "warn", "warning", "warns", 'warnlist', "resetwarn", "kick", "tkick", 'tempkick', 'tk', "timedkick", "jail", "unjail", "promote", "demote", "link", "revoke", "autodelete", "autodel", "ephemeral", 'pinchat', 'unpinchat', 'group', 'closetime', "opentime", 'approval', "disapproval", 'listrequest', 'antispam', "antiraid", "lockmedia", "nomedia", 'medlock', "medialocked"]);
 async function isBotGroupAdmin(_0x108d08, _0x152878) {
   try {
     const _0x1ac388 = _cleanNum(_0x108d08["user"]?.['id'] || _botJid || '');
@@ -11712,7 +11712,7 @@ function __isAdultRegistration(_opts) {
 }
 // Chat commands that live in the WHATSAPP menu but that group admins could already run
 // inside groups when they were listed under GROUP. Keeps that admin access.
-const __GROUP_ADMIN_CHAT_CMDS = new Set(["cleanlast", "unmute"]);
+const __GROUP_ADMIN_CHAT_CMDS = new Set(["cleanlast"]);
 function cmd(_0x44932f, _0x587db2, _0x5ed9ad) {
   typeof _0x44932f === "object" && _0x44932f !== null && !Array['isArray'](_0x44932f) && (_0x5ed9ad = _0x587db2, _0x587db2 = _0x44932f, _0x44932f = []);
   const _0x1ca995 = []["concat"](_0x44932f || [])["map"](_0xf2c010 => typeof _0xf2c010 === 'string' ? _0xf2c010['trim']()['toLowerCase']() : '')["filter"](Boolean);
@@ -30590,31 +30590,14 @@ cmd("jail", {
   await react(_0x2fb5af, _0x32e6de, '🔇');
   await sendReply(_0x2fb5af, _0x32e6de, "🔒 Jailed @" + _0xac03e3 + '\x20—\x20their\x20messages\x20will\x20be\x20auto-deleted.', [_0x35f1c8]);
 });
-cmd(["unmute", "unjail"], {
-  'desc': "Release a jailed group member (.unmute @user), or unmute this chat (.unmute with no target)",
-  'category': "WHATSAPP",
+cmd("unjail", {
+  'desc': "Release a jailed group member — .unjail @user",
+  'category': "GROUP",
   'ownerOnly': !![]
 }, async (_0x4c36f0, _0x557d96, _0x47f950) => {
-  const _uIsJailCmd = /^\W?\s*unjail\b/i.test(String(getBody(_0x557d96) || '').trim());
   if (!isGroup(_0x557d96)) {
-    if (_uIsJailCmd) {
-      await sendReply(_0x4c36f0, _0x557d96, "❌ Group only.");
-      return;
-    }
-    await __runChatMute(_0x4c36f0, _0x557d96, _0x47f950, true);
+    await sendReply(_0x4c36f0, _0x557d96, "❌ Group only.");
     return;
-  }
-  if (!_uIsJailCmd) {
-    const _uctx = getContextInfo(_0x557d96);
-    const _upick = (_uctx?.mentionedJid || []).length || _uctx?.quotedMessage || String((_0x47f950 || []).join('')).replace(/\D/g, '').length >= 7;
-    if (!_upick) {
-      if (!_0x557d96?.key?.fromMe && !isSudo(getSender(_0x557d96))) {
-        await sendReply(_0x4c36f0, _0x557d96, "❌ Only the bot owner can unmute this chat.");
-        return;
-      }
-      await __runChatMute(_0x4c36f0, _0x557d96, _0x47f950, true);
-      return;
-    }
   }
   const _0x4cc2b0 = _0x557d96['key']['remoteJid'];
   const {
@@ -30623,7 +30606,7 @@ cmd(["unmute", "unjail"], {
     targetNum: _0x54b467
   } = await _resolveMuteTarget(_0x4c36f0, _0x557d96, _0x47f950);
   if (!_0x23db33) {
-    await sendReply(_0x4c36f0, _0x557d96, 'Usage:\x20' + CONFIG['PREFIX'] + "unmute @user");
+    await sendReply(_0x4c36f0, _0x557d96, 'Usage:\x20' + CONFIG['PREFIX'] + "unjail @user  OR reply  OR " + CONFIG['PREFIX'] + "unjail <number>");
     return;
   }
   let _0x5a107d = _jailedUsers["get"](_0x4cc2b0);
@@ -30679,15 +30662,6 @@ cmd(["unmute", "unjail"], {
   await sendReply(_0x4c36f0, _0x557d96, "🔊 Released @" + _0x54b467 + '.', [_0x137e9a]);
 });
 globalThis["_jailedUsers"] = _jailedUsers;
-// .unmute (unmute a chat) sits in the WHATSAPP menu; .unjail (release a jailed member)
-// stays in the GROUP menu as its own entry with the same handler.
-try {
-  const _unjailEntry = commands.get("unjail");
-  if (_unjailEntry) {
-    aliases.delete("unjail");
-    commands.set("unjail", { ..._unjailEntry, 'desc': "Release a jailed group member — .unjail @user", 'category': "GROUP", 'canonical': "unjail", 'isAlias': false });
-  }
-} catch {}
 cmd(["autodelete", "autodel", "ephemeral"], {
   'desc': 'Toggle\x20disappearing\x20messages:\x20.autodelete\x20off\x20|\x2024h\x20|\x207d\x20|\x2090d',
   'category': 'GROUP',
@@ -35446,7 +35420,7 @@ try {
 const _GROUP_ONLY_CATEGORY = "GROUP";
 try {
   for (const [name, entry] of commands["entries"]()) {
-    if (entry?.["category"] === _GROUP_ONLY_CATEGORY && !entry['__gcWrapped'] && !["gst", "gstatus", "groupstatus", "unmute", "unjail"]["includes"](String(name))) {
+    if (entry?.["category"] === _GROUP_ONLY_CATEGORY && !entry['__gcWrapped'] && !["gst", "gstatus", "groupstatus", "unjail"]["includes"](String(name))) {
       const original = entry["handler"];
       entry["handler"] = async function _gcGuarded(_0x16b6b1, _0xca8f41, _0x2da217) {
         if (!(_0xca8f41["key"]['remoteJid'] || '')["endsWith"]("@g.us")) {
@@ -65245,7 +65219,7 @@ cmd(['unpinchat'], {
 }, async (_upcSock, _upcMsg, _upcArgs) => {
   await __handlePinCommand(_upcSock, _upcMsg, _upcArgs, { 'chat': true, 'unpin': true, 'prefix': CONFIG['PREFIX'] || '.' });
 });
-// ── Chat mute (.mute / .unmutechat) ─────────────────────────────────────────
+// ── Chat mute (.mute / .unmute) ─────────────────────────────────────────
 // Mutes chats on the bot's own WhatsApp: the current DM or group, or a person's DM
 // picked by reply, @mention or number. Default length is Always, like WhatsApp's own menu.
 const __MUTE_UNITS = { 'm': 60000, 'min': 60000, 'h': 3600000, 'hr': 3600000, 'd': 86400000, 'w': 604800000 };
@@ -65295,7 +65269,7 @@ async function __runChatMute(_sock, _msg, _args, _unmute) {
   const { ms, label, rest } = __parseMuteLength(_args);
   const _target = await __resolveMuteChat(_sock, _msg, _unmute ? (_args || []) : rest);
   if (!_target.jid) {
-    await sendReply(_sock, _msg, (_unmute ? "Usage: " + CONFIG['PREFIX'] + "unmutechat [@user | reply | number]" : "Usage: " + CONFIG['PREFIX'] + "mute [@user | reply | number] [8h | 1w | always]") + "\nNo target mutes this chat.");
+    await sendReply(_sock, _msg, (_unmute ? "Usage: " + CONFIG['PREFIX'] + "unmute [@user | reply | number]" : "Usage: " + CONFIG['PREFIX'] + "mute [@user | reply | number] [8h | 1w | always]") + "\nNo target mutes this chat.");
     return;
   }
   const _mod = { 'mute': _unmute ? null : (ms === -1 ? -1 : Date.now() + ms) };
@@ -65324,7 +65298,7 @@ cmd(['mute', 'mutechat'], {
 }, async (_sock, _msg, _args) => {
   await __runChatMute(_sock, _msg, _args, false);
 });
-cmd(['unmutechat'], {
+cmd(['unmute', 'unmutechat'], {
   'desc': "Unmute a chat on the bot's WhatsApp — this DM/group, or reply/@user/number",
   'category': "WHATSAPP",
   'ownerOnly': !![]
