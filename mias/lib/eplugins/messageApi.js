@@ -868,20 +868,6 @@ export function describeStatusAudience(audience) {
   return `_Shared with ${who} (your status privacy: ${audience.privacyLabel || STATUS_PRIVACY_LABELS[audience.privacy] || "My contacts"})._`;
 }
 
-/** Extra line when a big audience is still being sent in batches; "" otherwise. */
-export function describeStatusBatches(result) {
-  const pending = result?.pendingRecipients || 0;
-  if (!pending) return "";
-  return `_Live for the first ${result.firstBatch} now; the other ${pending} get it over the next few minutes (${result.batches - 1} more batches)._`;
-}
-
-/** Message for when the background batches finish. */
-export function describeStatusBatchesDone(r) {
-  if (!r) return "";
-  if (!r.failed) return `_Status delivered to all ${r.total} people._`;
-  return `⚠️ _Status delivered to ${r.firstBatch + r.sent} of ${r.total} people; ${r.failed} could not be reached (${r.failedBatches === 1 ? "1 batch failed and was" : `${r.failedBatches} batches failed and were`} not re-sent)._`;
-}
-
 function statusFingerprint(content) {
   const h = createHash("sha1");
   for (const key of ["text", "caption", "mimetype"]) h.update(`${key}:${content?.[key] ?? ""}|`);
@@ -1152,6 +1138,7 @@ export function describeStatusError(error) {
     case "audience": return `Could not prepare the status audience: ${msg}`;
     case "upload": return `Media upload to WhatsApp failed: ${msg}`;
     case "send": return `WhatsApp send failed: ${msg}`;
+    case "too-large": return `The status is too big to send as one WhatsApp status: ${msg}`;
     case "rejected": return msg;
     case "uncertain": return msg;
     case "duplicate": return msg;
@@ -1162,80 +1149,174 @@ export function describeStatusError(error) {
 const STATUS_PREWARM_BUDGET_MS = 60000;
 const STATUS_PREWARM_CHUNK = 150;
 const STATUS_PREWARM_PARALLEL = 3;
-// Big audiences go out in batches. One stanza for 25,000 people means encrypting for ~40,000 devices while
-// holding Baileys' send lock (minutes, and a huge stanza). In batches, the first one confirms in seconds,
-// replies and reactions get through between batches, and everyone still gets the status exactly once.
-const STATUS_BATCH_SIZE = 1000;
-const statusBatchSize = (opts) => {
-  const v = Number.isFinite(opts?.batchSize) ? opts.batchSize : Number(process.env.MIAS_STATUS_BATCH_SIZE);
-  return v > 0 ? Math.floor(v) : STATUS_BATCH_SIZE;
-};
-const newStatusMessageId = () => "3EB0" + randomBytes(18).toString("hex").toUpperCase();
+// Bigger audiences get more time to look up devices, but the lookup stays under Baileys' 5-minute device cache
+// (DEFAULT_CACHE_TTLS.USER_DEVICES), so the devices it found are still cached when the status is sent.
+const STATUS_PREWARM_MS_PER_RECIPIENT = 6;
+const STATUS_PREWARM_MAX_BUDGET_MS = 240000;
 
-/** Split the audience: the first batch (with the owner's own number, so the phone shows the status) and the rest. */
-export function splitStatusAudience(sock, jids, size) {
-  const own = new Set([statusUserJid(sock?.user?.id), statusUserJid(sock?.user?.lid)].filter(Boolean));
-  const self = jids.filter((j) => own.has(j));
-  const others = jids.filter((j) => !own.has(j));
-  if (others.length <= size) return { first: jids, rest: [], selfCount: self.length };
-  const rest = [];
-  for (let i = size; i < others.length; i += size) rest.push(others.slice(i, i + size));
-  return { first: [...others.slice(0, size), ...self], rest, selfCount: self.length };
+/** Time allowed for the device lookup before a post, by audience size (opts.prewarmMs overrides). */
+export function statusPrewarmBudget(recipients, opts = {}) {
+  if (Number.isFinite(opts.prewarmMs)) return opts.prewarmMs;
+  const n = Math.max(0, Number(recipients) || 0);
+  return Math.min(STATUS_PREWARM_MAX_BUDGET_MS, Math.max(STATUS_PREWARM_BUDGET_MS, n * STATUS_PREWARM_MS_PER_RECIPIENT));
+}
+
+// ── One status, one publication, whatever the audience size ──
+// A status is ONE message (one id, one upload) sent as ONE stanza to status@broadcast. Baileys encrypts the
+// content once with the status sender key and adds, for every device in statusJidList, that sender key
+// encrypted for that device. WhatsApp's server then delivers it to exactly those devices. The audience is
+// never split into several posts: that would make several statuses with different ids.
+// The cost of a big audience is the size of that one stanza. WhatsApp's transport (Noise) puts the frame
+// length in 3 bytes, so one frame holds at most 16,777,215 bytes, and Baileys does not check this: a bigger
+// stanza would go out with a wrong length and be corrupted. So the size is estimated before sending (and a
+// guard on the socket refuses any frame over the limit), and an audience that cannot fit is refused with a
+// clear message. Nobody is dropped to make it fit.
+export const NOISE_FRAME_MAX_BYTES = 0xffffff;
+// Measured with the installed fork's own Signal code and binary encoder: a per-device entry
+// (<to jid><enc type="pkmsg"/></to> carrying the sender key) is ~277 bytes; 300 leaves a margin.
+const STATUS_BYTES_PER_DEVICE = 300;
+// Room for the stanza itself, the content encrypted once (text, caption, media keys and thumbnail),
+// the device identity and the Noise overhead.
+const STATUS_FRAME_RESERVE_BYTES = 512 * 1024;
+// For people whose devices could not be looked up in time: assume this many devices each, or the average seen.
+const STATUS_DEFAULT_DEVICES_PER_USER = 2;
+// Waiting for the send itself: the command stops waiting after this (the send keeps going, see "uncertain").
+const STATUS_SEND_MS_PER_RECIPIENT = 3;
+const STATUS_SEND_MAX_WAIT_MS = 300000;
+
+const envNumber = (name) => {
+  const v = Number(process.env[name]);
+  return Number.isFinite(v) && v > 0 ? v : undefined;
+};
+
+/** The audience without exact duplicates (same JID twice). Order kept; nothing else is removed or changed. */
+export function uniqueStatusRecipients(jids) {
+  const seen = new Set();
+  const out = [];
+  let duplicates = 0;
+  for (const j of Array.isArray(jids) ? jids : []) {
+    const k = String(j || "");
+    if (!k) continue;
+    if (seen.has(k)) { duplicates++; continue; }
+    seen.add(k);
+    out.push(k);
+  }
+  return { jids: out, duplicates };
 }
 
 /**
- * Send the remaining batches in the background, one after another, after the first batch was confirmed.
- * Each batch is the same status (same uploaded media) with its own message id, and each person is in exactly
- * one batch, so nobody gets it twice. A failed batch is logged and skipped, never re-sent.
+ * Estimated size in bytes of the one status stanza:
+ *   devices          devices found by the lookup
+ *   unresolvedUsers  people whose devices were not looked up (each counted at the average seen, at least 1)
+ *   contentBytes     rough size of the content (text, caption)
  */
-async function sendRemainingStatusBatches(sock, message, batches, opts = {}) {
-  const t0 = Date.now();
-  let sent = 0, failed = 0, failedBatches = 0;
-  const ids = [];
-  for (let i = 0; i < batches.length; i++) {
-    const batch = batches[i];
-    try {
-      if (opts.prewarm !== false) await prewarmStatusRecipients(sock, batch, 30000);
-      const messageId = newStatusMessageId();
-      await withStatusTimeout(Promise.resolve(sock.relayMessage(STATUS_JID, message, { messageId, statusJidList: batch, additionalAttributes: {} })), opts.sendTimeoutMs || STATUS_SEND_TIMEOUT_MS, "status batch");
-      ids.push(messageId);
-      sent += batch.length;
-    } catch (e) {
-      failed += batch.length;
-      failedBatches++;
-      console.warn(`[status] batch ${i + 2}/${batches.length + 1} (${batch.length} people) failed, not re-sent:`, e?.message || e);
-    }
-    if ((i + 1) % 5 === 0 || i === batches.length - 1) console.log(`[status] batches: ${i + 2}/${batches.length + 1} done, ${Math.round((Date.now() - t0) / 1000)}s`);
-    if (opts.gapMs !== 0) await sleep(opts.gapMs || 300);
+export function estimateStatusStanzaBytes({ devices = 0, resolvedUsers = 0, unresolvedUsers = 0, contentBytes = 0 } = {}) {
+  const perDevice = envNumber("MIAS_STATUS_BYTES_PER_DEVICE") || STATUS_BYTES_PER_DEVICE;
+  const avg = resolvedUsers > 0 && devices > 0 ? Math.max(1, devices / resolvedUsers) : STATUS_DEFAULT_DEVICES_PER_USER;
+  const estimatedDevices = devices + Math.ceil(unresolvedUsers * avg);
+  return { bytes: STATUS_FRAME_RESERVE_BYTES + contentBytes + estimatedDevices * perDevice, estimatedDevices, perDevice };
+}
+
+/** Largest stanza a status may be (env MIAS_STATUS_MAX_FRAME_BYTES may lower it, never raise it past the frame limit). */
+export function statusFrameLimit() {
+  return Math.min(NOISE_FRAME_MAX_BYTES, envNumber("MIAS_STATUS_MAX_FRAME_BYTES") || NOISE_FRAME_MAX_BYTES);
+}
+
+function statusContentBytes(content) {
+  let n = 0;
+  for (const k of ["text", "caption"]) if (typeof content?.[k] === "string") n += Buffer.byteLength(content[k]);
+  // media: url, keys, hashes and thumbnail travel inside the encrypted content
+  if (content?.image || content?.video || content?.audio) n += 64 * 1024;
+  return n;
+}
+
+/** Throws StatusPostError "too-large" when the full audience cannot fit in one WhatsApp frame. */
+export function checkStatusFrameBudget(info, recipients) {
+  const est = estimateStatusStanzaBytes(info);
+  const limit = statusFrameLimit();
+  if (est.bytes > limit) {
+    const mb = (x) => (x / 1048576).toFixed(1);
+    throw new StatusPostError(
+      "too-large",
+      `this status would go to ${recipients} people on about ${est.estimatedDevices} devices. As one WhatsApp status that is about ${mb(est.bytes)} MB, and WhatsApp's connection carries at most ${mb(limit)} MB in one message, so it cannot be sent safely. It was NOT split into several statuses and nobody was left out: nothing was posted. Narrow your status privacy (for example "Only share with...") to post it.`,
+      { estimate: est, limit },
+    );
   }
-  return { sent, failed, failedBatches, ids, ms: Date.now() - t0 };
+  return { ...est, limit };
+}
+
+/**
+ * Guard on the WebSocket: refuses to send any frame bigger than WhatsApp's 3-byte frame length allows,
+ * instead of letting Baileys send it with a wrapped (corrupt) length. Normal frames are untouched.
+ * Installed once per connection; returns true when the guard is (already) in place.
+ */
+export function installStatusFrameGuard(sock) {
+  const raw = sock?.ws?.socket;
+  if (!raw || typeof raw.send !== "function") return false;
+  if (raw.__miasFrameGuard) return true;
+  const original = raw.send;
+  raw.send = function guardedSend(data, ...rest) {
+    const len = Number(data?.byteLength ?? data?.length ?? 0);
+    if (len - 3 > NOISE_FRAME_MAX_BYTES) {
+      const error = new Error(`refused to send a ${len}-byte frame: WhatsApp's connection carries at most ${NOISE_FRAME_MAX_BYTES} bytes in one frame, so it would arrive corrupted`);
+      error.code = "MIAS_FRAME_TOO_LARGE";
+      const cb = rest.find((x) => typeof x === "function");
+      if (cb) { cb(error); return undefined; }
+      throw error;
+    }
+    return original.call(this, data, ...rest);
+  };
+  Object.defineProperty(raw, "__miasFrameGuard", { value: true, enumerable: false });
+  return true;
+}
+
+/** How long the command waits for the send before reporting "still processing" (the send keeps going). */
+export function statusSendWait(recipients, opts = {}) {
+  if (Number.isFinite(opts.sendTimeoutMs)) return opts.sendTimeoutMs;
+  const env = envNumber("MIAS_STATUS_SEND_TIMEOUT_MS");
+  if (env) return env;
+  const n = Math.max(0, Number(recipients) || 0);
+  return Math.min(STATUS_SEND_MAX_WAIT_MS, STATUS_SEND_TIMEOUT_MS + n * STATUS_SEND_MS_PER_RECIPIENT);
+}
+
+/** How long a late WhatsApp confirmation is still listened for, counted from when the send finished. */
+export function statusLateAckWindow(recipients) {
+  const n = Math.max(0, Number(recipients) || 0);
+  return Math.max(STATUS_LATE_ACK_WINDOW_MS, n * 30);
 }
 
 /**
  * Look up every recipient's devices and set up missing encryption sessions BEFORE the status is sent.
  * Baileys otherwise does all of this inside sendMessage while holding the key-store lock that replies and
- * reactions also need, so with a few hundred contacts every other send (including the ✅ reaction) waited
- * minutes behind it. Done here, outside that lock, the send itself only has to encrypt. Never throws:
- * whatever is not ready in time is simply done by Baileys during the send, as before.
+ * reactions also need. Done here, outside that lock, in chunks of 150 (3 at a time), the send itself only has
+ * to encrypt. This only prepares: it never sends anything and never changes the audience. Never throws:
+ * whatever is not ready in time is done by Baileys during the send, as before.
+ * Returns { devices, resolvedUsers, unresolvedUsers, sessionsChecked, ms, skipped }.
  */
 export async function prewarmStatusRecipients(sock, jids, budgetMs = STATUS_PREWARM_BUDGET_MS) {
   const t0 = Date.now();
   const left = () => budgetMs - (Date.now() - t0);
-  const out = { devices: 0, sessionsChecked: 0, ms: 0, skipped: false };
+  const list = Array.isArray(jids) ? jids : [];
+  const out = { devices: 0, resolvedUsers: 0, unresolvedUsers: list.length, sessionsChecked: 0, ms: 0, skipped: false };
   if (typeof sock?.getUSyncDevices !== "function") { out.skipped = true; return out; }
   const deviceJids = [];
   try {
-    // a few lookups at a time: much faster for big audiences, still gentle on WhatsApp
     const parts = [];
-    for (let i = 0; i < jids.length; i += STATUS_PREWARM_CHUNK) parts.push(jids.slice(i, i + STATUS_PREWARM_CHUNK));
+    for (let i = 0; i < list.length; i += STATUS_PREWARM_CHUNK) parts.push(list.slice(i, i + STATUS_PREWARM_CHUNK));
     for (let i = 0; i < parts.length && left() > 0; i += STATUS_PREWARM_PARALLEL) {
-      const results = await Promise.all(parts.slice(i, i + STATUS_PREWARM_PARALLEL).map((part) =>
-        withStatusTimeout(Promise.resolve(sock.getUSyncDevices(part, true, false)), Math.max(1, Math.min(30000, left())), "device lookup").catch((e) => {
-          console.warn("[status] device lookup skipped:", e?.message || e);
-          return [];
-        })));
-      for (const devs of results) for (const d of devs || []) if (d?.jid && d.device !== 99) deviceJids.push(d.jid);
+      const group = parts.slice(i, i + STATUS_PREWARM_PARALLEL);
+      const results = await Promise.all(group.map((part) =>
+        withStatusTimeout(Promise.resolve(sock.getUSyncDevices(part, true, false)), Math.max(1, Math.min(30000, left())), "device lookup").then(
+          (devs) => ({ ok: true, devs }),
+          (e) => { console.warn("[status] device lookup skipped:", e?.message || e); return { ok: false, devs: [] }; },
+        )));
+      results.forEach((r, k) => {
+        if (!r.ok) return;
+        out.resolvedUsers += group[k].length;
+        for (const d of r.devs || []) if (d?.jid && d.device !== 99) deviceJids.push(d.jid);
+      });
     }
+    out.unresolvedUsers = list.length - out.resolvedUsers;
     out.devices = deviceJids.length;
     if (typeof sock.assertSessions === "function") {
       for (let i = 0; i < deviceJids.length && left() > 0; i += STATUS_PREWARM_CHUNK) {
@@ -1254,19 +1335,21 @@ export async function prewarmStatusRecipients(sock, jids, budgetMs = STATUS_PREW
 }
 
 /**
- * Post one status. It is sent exactly once: a slow or failed send is never retried, and never
- * re-sent without its audience. Resolves after WhatsApp's server ack; throws StatusPostError with
- * stage "audience" | "upload" | "send" | "rejected" | "uncertain" | "duplicate".
- *   opts.statusJidList  recipients (from buildStatusAudience, which follows the owner's status privacy)
+ * Post one status: ONE message id, ONE media upload, ONE send to status@broadcast with the complete audience.
+ * It is sent exactly once: a slow or failed send is never retried, never re-sent with a new id, and never
+ * re-sent without its audience, and the audience is never split into several statuses. Resolves after
+ * WhatsApp's server ack; throws StatusPostError with stage
+ * "audience" | "upload" | "send" | "too-large" | "rejected" | "uncertain" | "duplicate".
+ *   opts.statusJidList  recipients (from buildStatusAudience, which follows the owner's status privacy);
+ *                       passed to WhatsApp unchanged (only exact duplicate JIDs are removed)
  *   opts.onSlow()       called once if the post is still running after opts.slowAfterMs
  *   opts.onLate(result) for an "uncertain" post: called if WhatsApp's ack arrives later
  */
 export async function publishStatus(sock, content, opts = {}) {
-  const fullJidList = Array.isArray(opts.statusJidList) ? opts.statusJidList : [];
-  if (!fullJidList.length) throw new StatusPostError("audience", "the status has no recipients. Nothing was posted.");
-  const { first: statusJidList, rest: restBatches, selfCount } = splitStatusAudience(sock, fullJidList, statusBatchSize(opts));
-  const firstPeople = statusJidList.length - selfCount;
-  const restCount = restBatches.reduce((n, b) => n + b.length, 0);
+  const { jids: statusJidList, duplicates } = uniqueStatusRecipients(opts.statusJidList);
+  if (!statusJidList.length) throw new StatusPostError("audience", "the status has no recipients. Nothing was posted.");
+  if (duplicates) console.log(`[status] ${duplicates} repeated recipient ${duplicates === 1 ? "entry" : "entries"} listed once`);
+  const recipients = statusJidList.length;
   if (typeof sock?.sendMessage !== "function") throw new StatusPostError("send", "this WhatsApp connection cannot send messages.");
   const ws = sock?.ws;
   if (typeof ws?.on !== "function") throw new StatusPostError("send", "this WhatsApp connection gives no server acknowledgement, so the status cannot be confirmed. Nothing was posted.");
@@ -1292,15 +1375,17 @@ export async function publishStatus(sock, content, opts = {}) {
   ws.on("CB:ack,class:message", onAck);
 
   let keepListening = false;
-  let keepFingerprint = false;
   let cleanupMedia = async () => {};
   const slowMs = Number.isFinite(opts.slowAfterMs) ? opts.slowAfterMs : STATUS_SLOW_NOTICE_MS;
   const slowTimer = typeof opts.onSlow === "function" ? setTimeout(() => { Promise.resolve().then(opts.onSlow).catch(() => {}); }, slowMs) : null;
   try {
     let sent;
-    const prepared = opts.useDisk === false ? { content, cleanup: async () => {} } : await prepareStatusMedia(content, opts.prepare || {});
-    cleanupMedia = prepared.cleanup;
+    let prep = null;
     const sendError = (error) => {
+      if (error instanceof StatusPostError) return error;
+      if (error?.code === "MIAS_FRAME_TOO_LARGE" || error?.cause?.code === "MIAS_FRAME_TOO_LARGE") {
+        return new StatusPostError("too-large", `the status for ${recipients} people is too big for one WhatsApp message, so it was refused before sending (${String(error?.message || error)}). It was not split and nobody was left out: nothing was posted.`, { cause: error });
+      }
       const stage = UPLOAD_ERROR.test(String(error?.message || error)) && (content.image || content.video || content.audio) ? "upload" : "send";
       return new StatusPostError(stage, String(error?.message || error), { cause: error });
     };
@@ -1309,39 +1394,27 @@ export async function publishStatus(sock, content, opts = {}) {
       if (attrs?.error) {
         throw new StatusPostError("rejected", `WhatsApp rejected the status (error ${attrs.error}).`, { id, ack: attrs });
       }
-      startRest(sentMsg);
-      return { ...sentMsg, key: sentMsg.key, id, recipients: fullJidList.length, firstBatch: firstPeople, pendingRecipients: restCount, batches: restBatches.length + 1, serverAck: true, ack: attrs };
-    };
-    // After the first batch is confirmed, the rest go out in the background; a repeat post of the same
-    // status stays blocked until they are done.
-    let restStarted = false;
-    const startRest = (sentMsg) => {
-      if (restStarted || !restBatches.length || !sentMsg?.message) return;
-      restStarted = true;
-      keepFingerprint = true;
-      console.log(`[status] first ${firstPeople} confirmed; sending to the other ${restCount} in ${restBatches.length} batches`);
-      sendRemainingStatusBatches(sock, sentMsg.message, restBatches, opts)
-        .then((r) => {
-          console.log(`[status] all batches done: ${r.sent} sent, ${r.failed} failed (${Math.round(r.ms / 1000)}s)`);
-          if (typeof opts.onBatchesDone === "function") return opts.onBatchesDone({ ...r, total: firstPeople + restCount, firstBatch: firstPeople });
-        })
-        .catch((e) => console.warn("[status] batch sending stopped:", e?.message || e))
-        .finally(() => inflight.delete(fp));
+      return { ...sentMsg, key: sentMsg.key, id, recipients, devices: prep?.devices, serverAck: true, ack: attrs };
     };
     const reportLate = (result) => {
       if (typeof opts.onLate === "function") Promise.resolve().then(() => opts.onLate(result)).catch(() => {});
     };
     // Keep the ack listener alive for a late confirmation instead of re-sending (the stanza goes out once).
+    const lateWindow = statusLateAckWindow(recipients);
     let lateTimer = null;
     const finishLate = () => {
       if (lateTimer) clearTimeout(lateTimer);
+      lateTimer = null;
       waiting = null;
       off();
-      if (!keepFingerprint) inflight.delete(fp);
+      inflight.delete(fp);
     };
+    // (Re)starts the late window; called when the command stops waiting and again when the send finishes,
+    // so a long send for a big audience never outlives the ack listener.
     const keepWaitingLate = () => {
       keepListening = true;
-      lateTimer = setTimeout(finishLate, STATUS_LATE_ACK_WINDOW_MS);
+      if (lateTimer) clearTimeout(lateTimer);
+      lateTimer = setTimeout(finishLate, lateWindow);
       if (typeof lateTimer?.unref === "function") lateTimer.unref();
     };
     const listenForLateAck = (sentMsg) => {
@@ -1356,12 +1429,26 @@ export async function publishStatus(sock, content, opts = {}) {
       waiting = { id: lateId, resolve: onLateAck };
     };
 
-    const envSend = Number(process.env.MIAS_STATUS_SEND_TIMEOUT_MS);
-    const sendTimeout = Number.isFinite(opts.sendTimeoutMs) ? opts.sendTimeoutMs : (envSend > 0 ? envSend : STATUS_SEND_TIMEOUT_MS);
+    // 1. Prepare the recipients (device lookup + sessions, chunked, outside Baileys' send lock). Only preparation:
+    //    nothing is sent and the audience is not changed.
     if (opts.prewarm !== false) {
-      const pw = await prewarmStatusRecipients(sock, statusJidList, Number.isFinite(opts.prewarmMs) ? opts.prewarmMs : STATUS_PREWARM_BUDGET_MS);
-      if (!pw.skipped) console.log(`[status] recipients ready: ${statusJidList.length}${restCount ? ` of ${fullJidList.length}` : ""} people, ${pw.devices} devices (${pw.ms}ms)`);
+      prep = await prewarmStatusRecipients(sock, statusJidList, statusPrewarmBudget(recipients, opts));
+      if (!prep.skipped) console.log(`[status] recipients ready: ${recipients} people, ${prep.devices} devices${prep.unresolvedUsers ? ` (${prep.unresolvedUsers} people not looked up in time, Baileys looks them up during the send)` : ""} (${prep.ms}ms)`);
     }
+    // 2. Make sure the whole audience fits in one WhatsApp frame; refuse clearly if not (never split, never drop).
+    if (opts.frameCheck !== false) {
+      const info = prep && !prep.skipped
+        ? { devices: prep.devices, resolvedUsers: prep.resolvedUsers, unresolvedUsers: prep.unresolvedUsers }
+        : { devices: 0, resolvedUsers: 0, unresolvedUsers: recipients };
+      const budget = checkStatusFrameBudget({ ...info, contentBytes: statusContentBytes(content) }, recipients);
+      console.log(`[status] one stanza for ${recipients} people: ~${budget.estimatedDevices} devices, ~${Math.round(budget.bytes / 1024)} KB of ${Math.round(budget.limit / 1024)} KB`);
+    }
+    installStatusFrameGuard(sock);
+
+    // 3. One upload, one message, one send with the complete audience.
+    const prepared = opts.useDisk === false ? { content, cleanup: async () => {} } : await prepareStatusMedia(content, opts.prepare || {});
+    cleanupMedia = prepared.cleanup;
+    const sendTimeout = statusSendWait(recipients, opts);
     let sendPromise;
     const sendStartedAt = Date.now();
     try {
@@ -1376,8 +1463,8 @@ export async function publishStatus(sock, content, opts = {}) {
       throw sendError(error);
     }
     if (sent === SEND_STILL_RUNNING) {
-      // WhatsApp/Baileys is still working on the send (often queued behind an app-state sync, or encrypting for
-      // a large audience). Stop waiting so the command can finish; the same send keeps running and is never
+      // WhatsApp/Baileys is still working on the send (encrypting for a large audience, or queued behind an
+      // app-state sync). Stop waiting so the command can finish; the same send keeps running and is never
       // repeated. Temp media files are removed only once it settles, so the upload is not cut off.
       const pendingCleanup = cleanupMedia;
       cleanupMedia = async () => {};
@@ -1389,6 +1476,7 @@ export async function publishStatus(sock, content, opts = {}) {
             reportLate({ ok: false, error: new StatusPostError("send", "WhatsApp did not take the status (no message was created). Nothing was posted.") });
             return;
           }
+          keepWaitingLate();
           listenForLateAck(lateSent);
         },
         (error) => {
@@ -1396,10 +1484,10 @@ export async function publishStatus(sock, content, opts = {}) {
           reportLate({ ok: false, error: sendError(error) });
         },
       ).finally(() => pendingCleanup().catch(() => {}));
-      console.warn(`[status] send still running after ${Math.round(sendTimeout / 1000)}s; no longer blocking the command`);
-      throw new StatusPostError("uncertain", `WhatsApp is still processing the status. It was sent once and will not be sent again automatically, so check your status before posting it again.`, { stillSending: true });
+      console.warn(`[status] send to ${recipients} people still running after ${Math.round(sendTimeout / 1000)}s; no longer blocking the command`);
+      throw new StatusPostError("uncertain", `WhatsApp is still processing the status for ${recipients} ${recipients === 1 ? "person" : "people"}. It is one status, sent once, and will not be sent again automatically; you will get a message when WhatsApp confirms it. Check your status before posting it again.`, { stillSending: true, recipients });
     }
-    console.log(`[status] sent to WhatsApp in ${Date.now() - sendStartedAt}ms, waiting for confirmation`);
+    console.log(`[status] sent to WhatsApp in ${Date.now() - sendStartedAt}ms (${recipients} people, one stanza), waiting for confirmation`);
     // The upload is done once sendMessage returns: the temp files are no longer needed.
     await cleanupMedia();
     const id = sent?.key?.id;
@@ -1423,7 +1511,7 @@ export async function publishStatus(sock, content, opts = {}) {
     await cleanupMedia();
     if (!keepListening) {
       off();
-      if (!keepFingerprint) inflight.delete(fp);
+      inflight.delete(fp);
     }
   }
 }
@@ -1762,8 +1850,7 @@ export function createMessage({ sock, msg, session, text, host = {}, textFilter 
         const sent = await publishStatus(sock, content, {
           statusJidList: audience.jids,
           onSlow: jid ? () => notify(`_Still posting your status to ${audience.recipients} ${audience.recipients === 1 ? "person" : "people"} (your status privacy: ${audience.privacyLabel}). Please wait._`) : undefined,
-          onLate: jid ? (r) => notify(r.ok ? [`_Status updated successfully._`, describeStatusAudience(audience), describeStatusBatches(r.value)].filter(Boolean).join("\n") : `❌ ${describeStatusError(r.error)}`) : undefined,
-          onBatchesDone: jid ? (r) => notify(describeStatusBatchesDone(r)) : undefined,
+          onLate: jid ? (r) => notify(r.ok ? [`_Status updated successfully._`, describeStatusAudience(audience)].filter(Boolean).join("\n") : `❌ ${describeStatusError(r.error)}`) : undefined,
         });
         return { ...sent, audience };
       } catch (error) {
@@ -1790,6 +1877,7 @@ export function createMessage({ sock, msg, session, text, host = {}, textFilter 
       ? baileys.generateWAMessageFromContent("status@broadcast", protoCopy(baileys, inner), { userJid: sock.user.id })
       : null;
     if (!built) throw new Error("setStatus is not available: the Baileys helpers were not provided.");
+    installStatusFrameGuard(sock);
     await sock.relayMessage("status@broadcast", built.message, {
       messageId: built.key.id,
       additionalAttributes: {},

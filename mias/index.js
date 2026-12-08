@@ -39789,7 +39789,7 @@ cmd(["scstatus", "schedulestatus"], {
   // used for the contact modes; people the bot merely saw in chats or groups never get your status.
   let _statusAudience = null;
   let _statusResult = null;
-  const _statusDone = () => ['_Status updated successfully._', _statusAudience ? statusApi.describeStatusAudience(_statusAudience) : '', statusApi.describeStatusBatches(_statusResult)].filter(Boolean).join('\n');
+  const _statusDone = () => ['_Status updated successfully._', _statusAudience ? statusApi.describeStatusAudience(_statusAudience) : ''].filter(Boolean).join('\n');
   const _postStatus = async (payload) => {
     const audience = await statusApi.buildStatusAudience(_sock);
     _statusAudience = audience;
@@ -39805,7 +39805,6 @@ cmd(["scstatus", "schedulestatus"], {
           await sendReply(_sock, _msg, '❌ Failed to post status: ' + statusApi.describeStatusError(r.error)).catch(() => {});
         }
       },
-      onBatchesDone: (r) => sendReply(_sock, _msg, statusApi.describeStatusBatchesDone(r)).catch(() => {}),
     });
     return _statusResult;
   };

@@ -1,0 +1,336 @@
+// One status = one publication: one message id, one send to status@broadcast with the complete,
+// privacy-filtered audience, whatever the audience size. No real status is ever posted: every socket
+// here is a double. The per-device size used by the frame check is verified against the installed
+// Baileys fork's own Signal and binary-encoding code.
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { EventEmitter } from "node:events";
+import { readStatusMedia, installFakeFfmpeg } from "./helpers/statusMedia.mjs";
+import { installAppState } from "./helpers/appStateFake.mjs";
+import {
+  buildStatusAudience, publishStatus, StatusPostError, _resetAddressBooksForTests,
+  estimateStatusStanzaBytes, checkStatusFrameBudget, installStatusFrameGuard, uniqueStatusRecipients,
+  statusSendWait, statusPrewarmBudget, NOISE_FRAME_MAX_BYTES, describeStatusError,
+} from "../lib/eplugins/messageApi.js";
+import * as miasState from "../lib/eplugins/miasState.js";
+
+installFakeFfmpeg();
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "mias-single-"));
+process.env.STATUS_ADDRESS_BOOK_FILE = path.join(tmp, "book.json");
+process.env.STATUS_PRIVACY_FILE = path.join(tmp, "privacy.json");
+process.env.STATUS_PRIVACY_EVENT_WAIT_MS = "100";
+process.env.STATUS_SCHEDULE_FILE = path.join(tmp, "status-schedules.json");
+
+const pn = (i) => `${2340000000 + i}@s.whatsapp.net`;
+const lid = (i) => `${9100000000 + i}@lid`;
+// deterministic device count per person: 1 or 2 (average 1.5)
+const devicesOf = (jid) => (Number(String(jid).split("@")[0].slice(-1)) % 2 === 0 ? 2 : 1);
+
+const privacyNode = (lists) => ({
+  tag: "iq", attrs: {},
+  content: [{ tag: "privacy", attrs: {}, content: lists.map(({ type, isDefault, users = [] }) => ({ tag: "list", attrs: { type, ...(isDefault ? { default: "true" } : {}) }, content: users.map((jid) => ({ tag: "user", attrs: { jid } })) })) }],
+});
+
+/**
+ * Socket double: records every status send and relay, answers device lookups like Baileys' getUSyncDevices
+ * (1-2 devices per person), and acks each status on sock.ws like WhatsApp's server.
+ */
+function fakeSock({ privacy = [{ type: "contacts", isDefault: true }], contacts = {}, lidPairs = {}, ack = "ok", sendDelay = 0, sendError = null, devices = devicesOf, noDeviceLookup = false } = {}) {
+  _resetAddressBooksForTests();
+  fs.rmSync(process.env.STATUS_ADDRESS_BOOK_FILE, { force: true });
+  fs.rmSync(process.env.STATUS_PRIVACY_FILE, { force: true });
+  const ws = new EventEmitter();
+  const sends = [];
+  const relays = [];
+  const lookups = [];
+  const sessions = [];
+  let n = 0;
+  const s = {
+    user: { id: "123:4@s.whatsapp.net" },
+    ws, ev: new EventEmitter(),
+    store: { contacts: {} },
+    groupFetchAllParticipating: async () => ({}),
+    query: async () => privacyNode(privacy),
+    signalRepository: { lidMapping: {
+      getLIDsForPNs: async (pns) => pns.filter((p) => lidPairs[p]).map((p) => ({ pn: p, lid: lidPairs[p] })),
+      getPNsForLIDs: async (lids) => lids.map((l) => [l, Object.keys(lidPairs).find((k) => lidPairs[k] === l)]).filter(([, p]) => p).map(([l, p]) => ({ lid: l, pn: p })),
+    } },
+    relayMessage: async (...a) => { relays.push(a); },
+    assertSessions: async (jids) => { sessions.push(jids.length); return true; },
+    sendMessage: async (jid, content, opts = {}) => {
+      if (jid !== "status@broadcast") return { key: { id: `R${++n}` } };
+      const id = `3EB0STATUS${++n}`;
+      sends.push({ jid, content: readStatusMedia(content), opts, id });
+      if (sendDelay) await new Promise((r) => setTimeout(r, sendDelay));
+      if (sendError) throw sendError;
+      if (ack !== "none") setTimeout(() => ws.emit("CB:ack,class:message", { attrs: { id, class: "message", ...(ack === "ok" ? {} : { error: ack }) } }), 2);
+      return { key: { id, remoteJid: jid, fromMe: true } };
+    },
+  };
+  if (!noDeviceLookup) {
+    s.getUSyncDevices = async (jids) => {
+      lookups.push([...jids]);
+      const out = [];
+      for (const j of jids) for (let d = 0; d < devices(j); d++) out.push({ user: j.split("@")[0], device: d, jid: j.replace("@", d ? `:${d}@` : "@") });
+      return out;
+    };
+  }
+  installAppState(s, { contacts: Object.entries(contacts).map(([id, c]) => ({ id, ...c })) });
+  return { sock: s, sends, relays, lookups, sessions, ackLater: (id) => ws.emit("CB:ack,class:message", { attrs: { id, class: "message" } }) };
+}
+
+const audienceOf = (n, from = 0) => Array.from({ length: n }, (_, i) => pn(from + i));
+
+for (const [size, devices] of [[3, devicesOf], [1001, devicesOf], [25655, devicesOf], [50000, () => 1]]) {
+  test(`${size} recipients: exactly one status publication, one message id, every recipient included`, { timeout: 120000 }, async () => {
+    const f = fakeSock({ devices });
+    const jids = audienceOf(size);
+    const r = await publishStatus(f.sock, { text: `hello ${size}` }, { statusJidList: jids });
+    assert.equal(f.sends.length, 1, "one sendMessage to status@broadcast");
+    assert.equal(f.relays.length, 0, "no extra relayed publications");
+    assert.equal(f.sends[0].jid, "status@broadcast");
+    assert.equal(r.id, f.sends[0].id);
+    assert.equal(r.serverAck, true);
+    assert.equal(r.recipients, size);
+    assert.deepEqual(f.sends[0].opts.statusJidList, jids, "the complete audience, unchanged and in order");
+    assert.equal(f.sends[0].opts.messageId, undefined, "Baileys makes the one id; no id is pre-made per group");
+    // recipient preparation is chunked internally (150 people per lookup), covering everyone exactly once
+    assert.ok(f.lookups.every((l) => l.length <= 150));
+    assert.equal(f.lookups.flat().length, size);
+    assert.equal(new Set(f.lookups.flat()).size, size);
+  });
+}
+
+test("a 60,000-person audience that cannot fit in one WhatsApp frame is refused: nothing sent, nobody dropped, no split", { timeout: 120000 }, async () => {
+  const f = fakeSock({ devices: () => 2 });
+  const jids = audienceOf(60000);
+  await assert.rejects(publishStatus(f.sock, { text: "too many" }, { statusJidList: jids }), (e) => {
+    assert.ok(e instanceof StatusPostError);
+    assert.equal(e.stage, "too-large");
+    assert.match(e.message, /60000 people on about 120000 devices/);
+    assert.match(e.message, /NOT split into several statuses and nobody was left out: nothing was posted/);
+    assert.match(describeStatusError(e), /too big to send as one WhatsApp status/);
+    return true;
+  });
+  assert.equal(f.sends.length, 0);
+  assert.equal(f.relays.length, 0);
+  // and the lock is released: a smaller audience can post right after
+  await publishStatus(f.sock, { text: "too many" }, { statusJidList: jids.slice(0, 500) });
+  assert.equal(f.sends.length, 1);
+});
+
+test("people whose devices could not be looked up are still counted (at the average seen) and never removed", async () => {
+  const f = fakeSock({ noDeviceLookup: true });
+  const jids = audienceOf(2000);
+  await publishStatus(f.sock, { text: "no lookup" }, { statusJidList: jids });
+  assert.equal(f.sends.length, 1);
+  assert.deepEqual(f.sends[0].opts.statusJidList, jids);
+  const est = estimateStatusStanzaBytes({ devices: 3000, resolvedUsers: 2000, unresolvedUsers: 1000 });
+  assert.equal(est.estimatedDevices, 4500, "1000 unresolved people at 1.5 devices each");
+});
+
+test("frame budget: estimate grows with devices and stops at WhatsApp's 3-byte frame length", () => {
+  assert.equal(NOISE_FRAME_MAX_BYTES, 16777215);
+  const ok = checkStatusFrameBudget({ devices: 41000, resolvedUsers: 25655 }, 25655);
+  assert.ok(ok.bytes < ok.limit);
+  assert.throws(() => checkStatusFrameBudget({ devices: 60000, resolvedUsers: 30000 }, 30000), (e) => e.stage === "too-large");
+});
+
+test("frame guard refuses a frame too long for the 3-byte length instead of sending it corrupted; normal frames pass", () => {
+  const sent = [];
+  const sock = { ws: { socket: { send(data, cb) { sent.push(data.length ?? data.byteLength); cb?.(); } } } };
+  assert.equal(installStatusFrameGuard(sock), true);
+  assert.equal(installStatusFrameGuard(sock), true, "installed once");
+  let err = null;
+  sock.ws.socket.send(Buffer.alloc(1024), (e) => { err = e; });
+  assert.equal(err ?? null, null);
+  sock.ws.socket.send({ byteLength: NOISE_FRAME_MAX_BYTES + 4 }, (e) => { err = e; });
+  assert.equal(err?.code, "MIAS_FRAME_TOO_LARGE");
+  assert.deepEqual(sent, [1024], "the oversized frame never reached the socket");
+  assert.throws(() => sock.ws.socket.send({ byteLength: NOISE_FRAME_MAX_BYTES + 100 }), /MIAS|at most/);
+  assert.equal(installStatusFrameGuard({}), false, "no socket yet: nothing installed, nothing breaks");
+});
+
+test("a send refused by the frame guard is reported as too large, once, never retried", async () => {
+  const f = fakeSock({ sendError: Object.assign(new Error("refused to send a 17000000-byte frame"), { code: "MIAS_FRAME_TOO_LARGE" }) });
+  await assert.rejects(publishStatus(f.sock, { text: "x" }, { statusJidList: audienceOf(5) }), (e) => e.stage === "too-large" && /nothing was posted/.test(e.message));
+  assert.equal(f.sends.length, 1);
+});
+
+test("the per-device size used by the frame check covers what the installed Baileys fork actually encodes", { timeout: 120000 }, async () => {
+  const B = await import("@whiskeysockets/baileys");
+  const { makeLibSignalRepository } = await import("@whiskeysockets/baileys/lib/Signal/libsignal.js");
+  const { initAuthCreds, encodeBinaryNode, encodeWAMessage, Curve } = B;
+  const store = {};
+  const keys = {
+    get: async (t, ids) => Object.fromEntries(ids.filter((i) => store[t]?.[i] !== undefined).map((i) => [i, store[t][i]])),
+    set: async (d) => { for (const t in d) { store[t] = store[t] || {}; for (const i in d[t]) { if (d[t][i] === null) delete store[t][i]; else store[t][i] = d[t][i]; } } },
+    transaction: async (fn) => fn(), isInTransaction: () => false,
+  };
+  const logger = { level: "silent", trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return logger; } };
+  const creds = initAuthCreds();
+  creds.me = { id: "2348000000000:5@s.whatsapp.net", lid: "100000000000001:5@lid" };
+  const repo = makeLibSignalRepository({ creds, keys }, logger);
+  // the content is encrypted ONCE with the status sender key...
+  const { ciphertext, senderKeyDistributionMessage } = await repo.encryptGroupMessage({ group: "status@broadcast", data: encodeWAMessage({ conversation: "hello status" }), meId: creds.me.lid });
+  const skMsg = { senderKeyDistributionMessage: { axolotlSenderKeyDistributionMessage: senderKeyDistributionMessage, groupId: "status@broadcast" } };
+  // ...and each recipient device gets that sender key, pairwise encrypted (first contact: the bigger "pkmsg")
+  const N = 150;
+  const participants = [];
+  for (let i = 0; i < N; i++) {
+    const rc = initAuthCreds();
+    const pre = Curve.generateKeyPair();
+    const jid = `${100000000000000 + i * 7919 + 13}:${i % 3}@lid`;
+    const k5 = (k) => Buffer.concat([Buffer.from([5]), k]);
+    await repo.injectE2ESession({ jid, session: { registrationId: rc.registrationId, identityKey: k5(rc.signedIdentityKey.public), signedPreKey: { keyId: rc.signedPreKey.keyId, publicKey: k5(rc.signedPreKey.keyPair.public), signature: rc.signedPreKey.signature }, preKey: { keyId: 1000 + i, publicKey: k5(pre.public) } } });
+    const e = await repo.encryptMessage({ jid, data: encodeWAMessage(skMsg) });
+    participants.push({ tag: "to", attrs: { jid }, content: [{ tag: "enc", attrs: { v: "2", type: e.type }, content: e.ciphertext }] });
+  }
+  const stanza = (nodes) => encodeBinaryNode({ tag: "message", attrs: { id: "3EB0ABCDEF0123456789", to: "status@broadcast", type: "text" }, content: [{ tag: "participants", attrs: {}, content: nodes }, { tag: "enc", attrs: { v: "2", type: "skmsg" }, content: ciphertext }] });
+  const base = stanza([]);
+  const full = stanza(participants);
+  assert.equal(participants[0].content[0].attrs.type, "pkmsg");
+  const perDevice = (full.length - base.length) / N;
+  const { perDevice: assumed } = estimateStatusStanzaBytes({ devices: 1, resolvedUsers: 1 });
+  assert.ok(perDevice > 150, `measured ${perDevice} bytes per device`);
+  assert.ok(perDevice <= assumed, `measured ${perDevice} bytes per device must not exceed the ${assumed} assumed`);
+});
+
+test("exact duplicate JIDs are listed once; distinct PN and LID entries are passed as given", async () => {
+  assert.deepEqual(uniqueStatusRecipients(["a@s.whatsapp.net", "b@lid", "a@s.whatsapp.net", "", null]), { jids: ["a@s.whatsapp.net", "b@lid"], duplicates: 1 });
+  const f = fakeSock();
+  await publishStatus(f.sock, { text: "dup" }, { statusJidList: [pn(1), lid(1), pn(1), pn(2)] });
+  assert.equal(f.sends.length, 1);
+  assert.deepEqual(f.sends[0].opts.statusJidList, [pn(1), lid(1), pn(2)]);
+});
+
+const savedContacts = (n) => Object.fromEntries(audienceOf(n).map((j, i) => [j, { name: `Contact ${i}` }]));
+
+test('"My contacts" with 1,500 saved contacts: one publication carrying exactly the privacy audience', async () => {
+  const contacts = savedContacts(1500);
+  const f = fakeSock({ privacy: [{ type: "contacts", isDefault: true }], contacts });
+  const a = await buildStatusAudience(f.sock);
+  assert.equal(a.privacy, "contacts");
+  assert.equal(a.recipients, 1500);
+  await publishStatus(f.sock, { text: "my contacts" }, { statusJidList: a.jids });
+  assert.equal(f.sends.length, 1);
+  assert.deepEqual(f.sends[0].opts.statusJidList, a.jids);
+  for (const j of Object.keys(contacts)) assert.ok(a.jids.includes(j));
+});
+
+test('"My contacts except" with 1,200 contacts and PN/LID exclusions: excluded people are in no publication', async () => {
+  const contacts = savedContacts(1200);
+  // person 5 is excluded by LID while saved by number; person 7 by number; person 9 is saved and has a LID (listed once, by LID)
+  const lidPairs = { [pn(5)]: lid(5), [pn(9)]: lid(9) };
+  const f = fakeSock({ privacy: [{ type: "blacklist", isDefault: true, users: [lid(5), pn(7)] }], contacts, lidPairs });
+  const a = await buildStatusAudience(f.sock);
+  assert.equal(a.privacy, "blacklist");
+  assert.equal(a.excluded, 2);
+  for (const j of [pn(5), lid(5), pn(7)]) assert.equal(a.jids.includes(j), false, j);
+  assert.equal([pn(9), lid(9)].filter((j) => a.jids.includes(j)).length, 1, "a saved contact with a PN and a LID is listed once");
+  await publishStatus(f.sock, { text: "except" }, { statusJidList: a.jids });
+  assert.equal(f.sends.length, 1);
+  assert.deepEqual(f.sends[0].opts.statusJidList, a.jids);
+  for (const j of [pn(5), lid(5), pn(7)]) assert.equal(f.sends[0].opts.statusJidList.includes(j), false);
+});
+
+test('"Only share with" 1,100 chosen people: one publication to exactly them, never to other saved contacts', async () => {
+  const chosen = audienceOf(1100, 50000);
+  const f = fakeSock({ privacy: [{ type: "whitelist", isDefault: true, users: chosen }], contacts: savedContacts(300) });
+  const a = await buildStatusAudience(f.sock);
+  assert.equal(a.privacy, "whitelist");
+  assert.equal(a.recipients, 1100);
+  await publishStatus(f.sock, { text: "only" }, { statusJidList: a.jids });
+  assert.equal(f.sends.length, 1);
+  const sent = new Set(f.sends[0].opts.statusJidList);
+  for (const j of chosen) assert.ok(sent.has(j));
+  for (const j of audienceOf(300)) assert.equal(sent.has(j), false, `${j} is a saved contact but not chosen`);
+});
+
+test("image and video statuses: one upload, one publication, full audience", async () => {
+  for (const [kind, extra] of [["image", { mimetype: "image/jpeg" }], ["video", { mimetype: "video/mp4" }]]) {
+    const f = fakeSock();
+    const jids = audienceOf(2500);
+    const media = Buffer.from(`${kind}-bytes`);
+    const r = await publishStatus(f.sock, { [kind]: media, caption: `a ${kind}`, ...extra }, { statusJidList: jids });
+    assert.equal(f.sends.length, 1, kind);
+    assert.equal(f.sends[0].content[kind].toString(), `${kind}-bytes`, `${kind} handed to Baileys once`);
+    assert.equal(f.sends[0].content.caption, `a ${kind}`);
+    assert.deepEqual(f.sends[0].opts.statusJidList, jids);
+    assert.equal(r.id, f.sends[0].id);
+  }
+});
+
+test("scheduled status for 3,000 saved contacts posts one publication through the same engine", async () => {
+  const contacts = savedContacts(3000);
+  const f = fakeSock({ contacts });
+  miasState._resetStatusSchedulesForTests();
+  const entry = await miasState.createStatusSchedule("in 5m", "scheduled hello", [], "123@s.whatsapp.net", { sock: f.sock, chat: "123@s.whatsapp.net" });
+  const r = await miasState.runScheduledStatus(entry.id);
+  assert.equal(r.ok, true);
+  assert.equal(f.sends.length, 1);
+  assert.equal(f.sends[0].content.text, "scheduled hello");
+  assert.equal(f.sends[0].opts.statusJidList.length, 3001, "3,000 contacts + the owner");
+  miasState._resetStatusSchedulesForTests();
+});
+
+test("slow send for a big audience: command gets 'uncertain', the one send keeps going, the late ack confirms it, nothing re-sent", async () => {
+  const f = fakeSock({ sendDelay: 150, ack: "none" });
+  const late = [];
+  const jids = audienceOf(26000);
+  await assert.rejects(
+    publishStatus(f.sock, { text: "big" }, { statusJidList: jids, sendTimeoutMs: 20, onLate: (r) => late.push(r) }),
+    (e) => e.stage === "uncertain" && e.stillSending === true && /one status, sent once/.test(e.message),
+  );
+  // same status again while in flight: refused, not a second publication
+  await assert.rejects(publishStatus(f.sock, { text: "big" }, { statusJidList: jids }), (e) => e.stage === "duplicate");
+  await new Promise((r) => setTimeout(r, 250));
+  f.ackLater(f.sends[0].id);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(late.length, 1);
+  assert.equal(late[0].ok, true);
+  assert.equal(late[0].value.id, f.sends[0].id);
+  assert.equal(f.sends.length, 1, "exactly one publication");
+});
+
+test("sent but no ack in time: uncertain with the same id, then a late ack; no second id is ever made", async () => {
+  const f = fakeSock({ ack: "none" });
+  const late = [];
+  await assert.rejects(
+    publishStatus(f.sock, { text: "wait" }, { statusJidList: audienceOf(1200), ackTimeoutMs: 20, onLate: (r) => late.push(r) }),
+    (e) => e.stage === "uncertain" && e.id === f.sends[0].id,
+  );
+  f.ackLater(f.sends[0].id);
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(late[0]?.ok, true);
+  assert.equal(f.sends.length, 1);
+});
+
+test("WhatsApp rejecting the status is reported, not retried", async () => {
+  const f = fakeSock({ ack: "479" });
+  await assert.rejects(publishStatus(f.sock, { text: "no" }, { statusJidList: audienceOf(1500) }), (e) => e.stage === "rejected");
+  assert.equal(f.sends.length, 1);
+});
+
+test("waits scale with the audience but stay bounded", () => {
+  assert.equal(statusSendWait(10), 120030);
+  assert.equal(statusSendWait(25655), 196965);
+  assert.equal(statusSendWait(1e6), 300000);
+  assert.equal(statusPrewarmBudget(100), 60000);
+  assert.equal(statusPrewarmBudget(25655), 153930);
+  assert.equal(statusPrewarmBudget(1e6), 240000, "stays under Baileys' 5-minute device cache");
+});
+
+test("no application-level status batching remains in the code", () => {
+  const dir = path.dirname(new URL(import.meta.url).pathname);
+  const api = fs.readFileSync(path.join(dir, "..", "lib", "eplugins", "messageApi.js"), "utf8");
+  const index = fs.readFileSync(path.join(dir, "..", "index.js"), "utf8");
+  for (const name of ["STATUS_BATCH_SIZE", "statusBatchSize", "splitStatusAudience", "sendRemainingStatusBatches", "startRest", "newStatusMessageId", "describeStatusBatches", "onBatchesDone"]) {
+    assert.equal(api.includes(name), false, `messageApi.js still has ${name}`);
+    assert.equal(index.includes(name), false, `index.js still has ${name}`);
+  }
+  assert.equal((api.match(/sock\.sendMessage\(STATUS_JID/g) || []).length, 1, "one status send call in publishStatus");
+});
