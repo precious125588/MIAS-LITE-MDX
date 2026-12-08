@@ -10,6 +10,9 @@ import os from "node:os";
 import { pathToFileURL } from "node:url";
 import { buildStatusAudience, publishStatus, StatusPostError } from "../lib/eplugins/messageApi.js";
 import * as miasState from "../lib/eplugins/miasState.js";
+import { readStatusMedia, installFakeFfmpeg } from "./helpers/statusMedia.mjs";
+
+const fakeFfmpeg = installFakeFfmpeg();
 
 // A socket double for status tests. Like the real Baileys socket, sendMessage returns a key it made itself,
 // and WhatsApp's server ack arrives later on sock.ws as "CB:ack,class:message".
@@ -27,7 +30,7 @@ function fakeStatusSock({ ack = "ok", ackDelay = 5, contacts = { "987@s.whatsapp
     sendMessage: async (jid, content, opts = {}) => {
       if (jid === "status@broadcast") {
         const id = `S${++n}`;
-        statusSends.push({ content, opts, id });
+        statusSends.push({ content: readStatusMedia(content), opts, id });
         if (sendDelay) await new Promise((r) => setTimeout(r, sendDelay));
         if (sendError) throw sendError;
         if (ack !== "none") {
@@ -123,7 +126,7 @@ test(".post runs the .setstatus plugin for text, quoted text, image, video and a
       sendMessage: async (jid, content) => {
         const id = `S${++n}`;
         if (jid === "status@broadcast") {
-          statuses.push(content);
+          statuses.push(readStatusMedia(content));
           setTimeout(() => ws.emit("CB:ack,class:message", { attrs: { id, class: "message" } }), 1);
         } else if (content?.text) replies.push(content.text);
         return { key: { id } };
@@ -152,9 +155,14 @@ test(".post runs the .setstatus plugin for text, quoted text, image, video and a
   assert.equal(r.statuses[0].caption, "clip");
   assert.ok(Buffer.isBuffer(r.statuses[0].video));
 
+  // any audio is converted to an OGG/Opus voice note, the only audio WhatsApp plays in status
   r = await run(".post", { audioMessage: { mimetype: "audio/mpeg" } });
   assert.ok(Buffer.isBuffer(r.statuses[0].audio));
-  assert.equal(r.statuses[0].mimetype, "audio/mpeg");
+  assert.equal(r.statuses[0].mimetype, "audio/ogg; codecs=opus");
+  assert.equal(r.statuses[0].ptt, true);
+  assert.equal(r.statuses[0].seconds, 5);
+  // the temp folder is cleared after each post
+  assert.deepEqual(fs.readdirSync(fakeFfmpeg.tempRoot), []);
 
   r = await run(".post");
   assert.equal(r.statuses.length, 0);

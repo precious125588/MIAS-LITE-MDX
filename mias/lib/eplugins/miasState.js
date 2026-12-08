@@ -528,6 +528,15 @@ function newStatusScheduleId() {
   return `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
 }
 
+const scheduleMediaPath = (entry) => path.join(statusScheduleMediaDir(), path.basename(entry.mediaFile));
+
+/** Deletes a schedule's saved media file (after it was posted, or once it will never be posted). */
+function clearScheduleMedia(entry) {
+  if (!entry?.mediaFile) return;
+  try { fs.unlinkSync(scheduleMediaPath(entry)); } catch {}
+  entry.mediaCleared = true;
+}
+
 function removeStatusSchedule(id) {
   const entry = statusScheduleStore.get(id);
   const timer = statusScheduleTimers.get(id);
@@ -671,7 +680,7 @@ export async function runScheduledStatus(id) {
     } else {
       let buffer;
       try {
-        buffer = fs.readFileSync(path.join(statusScheduleMediaDir(), path.basename(entry.mediaFile)));
+        buffer = fs.readFileSync(scheduleMediaPath(entry));
       } catch (error) {
         throw Object.assign(new Error(`the saved ${entry.type} file is missing (${error?.code || error?.message || error})`), { stage: "upload", permanent: true });
       }
@@ -692,6 +701,7 @@ export async function runScheduledStatus(id) {
           notifyStatusChat(entry, sock, `_Scheduled status (${entry.time}) posted successfully._${shared ? "\n" + shared : ""}`);
         } else if (current) {
           current.status = "failed";
+          clearScheduleMedia(current);
           current.lastError = api.describeStatusError(r.error);
           persistStatusSchedulesQuietly();
           notifyStatusChat(entry, sock, `❌ Scheduled status failed (${entry.time}): ${current.lastError}`);
@@ -709,6 +719,7 @@ export async function runScheduledStatus(id) {
     if (error?.stage === "uncertain") {
       // Sent once with no confirmation yet: never re-send it (that could post it twice). Kept so it is visible in the list.
       entry.status = "unconfirmed";
+      clearScheduleMedia(entry); // it is never sent again, so its file is not kept
       persistStatusSchedulesQuietly();
       await notifyStatusChat(entry, sock, `⚠️ Scheduled status (${entry.time}): ${describe}`);
       return { ok: false, uncertain: true };
@@ -726,6 +737,7 @@ export async function runScheduledStatus(id) {
       return { ok: false, retry: true };
     }
     entry.status = "failed";
+    clearScheduleMedia(entry); // final failure: the saved file is deleted, the entry stays in the list for reference
     persistStatusSchedulesQuietly();
     await notifyStatusChat(entry, sock, `❌ Scheduled status failed (${entry.time}): ${describe}\n_It is kept in .scstatus list. Remove it with .scstatus del ${entry.time}_`);
     console.error(`[scstatus] scheduled status ${label} failed:`, describe);
@@ -751,6 +763,7 @@ export function restoreStatusSchedules(sock) {
     if (!entry.owner && owner) { entry.owner = owner; changed = true; }
     if (entry.status === "running" && !statusScheduleRunning.has(entry.id)) {
       entry.status = "unconfirmed";
+      clearScheduleMedia(entry);
       entry.lastError = "the bot restarted while this status was being posted, so it may or may not have been posted. It was not sent again.";
       changed = true;
       reports.push([entry, `⚠️ Scheduled status (${entry.time}): ${entry.lastError}`]);

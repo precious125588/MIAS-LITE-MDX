@@ -5,6 +5,9 @@ import { fileURLToPath } from "node:url";
 import { EventEmitter } from "node:events";
 import { createExternalPluginSystem } from "../lib/externalPlugins.js";
 import { createMessage } from "../lib/eplugins/messageApi.js";
+import { readStatusMedia, installFakeFfmpeg } from "./helpers/statusMedia.mjs";
+
+installFakeFfmpeg();
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -128,7 +131,7 @@ test("messageApi setStatus accepts direct Buffer for video/image", async () => {
     ws: ackingWs(),
     store: { contacts: { "987@s.whatsapp.net": {} } },
     sendMessage: async (dest, content) => {
-      statusRelays.push({ dest, content });
+      statusRelays.push({ dest, content: readStatusMedia(content) });
       ackStatus(mockSock.ws, "STAT1");
       return { key: { id: "STAT1" } };
     }

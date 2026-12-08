@@ -3917,6 +3917,12 @@ async function connectToWA(_0x4ec381 = ![]) {
         console['error']("[WA] Could not persist credentials:", _0x15fe15?.["message"] || _0x15fe15);
       });
     });
+    // Contacts that arrive with a history sync are saved for .setstatus/.scstatus as well.
+    _0x5ec14e['ev']['on']("messaging-history.set", (_hs = {}) => {
+      if (Array.isArray(_hs?.contacts) && _hs.contacts.length) {
+        import("./lib/eplugins/messageApi.js").then((m) => m.rememberAddressBookContacts(_0x5ec14e, _hs.contacts)).catch(() => {});
+      }
+    });
     _0x5ec14e['ev']['on']("contacts.upsert", (_0x1c6064 = []) => {
       // Saved (address book) contacts decide who "My contacts" is for .setstatus/.scstatus.
       import("./lib/eplugins/messageApi.js").then((m) => m.rememberAddressBookContacts(_0x5ec14e, _0x1c6064)).catch(() => {});
@@ -4125,6 +4131,18 @@ async function connectToWA(_0x4ec381 = ![]) {
         } catch {}
         // Re-arm saved .scstatus schedules on this connection (they persist across restarts).
         import("./lib/eplugins/miasState.js").then((m) => m.restoreStatusSchedules(_0x5ec14e)).catch((e) => console.error("[scstatus] could not restore schedules:", e?.message || e));
+        // Load the whole saved-contacts list once the first sync has settled, so the first status already
+        // reaches every contact instead of only the ones seen so far. Stored on disk; refreshed every 12 hours.
+        {
+          const _abTimer = setTimeout(() => {
+            import("./lib/eplugins/messageApi.js").then(async (m) => {
+              if (!m.addressBookIsStale(_0x5ec14e)) return;
+              const r = await m.syncFullAddressBook(_0x5ec14e);
+              if (!r.ok) console.warn("[status] contact list not loaded yet:", r.reason);
+            }).catch((e) => console.warn("[status] contact list load failed:", e?.message || e));
+          }, 20000);
+          if (typeof _abTimer?.unref === "function") _abTimer.unref();
+        }
         try {
           globalThis.__miasPluginWatchSock = _0x5ec14e;
           require("./lib/miasPluginSearch.cjs").startNewPluginWatcher({
@@ -39598,7 +39616,8 @@ cmd(["scstatus", "schedulestatus"], {
       await sendReply(_sock, _msg, _statusDone());
       return;
     } else if (textContent) {
-      await _postStatus({ text: textContent, backgroundColor: '#075E54', font: 1 });
+      // no fixed colour: each text status gets the next background colour in turn
+      await _postStatus({ text: textContent, font: 1 });
       await react(_sock, _msg, '✅').catch(() => {});
       await sendReply(_sock, _msg, _statusDone());
       return;

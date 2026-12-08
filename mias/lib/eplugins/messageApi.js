@@ -7,7 +7,8 @@
  */
 import { createHash, randomBytes } from "node:crypto";
 import fs from "node:fs/promises";
-import { readFileSync } from "node:fs";
+import { readFileSync, existsSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { matchesEvent } from "./dispatchRules.js";
@@ -129,13 +130,22 @@ let addressBookSaveTimer = null;
 const addressBookFile = () => process.env.STATUS_ADDRESS_BOOK_FILE || path.join(process.cwd(), "nexstore", "status_address_book.json");
 const selfKeyOf = (sock) => jidDigits(sock?.user?.id) || "0";
 
+// When the whole address book was last loaded from WhatsApp, per session (saved with the list).
+const addressBookFullSyncAt = new Map();
+// Phone-number JID -> LID of each saved contact, per session, so one person is never sent the status twice.
+const addressBookPairs = new Map();
+
 function loadAddressBooks() {
   if (addressBookLoaded) return;
   addressBookLoaded = true;
   try {
     const raw = JSON.parse(readTextFile(addressBookFile()) || "{}");
-    for (const [key, list] of Object.entries(raw || {})) {
+    for (const [key, value] of Object.entries(raw || {})) {
+      // older files hold a plain list; newer ones { jids, fullSyncAt }
+      const list = Array.isArray(value) ? value : value?.jids;
       if (Array.isArray(list)) addressBooks.set(key, new Set(list.map(statusUserJid).filter(Boolean)));
+      if (Number.isFinite(value?.fullSyncAt)) addressBookFullSyncAt.set(key, value.fullSyncAt);
+      if (value?.pairs && typeof value.pairs === "object") addressBookPairs.set(key, new Map(Object.entries(value.pairs)));
     }
   } catch {}
 }
@@ -152,8 +162,12 @@ function saveAddressBooksSoon() {
       const file = addressBookFile();
       await fs.mkdir(path.dirname(file), { recursive: true });
       const out = {};
-      for (const [key, set] of addressBooks) out[key] = [...set];
-      await fs.writeFile(file, JSON.stringify(out));
+      for (const [key, set] of addressBooks) {
+        out[key] = { jids: [...set], fullSyncAt: addressBookFullSyncAt.get(key) || null, pairs: Object.fromEntries(addressBookPairs.get(key) || []) };
+      }
+      const tmp = `${file}.${process.pid}.tmp`;
+      await fs.writeFile(tmp, JSON.stringify(out));
+      await fs.rename(tmp, file);
     } catch (error) {
       console.error("[status] could not save the saved-contacts list:", error?.message || error);
     }
@@ -165,17 +179,31 @@ const contactJidForms = (c) => [c?.id, c?.lid, c?.jid, c?.phoneNumber && (String
   .map((j) => statusUserJid(j)).filter(Boolean);
 const isSavedContact = (c) => typeof c?.name === "string" && c.name.trim().length > 0;
 
+/** The { pn, lid } pair a contact entry carries, when it names both. */
+function contactPair(c) {
+  const forms = contactJidForms(c);
+  const pn = forms.find((j) => j.endsWith("@s.whatsapp.net"));
+  const lid = forms.find((j) => j.endsWith("@lid"));
+  return pn && lid ? { pn, lid } : null;
+}
+
 /** Records saved contacts from a contacts.upsert / contacts.update batch (entries without a saved name are ignored). */
 export function rememberAddressBookContacts(sock, contacts = []) {
   loadAddressBooks();
   const key = selfKeyOf(sock);
   let set = addressBooks.get(key);
   let changed = false;
+  let pairs = addressBookPairs.get(key);
   for (const c of Array.isArray(contacts) ? contacts : [contacts]) {
     if (!isSavedContact(c)) continue;
     if (!set) { set = new Set(); addressBooks.set(key, set); }
     for (const j of contactJidForms(c)) {
       if (!set.has(j)) { set.add(j); changed = true; }
+    }
+    const pair = contactPair(c);
+    if (pair) {
+      if (!pairs) { pairs = new Map(); addressBookPairs.set(key, pairs); }
+      if (pairs.get(pair.pn) !== pair.lid) { pairs.set(pair.pn, pair.lid); changed = true; }
     }
   }
   if (changed) saveAddressBooksSoon();
@@ -198,7 +226,74 @@ export function savedContactsOf(sock) {
 
 export function _resetAddressBooksForTests() {
   addressBooks.clear();
+  addressBookFullSyncAt.clear();
+  addressBookPairs.clear();
   addressBookLoaded = false;
+  addressBookSyncs.clear();
+}
+
+// ── Loading the whole address book at once ──
+// WhatsApp keeps saved contacts in the "critical_unblock_low" app-state collection. Normally the bot only
+// receives changes to it, so contacts trickle in one by one. Clearing the stored version of that one
+// collection makes the next resync download a full snapshot, which emits every saved contact (with its
+// LID and phone number) in one go. The result replaces the stored list, so deleted contacts drop out too.
+const CONTACTS_COLLECTION = "critical_unblock_low";
+const ADDRESS_BOOK_MAX_AGE_MS = 12 * 60 * 60 * 1000;
+const ADDRESS_BOOK_SYNC_TIMEOUT_MS = 60 * 1000;
+const addressBookSyncs = new Map();
+
+/** True when the saved contacts for this session are missing or older than 12 hours. */
+export function addressBookIsStale(sock, maxAgeMs = ADDRESS_BOOK_MAX_AGE_MS) {
+  loadAddressBooks();
+  const key = selfKeyOf(sock);
+  const at = addressBookFullSyncAt.get(key) || 0;
+  return !addressBooks.get(key)?.size || Date.now() - at > maxAgeMs;
+}
+
+/**
+ * Downloads the whole saved-contacts list from WhatsApp and stores it on disk.
+ * Resolves { ok, count } (ok false with a reason when this connection cannot do it; the old list is kept).
+ * Concurrent calls for the same session share one sync.
+ */
+export function syncFullAddressBook(sock, { timeoutMs = ADDRESS_BOOK_SYNC_TIMEOUT_MS } = {}) {
+  const key = selfKeyOf(sock);
+  if (addressBookSyncs.has(key)) return addressBookSyncs.get(key);
+  const run = (async () => {
+    if (typeof sock?.resyncAppState !== "function" || typeof sock?.authState?.keys?.set !== "function" || typeof sock?.ev?.on !== "function") {
+      return { ok: false, count: 0, reason: "this connection cannot download the contact list" };
+    }
+    loadAddressBooks();
+    const fresh = new Set();
+    const freshPairs = new Map();
+    const onContacts = (list = []) => {
+      for (const c of Array.isArray(list) ? list : [list]) {
+        if (!isSavedContact(c)) continue;
+        for (const j of contactJidForms(c)) fresh.add(j);
+        const pair = contactPair(c);
+        if (pair) freshPairs.set(pair.pn, pair.lid);
+      }
+    };
+    sock.ev.on("contacts.upsert", onContacts);
+    try {
+      await sock.authState.keys.set({ "app-state-sync-version": { [CONTACTS_COLLECTION]: null } });
+      await withStatusTimeout(Promise.resolve(sock.resyncAppState([CONTACTS_COLLECTION], true)), timeoutMs, "contact list download");
+      // buffered events are flushed right after the resync resolves
+      await new Promise((r) => setTimeout(r, 250));
+    } catch (error) {
+      return { ok: false, count: fresh.size, reason: String(error?.message || error) };
+    } finally {
+      try { (sock.ev.off || sock.ev.removeListener).call(sock.ev, "contacts.upsert", onContacts); } catch {}
+    }
+    if (!fresh.size) return { ok: false, count: 0, reason: "WhatsApp returned no saved contacts" };
+    addressBooks.set(key, fresh);
+    addressBookPairs.set(key, freshPairs);
+    addressBookFullSyncAt.set(key, Date.now());
+    saveAddressBooksSoon();
+    console.log(`[status] loaded ${fresh.size} saved contact IDs from WhatsApp`);
+    return { ok: true, count: fresh.size };
+  })().finally(() => addressBookSyncs.delete(key));
+  addressBookSyncs.set(key, run);
+  return run;
 }
 
 /** Map of PN JID -> LID JID for the given JIDs, from the session's LID mapping (and a WhatsApp lookup for unknown ones). */
@@ -206,10 +301,15 @@ async function lidMapFor(sock, jids) {
   const map = new Map();
   const pns = [...new Set(jids.filter((j) => j.endsWith("@s.whatsapp.net")))];
   if (!pns.length) return map;
+  // pairs WhatsApp sent with the saved contacts come first; no lookup needed for those
+  loadAddressBooks();
+  const known = addressBookPairs.get(selfKeyOf(sock));
+  if (known) for (const pn of pns) if (known.has(pn)) map.set(pn, known.get(pn));
+  if (map.size === pns.length) return map;
   const repo = sock?.signalRepository?.lidMapping;
   if (typeof repo?.getLIDsForPNs === "function") {
     try {
-      const pairs = await withStatusTimeout(repo.getLIDsForPNs(pns), STATUS_LID_LOOKUP_TIMEOUT_MS, "LID lookup");
+      const pairs = await withStatusTimeout(repo.getLIDsForPNs(pns.filter((j) => !map.has(j))), STATUS_LID_LOOKUP_TIMEOUT_MS, "LID lookup");
       for (const pair of pairs || []) {
         const pn = statusUserJid(pair?.pn);
         const lid = statusUserJid(pair?.lid);
@@ -304,6 +404,10 @@ export async function buildStatusAudience(sock, extra = []) {
     candidates = new Set(privacy.list);
     basis = "privacy-list";
   } else {
+    if (addressBookIsStale(sock)) {
+      const r = await syncFullAddressBook(sock).catch((error) => ({ ok: false, reason: error?.message }));
+      if (!r.ok && r.reason) console.warn("[status] could not load the full contact list:", r.reason);
+    }
     const saved = savedContactsOf(sock);
     if (saved.size) {
       candidates = saved;
@@ -397,14 +501,30 @@ function statusFingerprint(content) {
   return h.digest("hex");
 }
 
-// Text status background colours the WhatsApp phone app offers.
-const STATUS_TEXT_COLORS = ["#075E54", "#128C7E", "#25D366", "#34B7F1", "#7E57C2", "#C2185B", "#E64A19", "#5D4037", "#455A64", "#1E88E5"];
+// Text and voice status background colours, from the WhatsApp phone app's palette.
+export const STATUS_BACKGROUND_COLORS = ["#075E54", "#128C7E", "#7E57C2", "#C2185B", "#E64A19", "#1E88E5", "#5D4037", "#455A64", "#AD1457", "#00897B", "#6A1B9A", "#F4511E", "#3949AB", "#8D6E63", "#43A047", "#F9A825"];
+let statusColorIndex = -1;
+const statusColorFile = () => process.env.STATUS_COLOR_FILE || path.join(process.cwd(), "nexstore", "status_color_index.json");
+
+/** The next background colour. Each post gets the next colour in turn (kept across restarts), so two posts in a row never share one. */
+export function nextStatusBackgroundColor() {
+  if (statusColorIndex < 0) {
+    try { statusColorIndex = Number(JSON.parse(readTextFile(statusColorFile()) || "{}").index); } catch {}
+    if (!Number.isInteger(statusColorIndex) || statusColorIndex < 0) statusColorIndex = Math.floor(Math.random() * STATUS_BACKGROUND_COLORS.length);
+  }
+  statusColorIndex = (statusColorIndex + 1) % STATUS_BACKGROUND_COLORS.length;
+  const index = statusColorIndex;
+  const file = statusColorFile();
+  fs.mkdir(path.dirname(file), { recursive: true }).then(() => fs.writeFile(file, JSON.stringify({ index }))).catch(() => {});
+  return STATUS_BACKGROUND_COLORS[index];
+}
 
 /**
  * Shapes a status the way the WhatsApp phone app sends it:
  *  - text: a coloured text status (background colour + font), not a plain chat-style text message.
  *    backgroundColor/font may be given in the content; they are moved to the send options, where Baileys reads them.
  *  - voice (Opus/OGG audio): a voice status (ptt) with a background colour, as the phone records it.
+ *  - text and voice statuses get the next colour in turn unless one is given (see nextStatusBackgroundColor).
  *  - video: plays as a video, never as a GIF.
  * Returns { content, options } for sock.sendMessage.
  */
@@ -417,18 +537,104 @@ export function shapeStatusMessage(content, statusJidList) {
   delete out.font;
   const isText = typeof out.text === "string" && !out.image && !out.video && !out.audio;
   if (isText) {
-    options.backgroundColor = color || STATUS_TEXT_COLORS[Math.floor(Math.random() * STATUS_TEXT_COLORS.length)];
+    options.backgroundColor = color || nextStatusBackgroundColor();
     options.font = Number.isInteger(font) ? font : 0;
   } else if (out.audio) {
     if (/opus|ogg/i.test(String(out.mimetype || ""))) {
       out.ptt = true;
       out.mimetype = "audio/ogg; codecs=opus";
-      options.backgroundColor = color || STATUS_TEXT_COLORS[Math.floor(Math.random() * STATUS_TEXT_COLORS.length)];
+      options.backgroundColor = color || nextStatusBackgroundColor();
     }
   } else if (out.video) {
     out.gifPlayback = false;
   }
   return { content: out, options };
+}
+
+// ── Status media goes through a temp folder on disk ──
+// Each post gets its own folder under <tmp>/mias-status; Baileys streams the file from there instead of
+// holding another copy in memory, and the folder is deleted when the post finishes, whether it worked or not.
+export const STATUS_TEMP_ROOT = () => process.env.MIAS_STATUS_TEMP_DIR || path.join(os.tmpdir(), "mias-status");
+
+async function ffmpegBin() {
+  if (process.env.FFMPEG_PATH && existsSync(process.env.FFMPEG_PATH)) return process.env.FFMPEG_PATH;
+  try {
+    const mod = await import("ffmpeg-static");
+    const p = typeof mod === "string" ? mod : mod.default;
+    if (p && existsSync(p)) return p;
+  } catch {}
+  for (const p of ["/usr/bin/ffmpeg", "/usr/local/bin/ffmpeg", "/bin/ffmpeg"]) if (existsSync(p)) return p;
+  return "ffmpeg";
+}
+
+/** True for a real OGG container holding Opus audio (what WhatsApp voice notes are). */
+export function isOggOpus(buf) {
+  return Buffer.isBuffer(buf) && buf.length > 64 && buf.subarray(0, 4).toString("latin1") === "OggS" && buf.subarray(0, 200).includes(Buffer.from("OpusHead"));
+}
+
+/**
+ * Converts any audio (MP3, M4A/AAC, WAV, mislabelled "opus", video with sound...) to the OGG/Opus voice-note
+ * format WhatsApp plays in status: mono, 48 kHz, libopus. Sending other audio as a voice status is what makes
+ * WhatsApp show "This audio isn't available because something is wrong with the audio file".
+ * Returns the duration in seconds read from ffmpeg (0 when unknown).
+ */
+export async function convertToVoiceNote(inputFile, outputFile, { runner } = {}) {
+  const run = runner || (await import("../ffmpegRunner.js")).runChecked;
+  const res = await run(await ffmpegBin(), [
+    "-y", "-hide_banner", "-i", inputFile,
+    "-vn", "-map_metadata", "-1", "-ac", "1", "-ar", "48000",
+    "-c:a", "libopus", "-b:a", "64k", "-vbr", "on", "-application", "voip",
+    "-f", "ogg", outputFile,
+  ], { timeoutMs: 120000, captureStdout: false });
+  const m = /Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)/.exec(String(res?.out || ""));
+  return m ? Math.max(1, Math.round(Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]))) : 0;
+}
+
+/**
+ * Writes the status media to a temp folder and returns { content, cleanup }: content points Baileys at the
+ * file ({ url }), audio is converted to a real voice note first. cleanup() deletes the folder.
+ */
+export async function prepareStatusMedia(content, { convert = convertToVoiceNote } = {}) {
+  const key = ["image", "video", "audio"].find((k) => content?.[k]);
+  if (!key) return { content, cleanup: async () => {} };
+  const dir = path.join(STATUS_TEMP_ROOT(), `${Date.now().toString(36)}-${randomBytes(4).toString("hex")}`);
+  const cleanup = async () => { await fs.rm(dir, { recursive: true, force: true }).catch(() => {}); };
+  try {
+    await fs.mkdir(dir, { recursive: true });
+    const src = content[key];
+    const ext = key === "image" ? "jpg" : key === "video" ? "mp4" : "audio";
+    const input = path.join(dir, `source.${ext}`);
+    if (Buffer.isBuffer(src)) await fs.writeFile(input, src);
+    else if (typeof src?.url === "string" && !/^https?:/i.test(src.url)) await fs.copyFile(src.url, input);
+    else if (typeof src === "string" && existsSync(src)) await fs.copyFile(src, input);
+    else return { content, cleanup }; // a remote URL: Baileys fetches it itself
+    const out = { ...content };
+    if (key !== "audio") {
+      out[key] = { url: input };
+      return { content: out, cleanup };
+    }
+    const voice = path.join(dir, "voice.ogg");
+    let seconds = 0;
+    try {
+      seconds = await convert(input, voice);
+    } catch (error) {
+      // Without ffmpeg only a file that already is OGG/Opus can be sent as a voice status.
+      const head = await fs.readFile(input).then((b) => b.subarray(0, 256)).catch(() => Buffer.alloc(0));
+      if (!isOggOpus(head)) {
+        throw new StatusPostError("upload", `could not convert the audio to a WhatsApp voice note (${String(error?.message || error).slice(0, 200)}). Nothing was posted.`, { cause: error });
+      }
+      await fs.copyFile(input, voice);
+    }
+    out.audio = { url: voice };
+    out.mimetype = "audio/ogg; codecs=opus";
+    out.ptt = true;
+    if (seconds > 0) out.seconds = seconds;
+    return { content: out, cleanup };
+  } catch (error) {
+    await cleanup();
+    if (error instanceof StatusPostError) throw error;
+    throw new StatusPostError("upload", `could not prepare the status file on disk: ${error?.message || error}`, { cause: error });
+  }
 }
 
 const UPLOAD_ERROR = /upload|media ?conn|mms|host|encrypt|thumbnail|ffmpeg|file ?(?:too|size)|ENOENT|read(?:ing)? (?:the )?file/i;
@@ -483,16 +689,22 @@ export async function publishStatus(sock, content, opts = {}) {
   ws.on("CB:ack,class:message", onAck);
 
   let keepListening = false;
+  let cleanupMedia = async () => {};
   const slowMs = Number.isFinite(opts.slowAfterMs) ? opts.slowAfterMs : STATUS_SLOW_NOTICE_MS;
   const slowTimer = typeof opts.onSlow === "function" ? setTimeout(() => { Promise.resolve().then(opts.onSlow).catch(() => {}); }, slowMs) : null;
   try {
     let sent;
+    const prepared = opts.useDisk === false ? { content, cleanup: async () => {} } : await prepareStatusMedia(content, opts.prepare || {});
+    cleanupMedia = prepared.cleanup;
     try {
-      const shaped = shapeStatusMessage(content, statusJidList);
+      const shaped = shapeStatusMessage(prepared.content, statusJidList);
       sent = await sock.sendMessage(STATUS_JID, shaped.content, shaped.options);
     } catch (error) {
       const stage = UPLOAD_ERROR.test(String(error?.message || error)) && (content.image || content.video || content.audio) ? "upload" : "send";
       throw new StatusPostError(stage, String(error?.message || error), { cause: error });
+    } finally {
+      // The upload is done (or failed) once sendMessage returns: the temp files are no longer needed.
+      await cleanupMedia();
     }
     const id = sent?.key?.id;
     if (!id) throw new StatusPostError("send", "WhatsApp did not take the status (no message was created). Nothing was posted.");
@@ -537,6 +749,7 @@ export async function publishStatus(sock, content, opts = {}) {
     throw new StatusPostError("uncertain", `WhatsApp has not confirmed the status yet. It was sent once and will not be sent again automatically, so check your status before posting it again.`, { id, sent });
   } finally {
     if (slowTimer) clearTimeout(slowTimer);
+    await cleanupMedia();
     if (!keepListening) {
       off();
       inflight.delete(fp);
