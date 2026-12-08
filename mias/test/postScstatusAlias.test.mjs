@@ -5,6 +5,42 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { activeMenuCategories } from "../lib/premiumMenus.js";
 import { createExternalPluginSystem } from "../lib/externalPlugins.js";
+import { EventEmitter } from "node:events";
+import os from "node:os";
+import { pathToFileURL } from "node:url";
+import { buildStatusAudience, publishStatus, StatusPostError } from "../lib/eplugins/messageApi.js";
+import * as miasState from "../lib/eplugins/miasState.js";
+
+// A socket double for status tests. Like the real Baileys socket, sendMessage returns a key it made itself,
+// and WhatsApp's server ack arrives later on sock.ws as "CB:ack,class:message".
+function fakeStatusSock({ ack = "ok", ackDelay = 5, contacts = { "987@s.whatsapp.net": {} }, groups = {}, mapping = {}, sendError = null, user = { id: "123:5@s.whatsapp.net", lid: "555:5@lid" }, sendDelay = 0 } = {}) {
+  const ws = new EventEmitter();
+  const statusSends = [];
+  const replies = [];
+  let n = 0;
+  const sock = {
+    user,
+    ws,
+    store: { contacts },
+    groupFetchAllParticipating: async () => { if (groups instanceof Error) throw groups; return groups; },
+    authState: { keys: { get: async (type, ids) => (type === "lid-mapping" ? Object.fromEntries(ids.filter((i) => mapping[i]).map((i) => [i, mapping[i]])) : {}) } },
+    sendMessage: async (jid, content, opts = {}) => {
+      if (jid === "status@broadcast") {
+        const id = `S${++n}`;
+        statusSends.push({ content, opts, id });
+        if (sendDelay) await new Promise((r) => setTimeout(r, sendDelay));
+        if (sendError) throw sendError;
+        if (ack !== "none") {
+          setTimeout(() => ws.emit("CB:ack,class:message", { tag: "ack", attrs: ack === "ok" ? { id, class: "message", from: "status@broadcast" } : { id, class: "message", error: ack } }), ackDelay);
+        }
+        return { key: { id, remoteJid: jid, fromMe: true } };
+      }
+      if (content?.text) replies.push(content.text);
+      return { key: { id: `R${++n}` } };
+    },
+  };
+  return { sock, ws, statusSends, replies, ackLater: (id) => ws.emit("CB:ack,class:message", { tag: "ack", attrs: { id, class: "message" } }) };
+}
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const src = fs.readFileSync(path.resolve(__dirname, "..", "index.js"), "utf8");
@@ -78,13 +114,19 @@ test(".post runs the .setstatus plugin for text, quoted text, image, video and a
   const run = async (text, quotedMessage) => {
     const statuses = [];
     const replies = [];
+    const ws = new EventEmitter();
+    let n = 0;
     const sock = {
       user: { id: "123@s.whatsapp.net" },
+      ws,
       store: { contacts: { "987@s.whatsapp.net": {} } },
       sendMessage: async (jid, content) => {
-        if (jid === "status@broadcast") statuses.push(content);
-        else if (content?.text) replies.push(content.text);
-        return { key: { id: "S1" } };
+        const id = `S${++n}`;
+        if (jid === "status@broadcast") {
+          statuses.push(content);
+          setTimeout(() => ws.emit("CB:ack,class:message", { attrs: { id, class: "message" } }), 1);
+        } else if (content?.text) replies.push(content.text);
+        return { key: { id } };
       },
     };
     const message = quotedMessage
@@ -121,9 +163,321 @@ test(".post runs the .setstatus plugin for text, quoted text, image, video and a
   // .setstatus itself behaves the same.
   const direct = await (async () => {
     const statuses = [];
-    const sock = { user: { id: "123@s.whatsapp.net" }, store: { contacts: {} }, sendMessage: async (jid, c) => { if (jid === "status@broadcast") statuses.push(c); return { key: { id: "S2" } }; } };
+    const { sock, statusSends } = fakeStatusSock();
+    sock.sendMessage = ((orig) => async (jid, c, o) => { if (jid === "status@broadcast") statuses.push(c); return orig(jid, c, o); })(sock.sendMessage);
     await commands.get("setstatus").handler(sock, { key: { remoteJid: "123@s.whatsapp.net", id: "M2", fromMe: true }, message: { conversation: ".setstatus hi" } });
     return statuses;
   })();
   assert.deepEqual(direct, [{ text: "hi" }]);
+});
+
+// ── Status audience, server-ack confirmation, .scstatus and its scheduler ──
+
+const libUrl = pathToFileURL(path.resolve(__dirname, "..", "lib", "eplugins")).href;
+const requireCjs = (await import("node:module")).createRequire(import.meta.url);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// Runs the real .scstatus handler from index.js against a socket double.
+function loadScstatusHandler({ knownContacts = ["444@s.whatsapp.net"] } = {}) {
+  const start = src.indexOf('cmd(["scstatus", "schedulestatus"]');
+  const end = src.indexOf("\n});\n", start) + 4;
+  const code = src.slice(start, end).replaceAll("'./lib/eplugins/", `'${libUrl}/`);
+  let handler;
+  const reactions = [];
+  const replies = [];
+  const env = {
+    cmd: (_names, _opts, fn) => { handler = fn; },
+    sendReply: async (_s, _m, text) => { replies.push(text); },
+    react: async (_s, _m, e) => { reactions.push(e); },
+    CONFIG: { PREFIX: "." },
+    getSender: () => "123@s.whatsapp.net",
+    downloadContentFromMessage: async () => (async function* () { yield Buffer.from("downloaded-media"); })(),
+    _knownContacts: new Set(knownContacts),
+  };
+  new Function(...Object.keys(env), "require", code)(...Object.values(env), requireCjs);
+  return { handler, reactions, replies };
+}
+
+function withTempScheduleFile() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mias-scstatus-"));
+  process.env.STATUS_SCHEDULE_FILE = path.join(dir, "status-schedules.json");
+  miasState._resetStatusSchedulesForTests();
+  return dir;
+}
+
+test("status audience keeps PN and LID JIDs as they are and never comes back empty", async () => {
+  const { sock } = fakeStatusSock({
+    contacts: { "987@s.whatsapp.net": {}, "111:3@s.whatsapp.net": {}, "120363@g.us": {}, "status@broadcast": {} },
+    groups: { "g1@g.us": { participants: [{ id: "777@lid" }, { id: "888:2@lid" }, { id: "999@s.whatsapp.net" }, { id: "555@lid" }] } },
+    mapping: { "999": "888" },
+  });
+  const a = await buildStatusAudience(sock, ["222@lid"]);
+  // device parts stripped; groups and broadcast lists excluded; the bot's own LID removed; the bot's PN added
+  assert.deepEqual(new Set(a.jids), new Set(["987@s.whatsapp.net", "111@s.whatsapp.net", "777@lid", "888@lid", "222@lid", "123@s.whatsapp.net"]));
+  // 999 (PN) is the same person as 888@lid per the session's own mapping, so only the LID is kept; no LID became a PN
+  assert.equal(a.jids.includes("999@s.whatsapp.net"), false);
+  assert.equal(a.mappedDupes, 1);
+  assert.equal(a.lid, 3);
+  assert.equal(a.pn, 2);
+
+  // An unmapped PN is kept even when LIDs are present
+  const b = await buildStatusAudience(fakeStatusSock({ contacts: { "999@s.whatsapp.net": {} }, groups: { g: { participants: [{ id: "888@lid" }] } } }).sock);
+  assert.ok(b.jids.includes("999@s.whatsapp.net") && b.jids.includes("888@lid"));
+
+  // A failed group list still uses the other sources
+  const c = await buildStatusAudience(fakeStatusSock({ groups: new Error("rate-overlimit") }).sock);
+  assert.ok(c.jids.includes("987@s.whatsapp.net"));
+
+  // Only the bot itself: refuse instead of posting to nobody
+  await assert.rejects(buildStatusAudience(fakeStatusSock({ contacts: {}, groups: new Error("offline") }).sock), (e) => e instanceof StatusPostError && e.stage === "audience" && /offline/.test(e.message));
+});
+
+test("publishStatus resolves only on WhatsApp's server ack and sends exactly once", async () => {
+  // success: ack arrives after sendMessage returns
+  let f = fakeStatusSock();
+  const ok = await publishStatus(f.sock, { text: "a" }, { statusJidList: ["987@s.whatsapp.net", "123@s.whatsapp.net"] });
+  assert.equal(ok.serverAck, true);
+  assert.deepEqual(f.statusSends[0].opts.statusJidList, ["987@s.whatsapp.net", "123@s.whatsapp.net"]);
+
+  // error ack: rejected, not success
+  f = fakeStatusSock({ ack: "479" });
+  await assert.rejects(publishStatus(f.sock, { text: "b" }, { statusJidList: ["987@s.whatsapp.net"] }), (e) => e.stage === "rejected" && /479/.test(e.message));
+
+  // no audience: refused before anything is sent
+  await assert.rejects(publishStatus(f.sock, { text: "c" }, { statusJidList: [] }), (e) => e.stage === "audience");
+
+  // no ack: "uncertain", one send only, never re-sent without its audience
+  f = fakeStatusSock({ ack: "none" });
+  let late = null;
+  await assert.rejects(
+    publishStatus(f.sock, { text: "d" }, { statusJidList: ["987@s.whatsapp.net"], ackTimeoutMs: 30, onLate: (r) => { late = r; } }),
+    (e) => e.stage === "uncertain" && e.id === "S1",
+  );
+  assert.equal(f.statusSends.length, 1);
+  assert.ok(f.statusSends.every((s) => s.opts.statusJidList?.length > 0));
+  // posting the same status again while the first is unconfirmed is refused, not duplicated
+  await assert.rejects(publishStatus(f.sock, { text: "d" }, { statusJidList: ["987@s.whatsapp.net"], ackTimeoutMs: 30 }), (e) => e.stage === "duplicate");
+  assert.equal(f.statusSends.length, 1);
+  // the late ack is reported and the lock released
+  f.ackLater("S1");
+  await sleep(5);
+  assert.equal(late?.ok, true);
+
+  // send failures are told apart
+  f = fakeStatusSock({ sendError: new Error("Media upload failed on all hosts") });
+  await assert.rejects(publishStatus(f.sock, { image: Buffer.from("x") }, { statusJidList: ["987@s.whatsapp.net"] }), (e) => e.stage === "upload");
+  f = fakeStatusSock({ sendError: new Error("Connection Closed") });
+  await assert.rejects(publishStatus(f.sock, { text: "e" }, { statusJidList: ["987@s.whatsapp.net"] }), (e) => e.stage === "send");
+  f = fakeStatusSock();
+  f.sock.sendMessage = async () => null; // e.g. dropped by the empty-message shield
+  await assert.rejects(publishStatus(f.sock, { text: "f" }, { statusJidList: ["987@s.whatsapp.net"] }), (e) => e.stage === "send");
+  // a socket with no ack channel cannot confirm, so it is not used
+  await assert.rejects(publishStatus({ sendMessage: async () => ({ key: { id: "x" } }) }, { text: "g" }, { statusJidList: ["987@s.whatsapp.net"] }), (e) => e.stage === "send");
+});
+
+test(".setstatus reports an unconfirmed post as unconfirmed, not as done", async () => {
+  const commands = new Map();
+  const host = {
+    libDir: path.resolve(__dirname, "..", "lib"), commands, aliases: new Map(),
+    cmd(names, opts, handler) { for (const n of names) commands.set(n, { ...opts, name: n, canonical: names[0], isAlias: false, handler }); },
+    addMenu() {}, react: async () => {}, prefixes: () => ["."],
+    getBody: (msg) => msg?.message?.conversation || "", isSudo: () => true, getSender: () => "123@s.whatsapp.net",
+    isDisabled: () => false, requireFn: () => ({}), baileys: {},
+  };
+  await createExternalPluginSystem(host).loadBuiltins();
+  process.env.MIAS_STATUS_ACK_TIMEOUT_MS = "30";
+  try {
+    const f = fakeStatusSock({ ack: "none" });
+    await commands.get("setstatus").handler(f.sock, { key: { remoteJid: "123@s.whatsapp.net", id: "M9", fromMe: true }, message: { conversation: ".setstatus unconfirmed one" } });
+    assert.equal(f.statusSends.length, 1);
+    assert.equal(f.replies.some((t) => /Status updated successfully/.test(t)), false);
+    assert.ok(f.replies.some((t) => t.startsWith("⚠️") && /not confirmed/.test(t)));
+
+    const g = fakeStatusSock({ contacts: {}, groups: {} });
+    await commands.get("setstatus").handler(g.sock, { key: { remoteJid: "123@s.whatsapp.net", id: "M10", fromMe: true }, message: { conversation: ".setstatus nobody" } });
+    assert.equal(g.statusSends.length, 0);
+    assert.ok(g.replies.some((t) => /status audience/.test(t)));
+  } finally {
+    delete process.env.MIAS_STATUS_ACK_TIMEOUT_MS;
+  }
+});
+
+test(".scstatus posts now with an audience, never retries without it, and reports each outcome", async () => {
+  assert.equal(/_withTimeout\(_sock\.sendMessage\('status@broadcast', payload\)/.test(src), false, "no audience-less retry");
+  const msg = (message) => ({ key: { remoteJid: "123@s.whatsapp.net", id: "C1", fromMe: true }, message });
+
+  let h = loadScstatusHandler();
+  let f = fakeStatusSock({ groups: { g: { participants: [{ id: "321@lid" }] } } });
+  await h.handler(f.sock, msg({ conversation: ".scstatus hello" }), ["hello"]);
+  assert.equal(f.statusSends.length, 1);
+  assert.equal(f.statusSends[0].content.text, "hello");
+  assert.ok(f.statusSends[0].opts.statusJidList.includes("321@lid") && f.statusSends[0].opts.statusJidList.includes("444@s.whatsapp.net"));
+  assert.deepEqual(h.reactions, ["🌀", "✅"]);
+  assert.ok(h.replies.includes("_Status updated successfully._"));
+
+  h = loadScstatusHandler();
+  f = fakeStatusSock();
+  await h.handler(f.sock, msg({ extendedTextMessage: { text: ".scstatus look", contextInfo: { quotedMessage: { imageMessage: { mimetype: "image/jpeg" } } } } }), ["look"]);
+  assert.equal(f.statusSends[0].content.caption, "look");
+  assert.equal(f.statusSends[0].content.image.toString(), "downloaded-media");
+  assert.deepEqual(h.reactions, ["🌀", "✅"]);
+
+  h = loadScstatusHandler();
+  f = fakeStatusSock();
+  await h.handler(f.sock, msg({ extendedTextMessage: { text: ".scstatus", contextInfo: { quotedMessage: { videoMessage: { mimetype: "video/mp4", caption: "clip" } } } } }), []);
+  assert.equal(f.statusSends[0].content.caption, "clip");
+  assert.ok(Buffer.isBuffer(f.statusSends[0].content.video));
+
+  // no ack in time: one send, a clear "not confirmed" message, no success
+  process.env.MIAS_STATUS_ACK_TIMEOUT_MS = "30";
+  try {
+    h = loadScstatusHandler();
+    f = fakeStatusSock({ ack: "none" });
+    await h.handler(f.sock, msg({ conversation: ".scstatus timeout test" }), ["timeout", "test"]);
+    assert.equal(f.statusSends.length, 1);
+    assert.deepEqual(h.reactions, ["🌀", "❌"]);
+    assert.ok(h.replies.some((t) => t.startsWith("⚠️") && /will not be sent again/.test(t)));
+    // running it again while the first is unconfirmed does not post a duplicate
+    await h.handler(f.sock, msg({ conversation: ".scstatus timeout test" }), ["timeout", "test"]);
+    assert.equal(f.statusSends.length, 1);
+  } finally {
+    delete process.env.MIAS_STATUS_ACK_TIMEOUT_MS;
+  }
+
+  h = loadScstatusHandler();
+  f = fakeStatusSock({ sendError: new Error("Connection Closed") });
+  await h.handler(f.sock, msg({ conversation: ".scstatus x" }), ["x"]);
+  assert.equal(f.statusSends.length, 1);
+  assert.ok(h.replies.some((t) => /^❌ Failed to post status: WhatsApp send failed: Connection Closed/.test(t)));
+
+  h = loadScstatusHandler({ knownContacts: [] });
+  f = fakeStatusSock({ contacts: {}, groups: {} });
+  await h.handler(f.sock, msg({ conversation: ".scstatus y" }), ["y"]);
+  assert.equal(f.statusSends.length, 0);
+  assert.ok(h.replies.some((t) => /Could not prepare the status audience/.test(t)));
+});
+
+test("status schedule times are parsed in the bot's time zone and invalid ones are refused", () => {
+  const now = Date.UTC(2026, 11, 8, 12, 0); // 13:00 in Lagos (UTC+1)
+  assert.equal(miasState.parseStatusScheduleTime("14:30", now), Date.UTC(2026, 11, 8, 13, 30));
+  assert.equal(miasState.parseStatusScheduleTime("at 9:00pm", now), Date.UTC(2026, 11, 8, 20, 0));
+  assert.equal(miasState.parseStatusScheduleTime("09:00", now), Date.UTC(2026, 11, 9, 8, 0), "past time means tomorrow");
+  assert.equal(miasState.parseStatusScheduleTime("in 10m", now), now + 600000);
+  assert.equal(miasState.parseStatusScheduleTime("in 2 hours", now), now + 7200000);
+  for (const bad of ["25:00", "13:00pm", "12:61", "in 0m", "in 40 days", "tomorrow", ""]) assert.equal(miasState.parseStatusScheduleTime(bad, now), null, bad);
+});
+
+test(".scstatus schedules keep their text or media on disk and post once at the set time", async () => {
+  const dir = withTempScheduleFile();
+  const msg = (message) => ({ key: { remoteJid: "123@s.whatsapp.net", id: "C2", fromMe: true }, message });
+  const f = fakeStatusSock();
+
+  // text schedule
+  let h = loadScstatusHandler();
+  await h.handler(f.sock, msg({ extendedTextMessage: { text: ".scstatus in 10m", contextInfo: { quotedMessage: { conversation: "later words" } } } }), ["in", "10m"]);
+  assert.ok(h.replies.includes("_Status scheduled for in 10m._"));
+  // media schedule
+  h = loadScstatusHandler();
+  await h.handler(f.sock, msg({ extendedTextMessage: { text: ".scstatus 23:59", contextInfo: { quotedMessage: { imageMessage: { mimetype: "image/jpeg", caption: "pic later" } } } } }), ["23:59"]);
+  assert.ok(h.replies.includes("_Status scheduled for 23:59._"));
+  // a bare time with nothing replied, and a bad time, are refused instead of scheduling the time as text
+  h = loadScstatusHandler();
+  await h.handler(f.sock, msg({ conversation: ".scstatus in 5m" }), ["in", "5m"]);
+  assert.ok(h.replies.some((t) => /Reply to the text, image, video or audio/.test(t)));
+  await h.handler(f.sock, msg({ extendedTextMessage: { text: ".scstatus 25:00", contextInfo: { quotedMessage: { conversation: "z" } } } }), ["25:00"]);
+  assert.ok(h.replies.some((t) => /Invalid schedule time/.test(t)));
+  assert.equal(f.statusSends.length, 0, "nothing posted yet");
+
+  const saved = JSON.parse(fs.readFileSync(process.env.STATUS_SCHEDULE_FILE, "utf8")).schedules;
+  assert.equal(saved.length, 2);
+  const textEntry = saved.find((e) => e.type === "text");
+  const imgEntry = saved.find((e) => e.type === "image");
+  assert.equal(textEntry.text, "later words");
+  assert.equal(textEntry.owner, "123");
+  assert.equal(imgEntry.caption, "pic later");
+  assert.equal(fs.readFileSync(path.join(dir, "status-schedule-media", imgEntry.mediaFile), "utf8"), "downloaded-media");
+
+  // list shows both
+  h = loadScstatusHandler();
+  await h.handler(f.sock, msg({ conversation: ".scstatus list" }), ["list"]);
+  assert.ok(/in 10m/.test(h.replies[0]) && /23:59.*\(image\)/.test(h.replies[0]));
+
+  // run both; running the same one twice at once posts it once
+  const [r1, r2] = await Promise.all([miasState.runScheduledStatus(textEntry.id), miasState.runScheduledStatus(textEntry.id)]);
+  assert.equal(r1.ok, true);
+  assert.equal(r2.skipped, true);
+  assert.equal((await miasState.runScheduledStatus(imgEntry.id)).ok, true);
+  assert.equal(f.statusSends.length, 2);
+  assert.equal(f.statusSends[0].content.text, "later words");
+  assert.equal(f.statusSends[1].content.image.toString(), "downloaded-media");
+  assert.equal(f.statusSends[1].content.caption, "pic later");
+  assert.ok(f.statusSends.every((s) => s.opts.statusJidList.length > 1));
+  assert.equal(f.replies.filter((t) => /Scheduled status .* posted successfully/.test(t)).length, 2);
+  assert.equal(JSON.parse(fs.readFileSync(process.env.STATUS_SCHEDULE_FILE, "utf8")).schedules.length, 0);
+  assert.equal(fs.existsSync(path.join(dir, "status-schedule-media", imgEntry.mediaFile)), false);
+  miasState._resetStatusSchedulesForTests();
+});
+
+test("status schedules survive a restart, are never re-sent mid-post, and are kept when posting fails", async () => {
+  withTempScheduleFile();
+  const a = fakeStatusSock();
+  const due = await miasState.createStatusSchedule("in 1m", "after restart", [], "123@s.whatsapp.net", { sock: a.sock, chat: "123@s.whatsapp.net" });
+  const midPost = await miasState.createStatusSchedule("in 2m", "was running", [], "123@s.whatsapp.net", { sock: a.sock, chat: "123@s.whatsapp.net" });
+  const stale = await miasState.createStatusSchedule("in 3m", "too old", [], "123@s.whatsapp.net", { sock: a.sock, chat: "123@s.whatsapp.net" });
+  const other = await miasState.createStatusSchedule("in 4m", "other bot", [], "chat2", { sock: fakeStatusSock({ user: { id: "999@s.whatsapp.net" } }).sock, chat: "chat2" });
+
+  // Simulate the bot stopping: one became due, one was mid-post, one was missed long ago.
+  const file = process.env.STATUS_SCHEDULE_FILE;
+  const data = JSON.parse(fs.readFileSync(file, "utf8"));
+  for (const e of data.schedules) {
+    if (e.id === due.id) e.runAt = Date.now() - 1000;
+    if (e.id === midPost.id) e.status = "running";
+    if (e.id === stale.id) e.runAt = Date.now() - 7 * 3600 * 1000;
+  }
+  fs.writeFileSync(file, JSON.stringify(data));
+  miasState._resetStatusSchedulesForTests();
+
+  // Restart: a new socket for the same number connects.
+  const b = fakeStatusSock();
+  miasState.restoreStatusSchedules(b.sock);
+  await sleep(60);
+  assert.deepEqual(b.statusSends.map((s) => s.content.text), ["after restart"], "only the due one posts; nothing is posted twice");
+  const after = await miasState.getScheduleStatus("123@s.whatsapp.net");
+  assert.equal(after.find((e) => e.id === midPost.id).status, "unconfirmed");
+  assert.equal(after.find((e) => e.id === stale.id).status, "failed");
+  assert.match(after.find((e) => e.id === stale.id).lastError, /expired/);
+  assert.ok(b.replies.some((t) => /may or may not have been posted/.test(t)));
+  // the other bot number's schedule is left for that session
+  assert.equal((await miasState.getScheduleStatus("chat2"))[0].status, "pending");
+  assert.equal((await miasState.runScheduledStatus(other.id)).waiting, true);
+
+  // A WhatsApp send failure keeps the schedule (failed), and an audience failure retries later.
+  const c = fakeStatusSock({ sendError: new Error("bad-request") });
+  miasState.registerStatusSocket(c.sock);
+  const failing = await miasState.createStatusSchedule("in 5m", "will fail", [], "123@s.whatsapp.net", { sock: c.sock, chat: "123@s.whatsapp.net" });
+  assert.equal((await miasState.runScheduledStatus(failing.id)).ok, false);
+  const failed = (await miasState.getScheduleStatus("123@s.whatsapp.net")).find((e) => e.id === failing.id);
+  assert.equal(failed.status, "failed");
+  assert.match(failed.lastError, /WhatsApp send failed/);
+  assert.ok(c.replies.some((t) => /Scheduled status failed/.test(t)));
+
+  const d = fakeStatusSock({ contacts: {}, groups: {} });
+  miasState.registerStatusSocket(d.sock);
+  const noAudience = await miasState.createStatusSchedule("in 6m", "no audience", [], "123@s.whatsapp.net", { sock: d.sock, chat: "123@s.whatsapp.net" });
+  assert.equal((await miasState.runScheduledStatus(noAudience.id)).retry, true);
+  const retrying = (await miasState.getScheduleStatus("123@s.whatsapp.net")).find((e) => e.id === noAudience.id);
+  assert.equal(retrying.status, "pending");
+  assert.equal(d.statusSends.length, 0);
+
+  // a closed connection means the stanza never went out, so it waits and retries
+  const e = fakeStatusSock({ sendError: new Error("Connection Closed") });
+  miasState.registerStatusSocket(e.sock);
+  const closed = await miasState.createStatusSchedule("in 7m", "while offline", [], "123@s.whatsapp.net", { sock: e.sock, chat: "123@s.whatsapp.net" });
+  assert.equal((await miasState.runScheduledStatus(closed.id)).retry, true);
+
+  // del removes it
+  assert.equal(await miasState.delScheduleStatus("in 6m", "123@s.whatsapp.net"), true);
+  assert.equal(await miasState.delScheduleStatus("in 6m", "123@s.whatsapp.net"), false);
+  miasState._resetStatusSchedulesForTests();
+  delete process.env.STATUS_SCHEDULE_FILE;
 });

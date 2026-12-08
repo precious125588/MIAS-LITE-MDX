@@ -5,7 +5,7 @@
  * Methods call the Baileys socket directly. `host.baileys` supplies
  * generateWAMessageFromContent and proto from the bot's own Baileys import.
  */
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -35,6 +35,226 @@ const phoneJidOf = (p) => {
   const s = String(pn);
   return s.includes("@") ? normalizeJid(s) : `${s.replace(/\D/g, "")}@s.whatsapp.net`;
 };
+
+// ── WhatsApp status publishing, shared by .setstatus, .scstatus and the status scheduler ──
+// WhatsApp only delivers a status to the devices named in statusJidList, and the Baileys fork
+// returns a message id that it made itself before anything reaches WhatsApp. So a post counts as
+// done only after WhatsApp's server answers the message stanza with an ack (a "server ack").
+// That ack is the strongest confirmation the library offers: it means WhatsApp accepted the
+// status. It does not prove that any contact has seen it.
+export const STATUS_JID = "status@broadcast";
+const STATUS_ACK_TIMEOUT_MS = 45000;
+const STATUS_SLOW_NOTICE_MS = 60000;
+const STATUS_LATE_ACK_WINDOW_MS = 10 * 60 * 1000;
+
+export class StatusPostError extends Error {
+  constructor(stage, message, extra = {}) {
+    super(message);
+    this.name = "StatusPostError";
+    this.stage = stage;
+    Object.assign(this, extra);
+  }
+}
+
+/** A user JID without its device part (123:4@lid -> 123@lid). The server part is never changed. */
+export function statusUserJid(jid) {
+  const m = String(jid || "").trim().match(/^(\d+)(?::\d+)?@(s\.whatsapp\.net|lid)$/);
+  return m ? `${m[1]}@${m[2]}` : "";
+}
+
+/**
+ * Everyone who should receive the status: saved contacts, 1:1 chats, contacts the bot has seen,
+ * and members of the bot's groups. Phone-number (PN) and LID JIDs are both kept as they are; a PN
+ * is dropped only when the session's own LID mapping says the same person is already in the list
+ * by LID. The bot's own number is always included so its other devices get the status.
+ */
+export async function buildStatusAudience(sock, extra = []) {
+  const set = new Set();
+  const add = (jid) => { const u = statusUserJid(jid); if (u) set.add(u); };
+  const keysOf = (obj) => {
+    if (!obj) return [];
+    if (obj instanceof Map) return [...obj.keys()];
+    if (typeof obj === "object") return Object.keys(obj);
+    return [];
+  };
+  try { for (const k of keysOf(sock?.store?.contacts || globalThis.store?.contacts)) add(k); } catch {}
+  try { for (const k of keysOf(sock?.store?.chats || globalThis.store?.chats || sock?.chats)) add(k); } catch {}
+  try { for (const k of sock?._knownContacts || []) add(k); } catch {}
+  let groupCount = 0;
+  let groupError = null;
+  if (typeof sock?.groupFetchAllParticipating === "function") {
+    try {
+      const groups = await sock.groupFetchAllParticipating();
+      for (const g of Object.values(groups || {})) {
+        groupCount++;
+        for (const p of g?.participants || []) add(typeof p === "string" ? p : (p?.id || p?.lid || p?.phoneNumber || p?.jid));
+      }
+    } catch (error) {
+      groupError = error;
+    }
+  }
+  for (const j of Array.isArray(extra) ? extra : [extra]) add(j);
+
+  const self = statusUserJid(sock?.user?.id);
+  const selfLid = statusUserJid(sock?.user?.lid);
+  if (selfLid) set.delete(selfLid);
+
+  // Same person listed as PN and as LID: keep the LID, using only the mapping this session already stored.
+  const pns = [...set].filter((j) => j.endsWith("@s.whatsapp.net"));
+  let mappedDupes = 0;
+  if (pns.length && typeof sock?.authState?.keys?.get === "function") {
+    try {
+      const users = pns.map((j) => j.split("@")[0]);
+      const mapping = (await sock.authState.keys.get("lid-mapping", users)) || {};
+      for (const user of users) {
+        const lidUser = mapping[user];
+        if (typeof lidUser === "string" && lidUser && set.has(`${lidUser.split(":")[0]}@lid`)) {
+          set.delete(`${user}@s.whatsapp.net`);
+          mappedDupes++;
+        }
+      }
+    } catch {}
+  }
+  if (self) set.add(self);
+  const jids = [...set];
+  const recipients = jids.filter((j) => j !== self);
+  if (!recipients.length) {
+    const why = groupError ? ` (group list failed: ${groupError?.message || groupError})` : "";
+    throw new StatusPostError("audience", `no status recipients were found for this WhatsApp session${why}. Nothing was posted.`);
+  }
+  return {
+    jids,
+    recipients: recipients.length,
+    pn: recipients.filter((j) => j.endsWith("@s.whatsapp.net")).length,
+    lid: recipients.filter((j) => j.endsWith("@lid")).length,
+    groups: groupCount,
+    mappedDupes,
+    groupError: groupError ? String(groupError?.message || groupError) : null,
+  };
+}
+
+function statusFingerprint(content) {
+  const h = createHash("sha1");
+  for (const key of ["text", "caption", "mimetype"]) h.update(`${key}:${content?.[key] ?? ""}|`);
+  for (const key of ["image", "video", "audio"]) {
+    const v = content?.[key];
+    if (Buffer.isBuffer(v)) h.update(`${key}:`).update(v);
+    else if (v?.url) h.update(`${key}:${v.url}`);
+  }
+  return h.digest("hex");
+}
+
+const UPLOAD_ERROR = /upload|media ?conn|mms|host|encrypt|thumbnail|ffmpeg|file ?(?:too|size)|ENOENT|read(?:ing)? (?:the )?file/i;
+
+/** Plain-language text for a status failure, by the stage where it failed. */
+export function describeStatusError(error) {
+  const msg = String(error?.message || error || "unknown error");
+  switch (error?.stage) {
+    case "audience": return `Could not prepare the status audience: ${msg}`;
+    case "upload": return `Media upload to WhatsApp failed: ${msg}`;
+    case "send": return `WhatsApp send failed: ${msg}`;
+    case "rejected": return msg;
+    case "uncertain": return msg;
+    case "duplicate": return msg;
+    default: return msg;
+  }
+}
+
+/**
+ * Post one status. It is sent exactly once: a slow or failed send is never retried, and never
+ * re-sent without its audience. Resolves after WhatsApp's server ack; throws StatusPostError with
+ * stage "audience" | "upload" | "send" | "rejected" | "uncertain" | "duplicate".
+ *   opts.statusJidList  recipients (from buildStatusAudience)
+ *   opts.onSlow()       called once if the post is still running after opts.slowAfterMs
+ *   opts.onLate(result) for an "uncertain" post: called if WhatsApp's ack arrives later
+ */
+export async function publishStatus(sock, content, opts = {}) {
+  const statusJidList = Array.isArray(opts.statusJidList) ? opts.statusJidList : [];
+  if (!statusJidList.length) throw new StatusPostError("audience", "the status has no recipients. Nothing was posted.");
+  if (typeof sock?.sendMessage !== "function") throw new StatusPostError("send", "this WhatsApp connection cannot send messages.");
+  const ws = sock?.ws;
+  if (typeof ws?.on !== "function") throw new StatusPostError("send", "this WhatsApp connection gives no server acknowledgement, so the status cannot be confirmed. Nothing was posted.");
+
+  const inflight = (globalThis.__miasStatusInFlight = globalThis.__miasStatusInFlight || new Map());
+  const fp = statusFingerprint(content);
+  if (inflight.has(fp)) {
+    throw new StatusPostError("duplicate", "this same status is already being posted (or is waiting for WhatsApp's confirmation). It was not sent again.");
+  }
+  inflight.set(fp, Date.now());
+
+  const acks = new Map();
+  let waiting = null;
+  const onAck = (node) => {
+    const attrs = node?.attrs || {};
+    if (!attrs.id) return;
+    acks.set(attrs.id, attrs);
+    if (waiting && waiting.id === attrs.id) waiting.resolve(attrs);
+  };
+  const off = () => {
+    try { (ws.off || ws.removeListener).call(ws, "CB:ack,class:message", onAck); } catch {}
+  };
+  ws.on("CB:ack,class:message", onAck);
+
+  let keepListening = false;
+  const slowMs = Number.isFinite(opts.slowAfterMs) ? opts.slowAfterMs : STATUS_SLOW_NOTICE_MS;
+  const slowTimer = typeof opts.onSlow === "function" ? setTimeout(() => { Promise.resolve().then(opts.onSlow).catch(() => {}); }, slowMs) : null;
+  try {
+    let sent;
+    try {
+      sent = await sock.sendMessage(STATUS_JID, content, { statusJidList });
+    } catch (error) {
+      const stage = UPLOAD_ERROR.test(String(error?.message || error)) && (content.image || content.video || content.audio) ? "upload" : "send";
+      throw new StatusPostError(stage, String(error?.message || error), { cause: error });
+    }
+    const id = sent?.key?.id;
+    if (!id) throw new StatusPostError("send", "WhatsApp did not take the status (no message was created). Nothing was posted.");
+
+    const envAck = Number(process.env.MIAS_STATUS_ACK_TIMEOUT_MS);
+    const ackTimeout = Number.isFinite(opts.ackTimeoutMs) ? opts.ackTimeoutMs : (envAck > 0 ? envAck : STATUS_ACK_TIMEOUT_MS);
+    const checkAck = (attrs) => {
+      if (attrs?.error) {
+        throw new StatusPostError("rejected", `WhatsApp rejected the status (error ${attrs.error}).`, { id, ack: attrs });
+      }
+      return { ...sent, key: sent.key, id, recipients: statusJidList.length, serverAck: true, ack: attrs };
+    };
+    if (acks.has(id)) return checkAck(acks.get(id));
+    const attrs = await new Promise((resolve) => {
+      const t = setTimeout(() => resolve(null), ackTimeout);
+      waiting = { id, resolve: (a) => { clearTimeout(t); resolve(a); } };
+    });
+    if (attrs) return checkAck(attrs);
+
+    // No ack yet. The stanza went out once; keep listening for a late ack instead of re-sending.
+    keepListening = true;
+    const lateTimer = setTimeout(() => {
+      waiting = null;
+      off();
+      inflight.delete(fp);
+    }, STATUS_LATE_ACK_WINDOW_MS);
+    if (typeof lateTimer?.unref === "function") lateTimer.unref();
+    waiting = {
+      id,
+      resolve: (late) => {
+        clearTimeout(lateTimer);
+        waiting = null;
+        off();
+        inflight.delete(fp);
+        if (typeof opts.onLate === "function") {
+          let result;
+          try { result = { ok: true, value: checkAck(late) }; } catch (error) { result = { ok: false, error }; }
+          Promise.resolve().then(() => opts.onLate(result)).catch(() => {});
+        }
+      },
+    };
+    throw new StatusPostError("uncertain", `WhatsApp has not confirmed the status yet. It was sent once and will not be sent again automatically, so check your status before posting it again.`, { id, sent });
+  } finally {
+    if (slowTimer) clearTimeout(slowTimer);
+    if (!keepListening) {
+      off();
+      inflight.delete(fp);
+    }
+  }
+}
 
 // The media object inside a message wrapper (e.g. { documentMessage: {...} }), or undefined.
 function mediaOf(content) {
@@ -354,37 +574,36 @@ export function createMessage({ sock, msg, session, text, host = {}, textFilter 
       const opts = (jids && typeof jids === "object" && !Array.isArray(jids)) ? jids : {};
       const statusType = opts.type || (typeof quotedMsg === "string" ? "text" : "image");
       const caption = opts.caption || "";
-      const jidSet = new Set();
-      try {
-        const contacts = sock?.store?.contacts || globalThis.store?.contacts || {};
-        for (const k of Object.keys(contacts)) {
-          if (isUserJid(k) && !k.includes(':')) jidSet.add(k);
-        }
-      } catch {}
-      try {
-        const chats = sock?.store?.chats || globalThis.store?.chats || sock?.chats || {};
-        for (const k of Object.keys(chats)) {
-          if (isUserJid(k) && !k.includes(':')) jidSet.add(k);
-        }
-      } catch {}
-      const self = me();
-      if (self) jidSet.add(self);
-      const statusJidList = Array.from(jidSet);
-      const sendOpts = statusJidList.length > 0 ? { statusJidList } : {};
+      let content;
       if (statusType === "text" || typeof quotedMsg === "string") {
-        return sock.sendMessage("status@broadcast", { text: typeof quotedMsg === "string" ? quotedMsg : quotedMsg.toString("utf8") }, sendOpts);
+        content = { text: typeof quotedMsg === "string" ? quotedMsg : quotedMsg.toString("utf8") };
+      } else if (statusType === "video") {
+        content = { video: quotedMsg, caption };
+      } else if (statusType === "audio") {
+        content = { audio: quotedMsg, mimetype: opts.mimetype || "audio/ogg; codecs=opus", ptt: false };
+      } else {
+        content = { image: quotedMsg, caption };
       }
-      if (statusType === "video") {
-        return sock.sendMessage("status@broadcast", { video: quotedMsg, caption }, sendOpts);
+      try {
+        const audience = await buildStatusAudience(sock);
+        const notify = (t) => sock.sendMessage(jid, { text: t }, { quoted: msg }).catch(() => {});
+        return await publishStatus(sock, content, {
+          statusJidList: audience.jids,
+          onSlow: jid ? () => notify(`_Still posting your status to ${audience.recipients} contacts. Please wait._`) : undefined,
+          onLate: jid ? (r) => notify(r.ok ? "_Status updated successfully._" : `❌ ${describeStatusError(r.error)}`) : undefined,
+        });
+      } catch (error) {
+        note();
+        if (error instanceof StatusPostError) throw Object.assign(new Error(describeStatusError(error)), { stage: error.stage });
+        throw error;
       }
-      if (statusType === "audio") {
-        return sock.sendMessage("status@broadcast", { audio: quotedMsg, mimetype: opts.mimetype || "audio/ogg; codecs=opus", ptt: false }, sendOpts);
-      }
-      return sock.sendMessage("status@broadcast", { image: quotedMsg, caption }, sendOpts);
     }
-    const contacts = Object.keys(sock?.store?.contacts || {}).filter(isUserJid);
-    const list = type === "contact" ? contacts : (Array.isArray(jids) ? jids : []).filter(isUserJid);
     const self = me();
+    let contacts = [];
+    if (type === "contact") {
+      try { contacts = (await buildStatusAudience(sock)).jids.filter((j) => j !== statusUserJid(self)); } catch {}
+    }
+    const list = type === "contact" ? contacts : (Array.isArray(jids) ? jids : []).filter(isUserJid);
     if (list.length === 0 || (list.length === 1 && list.includes(self))) {
       throw new Error(type !== "contact" ? LANG.extra.missing_jid : LANG.extra.no_contacts);
     }

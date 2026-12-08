@@ -2,10 +2,19 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { EventEmitter } from "node:events";
 import { createExternalPluginSystem } from "../lib/externalPlugins.js";
 import { createMessage } from "../lib/eplugins/messageApi.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+// Status posts count only after WhatsApp's server ack, which the real socket emits on sock.ws.
+function ackingWs() {
+  return new EventEmitter();
+}
+function ackStatus(ws, id) {
+  setTimeout(() => ws.emit("CB:ack,class:message", { attrs: { id, class: "message" } }), 1);
+}
 
 test("dall, groq, and or commands execute properly through miasSuite", async () => {
   const commands = new Map();
@@ -65,6 +74,7 @@ test("scstatus handler processes reply to media without returning usage text", a
     getSender: () => "123@s.whatsapp.net",
     isDisabled: () => false,
     requireFn: () => ({}),
+    baileys: { downloadMediaMessage: async () => Buffer.from("media-bytes") },
   };
 
   const sys = createExternalPluginSystem(host);
@@ -74,10 +84,14 @@ test("scstatus handler processes reply to media without returning usage text", a
   const scstatus = commands.get("scstatus");
 
   // Mock socket and message
+  const ws = ackingWs();
   const mockSock = {
     user: { id: "123@s.whatsapp.net" },
+    ws,
+    store: { contacts: { "987@s.whatsapp.net": {} } },
     sendMessage: async (jid, content) => {
       if (content?.text) sentMessages.push(content.text);
+      if (jid === "status@broadcast") ackStatus(ws, "S1");
       return { key: { id: "S1" } };
     }
   };
@@ -111,9 +125,11 @@ test("messageApi setStatus accepts direct Buffer for video/image", async () => {
   const statusRelays = [];
   const mockSock = {
     user: { id: "123456@s.whatsapp.net" },
+    ws: ackingWs(),
     store: { contacts: { "987@s.whatsapp.net": {} } },
     sendMessage: async (dest, content) => {
       statusRelays.push({ dest, content });
+      ackStatus(mockSock.ws, "STAT1");
       return { key: { id: "STAT1" } };
     }
   };

@@ -397,34 +397,384 @@ export function getCommon(arrays, isAny = false) {
   return arrays.reduce((acc, curr) => acc.filter(item => curr.includes(item)));
 }
 
-// Status Schedule store: Map<string, Array<{ time: string, msg: string, jids: string[] }>>
-const statusScheduleStore = new Map();
+// Status Schedule store. Pending schedules are saved to disk (same folder rules as the PDM store)
+// with their text or media, armed with timers, and restored after a restart or reconnect.
+// Entry: { id, sessionId, time, runAt, owner, chat, type, text, caption, mimetype, mediaFile,
+//          status: "pending" | "running" | "unconfirmed" | "failed", attempts, lastError, createdAt }
+const statusScheduleStore = new Map(); // id -> entry
+let statusScheduleLoaded = false;
+const statusScheduleTimers = new Map(); // id -> timeout
+const statusScheduleRunning = new Set();
+const STATUS_SCHEDULE_TYPES = new Set(["text", "image", "video", "audio"]);
+const STATUS_SCHEDULE_MAX_MS = 30 * 24 * 60 * 60 * 1000;
+const STATUS_SCHEDULE_GRACE_MS = 6 * 60 * 60 * 1000;
+const STATUS_SCHEDULE_RETRY_MS = 2 * 60 * 1000;
+const STATUS_SCHEDULE_MAX_ATTEMPTS = 3;
+const MAX_TIMER_MS = 2147483647;
 
-export async function createStatusSchedule(time, msg, jids = [], sessionId = "0") {
-  const key = String(sessionId);
-  if (!statusScheduleStore.has(key)) {
-    statusScheduleStore.set(key, []);
+function statusScheduleFile() {
+  const override = String(process.env.STATUS_SCHEDULE_FILE || "").trim();
+  if (override) return path.resolve(override);
+  return path.join(path.dirname(pdmStateFile()), "status-schedules.json");
+}
+
+function statusScheduleMediaDir() {
+  return path.join(path.dirname(statusScheduleFile()), "status-schedule-media");
+}
+
+function loadStatusSchedules() {
+  if (statusScheduleLoaded) return;
+  statusScheduleLoaded = true;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(statusScheduleFile(), "utf8"));
+    for (const entry of Array.isArray(parsed?.schedules) ? parsed.schedules : []) {
+      if (entry && typeof entry.id === "string" && Number.isFinite(entry.runAt)) statusScheduleStore.set(entry.id, entry);
+    }
+  } catch {}
+}
+
+function saveStatusSchedules() {
+  const file = statusScheduleFile();
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify({ schedules: [...statusScheduleStore.values()] }, null, 2));
+  fs.renameSync(tmp, file);
+}
+
+function statusOwnerOf(sockOrJid) {
+  const raw = typeof sockOrJid === "string" ? sockOrJid : sockOrJid?.user?.id;
+  return String(raw || "").split("@")[0].split(":")[0].replace(/\D/g, "");
+}
+
+function statusSockets() {
+  return (globalThis.__miasStatusSockets = globalThis.__miasStatusSockets || new Map());
+}
+
+/** The live socket for a bot number (the one that created the schedule), or null when it is offline. */
+function statusSocketFor(owner) {
+  const sock = statusSockets().get(owner);
+  if (!sock || sock.__retired || typeof sock.sendMessage !== "function") return null;
+  return sock;
+}
+
+/** Remember the connected socket for its bot number; later scheduled posts use it. */
+export function registerStatusSocket(sock) {
+  const owner = statusOwnerOf(sock);
+  if (owner) statusSockets().set(owner, sock);
+  return owner;
+}
+
+function statusTimeZone() {
+  return String(process.env.STATUS_TIMEZONE || process.env.TIMEZONE || "Africa/Lagos").trim() || "Africa/Lagos";
+}
+
+function zonedParts(ms, timeZone) {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone, hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit",
+  }).formatToParts(new Date(ms));
+  const get = (t) => Number(parts.find((p) => p.type === t)?.value);
+  return { y: get("year"), m: get("month"), d: get("day"), h: get("hour") % 24, mi: get("minute"), s: get("second") };
+}
+
+// Epoch ms for a wall-clock time in a time zone.
+function zonedToEpoch(y, m, d, h, mi, timeZone) {
+  let guess = Date.UTC(y, m - 1, d, h, mi);
+  for (let i = 0; i < 2; i++) {
+    const p = zonedParts(guess, timeZone);
+    const asUtc = Date.UTC(p.y, p.m - 1, p.d, p.h, p.mi);
+    guess += Date.UTC(y, m - 1, d, h, mi) - asUtc;
   }
-  const list = statusScheduleStore.get(key);
-  const entry = { time, msg: typeof msg === "object" ? JSON.stringify(msg) : String(msg), jids: Array.isArray(jids) ? jids : [jids] };
-  list.push(entry);
+  return guess;
+}
+
+const STATUS_UNIT_MS = { s: 1000, m: 60000, h: 3600000, d: 86400000 };
+
+/**
+ * When a ".scstatus <time>" should run, as epoch ms, or null when the time is invalid.
+ * "in 10m", "in 2 hours", "in 30 secs" count from now. "14:30", "at 9:00pm" are clock times in
+ * STATUS_TIMEZONE (default Africa/Lagos, the bot's time zone); a time already past today means tomorrow.
+ */
+export function parseStatusScheduleTime(input, now = Date.now()) {
+  const text = String(input || "").trim().toLowerCase();
+  let m = text.match(/^in\s+(\d+)\s*(s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?|d|days?)$/);
+  if (m) {
+    const n = Number(m[1]);
+    const ms = n * STATUS_UNIT_MS[m[2][0]];
+    if (!n || ms > STATUS_SCHEDULE_MAX_MS) return null;
+    return now + ms;
+  }
+  m = text.match(/^(?:at\s+)?(\d{1,2}):(\d{2})(?:\s*([ap]m))?$/);
+  if (!m) return null;
+  let h = Number(m[1]);
+  const mi = Number(m[2]);
+  if (mi > 59) return null;
+  if (m[3]) {
+    if (h < 1 || h > 12) return null;
+    h = (h % 12) + (m[3] === "pm" ? 12 : 0);
+  } else if (h > 23) {
+    return null;
+  }
+  const tz = statusTimeZone();
+  const today = zonedParts(now, tz);
+  let at = zonedToEpoch(today.y, today.m, today.d, h, mi, tz);
+  if (at <= now) {
+    const next = zonedParts(now + 86400000, tz);
+    at = zonedToEpoch(next.y, next.m, next.d, h, mi, tz);
+  }
+  return at;
+}
+
+function newStatusScheduleId() {
+  return `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function removeStatusSchedule(id) {
+  const entry = statusScheduleStore.get(id);
+  const timer = statusScheduleTimers.get(id);
+  if (timer) clearTimeout(timer);
+  statusScheduleTimers.delete(id);
+  statusScheduleStore.delete(id);
+  if (entry?.mediaFile) {
+    try { fs.unlinkSync(path.join(statusScheduleMediaDir(), path.basename(entry.mediaFile))); } catch {}
+  }
+}
+
+/**
+ * Save a status to post later. `time` is the user's text ("14:30", "in 10m"); `msg` is the text to
+ * post. For media pass extra.payload = { type: "image" | "video" | "audio", buffer, caption, mimetype }.
+ * extra.sock is the socket that received the command; extra.chat is where results are reported.
+ * Throws when the time is invalid or there is nothing to post.
+ */
+export async function createStatusSchedule(time, msg, jids = [], sessionId = "0", extra = {}) {
+  loadStatusSchedules();
+  const runAt = parseStatusScheduleTime(time);
+  if (!runAt) throw new Error(`invalid schedule time "${time}". Use a time like 14:30, at 9:00pm or in 10m.`);
+  const payload = extra?.payload || null;
+  const type = payload?.type || "text";
+  if (!STATUS_SCHEDULE_TYPES.has(type)) throw new Error(`a ${type} status cannot be scheduled.`);
+  const text = type === "text" ? String(payload?.text ?? (typeof msg === "object" ? JSON.stringify(msg) : msg ?? "")).trim() : "";
+  if (type === "text" && !text) throw new Error("there is no text to post.");
+  const id = newStatusScheduleId();
+  const entry = {
+    id,
+    sessionId: String(sessionId),
+    time: String(time),
+    runAt,
+    owner: statusOwnerOf(extra?.sock || extra?.owner || ""),
+    chat: String(extra?.chat || ""),
+    type,
+    text,
+    caption: type === "text" ? "" : String(payload?.caption || ""),
+    mimetype: type === "text" ? "" : String(payload?.mimetype || ""),
+    mediaFile: "",
+    jids: Array.isArray(jids) ? jids : [jids],
+    status: "pending",
+    attempts: 0,
+    lastError: "",
+    createdAt: Date.now(),
+  };
+  if (type !== "text") {
+    const buf = payload?.buffer;
+    if (!Buffer.isBuffer(buf) || !buf.length) throw new Error(`the ${type} could not be saved for later (it is empty).`);
+    const ext = type === "image" ? "jpg" : type === "video" ? "mp4" : "ogg";
+    const dir = statusScheduleMediaDir();
+    fs.mkdirSync(dir, { recursive: true });
+    entry.mediaFile = `${id}.${ext}`;
+    fs.writeFileSync(path.join(dir, entry.mediaFile), buf);
+  }
+  if (extra?.sock) registerStatusSocket(extra.sock);
+  statusScheduleStore.set(id, entry);
+  try {
+    saveStatusSchedules();
+  } catch (error) {
+    removeStatusSchedule(id);
+    throw new Error(`the schedule could not be saved: ${error?.message || error}`);
+  }
+  armStatusSchedule(entry);
   return entry;
 }
 
 export async function getScheduleStatus(sessionId = "0") {
+  loadStatusSchedules();
   const key = String(sessionId);
-  return statusScheduleStore.get(key) || [];
+  return [...statusScheduleStore.values()].filter((e) => e.sessionId === key).sort((a, b) => a.runAt - b.runAt);
 }
 
 export async function delScheduleStatus(time, sessionId = "0") {
+  loadStatusSchedules();
   const key = String(sessionId);
-  const list = statusScheduleStore.get(key);
-  if (!list) return false;
-  const filtered = list.filter(item => item.time !== time);
-  statusScheduleStore.set(key, filtered);
-  return true;
+  const wanted = String(time || "").trim();
+  let removed = 0;
+  for (const entry of [...statusScheduleStore.values()]) {
+    if (entry.sessionId === key && (entry.time === wanted || entry.id === wanted)) {
+      if (statusScheduleRunning.has(entry.id)) continue;
+      removeStatusSchedule(entry.id);
+      removed++;
+    }
+  }
+  if (removed) {
+    try { saveStatusSchedules(); } catch (error) { console.error("[scstatus] could not save schedules:", error?.message || error); }
+  }
+  return removed > 0;
 }
 
 export async function deleteScheduleStatusTask(time, sessionId = "0") {
   return delScheduleStatus(time, sessionId);
+}
+
+function armStatusSchedule(entry) {
+  const old = statusScheduleTimers.get(entry.id);
+  if (old) clearTimeout(old);
+  statusScheduleTimers.delete(entry.id);
+  if (entry.status !== "pending") return;
+  const wait = Math.max(0, entry.runAt - Date.now());
+  const timer = setTimeout(() => {
+    statusScheduleTimers.delete(entry.id);
+    if (entry.runAt - Date.now() > 1000) return armStatusSchedule(entry); // long waits re-arm in steps
+    runScheduledStatus(entry.id).catch((error) => console.error("[scstatus] scheduled run error:", error?.message || error));
+  }, Math.min(wait, MAX_TIMER_MS));
+  if (typeof timer?.unref === "function") timer.unref();
+  statusScheduleTimers.set(entry.id, timer);
+}
+
+async function notifyStatusChat(entry, sock, text) {
+  if (!entry?.chat || !sock) return;
+  try { await sock.sendMessage(entry.chat, { text }); } catch {}
+}
+
+function persistStatusSchedulesQuietly() {
+  try { saveStatusSchedules(); } catch (error) { console.error("[scstatus] could not save schedules:", error?.message || error); }
+}
+
+/** Post one saved schedule now. Exported for tests; the timers call it. */
+export async function runScheduledStatus(id) {
+  loadStatusSchedules();
+  const entry = statusScheduleStore.get(id);
+  if (!entry || entry.status !== "pending" || statusScheduleRunning.has(id)) return { skipped: true };
+  const sock = statusSocketFor(entry.owner);
+  if (!sock) {
+    // The bot number that made this schedule is offline: keep it; restoreStatusSchedules() runs it on reconnect.
+    entry.lastError = "the WhatsApp session that created this schedule is not connected";
+    persistStatusSchedulesQuietly();
+    return { waiting: true };
+  }
+  statusScheduleRunning.add(id);
+  entry.status = "running";
+  entry.attempts = (entry.attempts || 0) + 1;
+  entry.startedAt = Date.now();
+  persistStatusSchedulesQuietly(); // saved before sending, so a restart mid-send cannot post it twice
+  const label = `"${entry.time}"`;
+  try {
+    let content;
+    if (entry.type === "text") {
+      content = { text: entry.text };
+    } else {
+      let buffer;
+      try {
+        buffer = fs.readFileSync(path.join(statusScheduleMediaDir(), path.basename(entry.mediaFile)));
+      } catch (error) {
+        throw Object.assign(new Error(`the saved ${entry.type} file is missing (${error?.code || error?.message || error})`), { stage: "upload", permanent: true });
+      }
+      if (entry.type === "image") content = { image: buffer, caption: entry.caption };
+      else if (entry.type === "video") content = { video: buffer, caption: entry.caption, mimetype: entry.mimetype || "video/mp4", gifPlayback: false };
+      else content = { audio: buffer, mimetype: entry.mimetype || "audio/ogg; codecs=opus", ptt: false };
+    }
+    const api = await import("./messageApi.js");
+    const audience = await api.buildStatusAudience(sock);
+    await api.publishStatus(sock, content, {
+      statusJidList: audience.jids,
+      onLate: (r) => {
+        const current = statusScheduleStore.get(id);
+        if (r.ok) {
+          if (current) { removeStatusSchedule(id); persistStatusSchedulesQuietly(); }
+          notifyStatusChat(entry, sock, `_Scheduled status (${entry.time}) posted successfully._`);
+        } else if (current) {
+          current.status = "failed";
+          current.lastError = api.describeStatusError(r.error);
+          persistStatusSchedulesQuietly();
+          notifyStatusChat(entry, sock, `❌ Scheduled status failed (${entry.time}): ${current.lastError}`);
+        }
+      },
+    });
+    removeStatusSchedule(id);
+    persistStatusSchedulesQuietly();
+    await notifyStatusChat(entry, sock, `_Scheduled status (${entry.time}) posted successfully._`);
+    return { ok: true };
+  } catch (error) {
+    let describe = String(error?.message || error);
+    try { describe = (await import("./messageApi.js")).describeStatusError(error); } catch {}
+    entry.lastError = describe;
+    if (error?.stage === "uncertain") {
+      // Sent once with no confirmation yet: never re-send it (that could post it twice). Kept so it is visible in the list.
+      entry.status = "unconfirmed";
+      persistStatusSchedulesQuietly();
+      await notifyStatusChat(entry, sock, `⚠️ Scheduled status (${entry.time}): ${describe}`);
+      return { ok: false, uncertain: true };
+    }
+    // Nothing reached WhatsApp at these stages (no audience, upload failed, or the socket was closed so the
+    // stanza could not be written), so a later retry cannot duplicate the post.
+    const offline = error?.stage === "send" && /connection (?:closed|lost|terminated)|not open|socket (?:closed|not open)/i.test(String(error?.message || ""));
+    const retryable = !error?.permanent && (offline || error?.stage === "audience" || error?.stage === "upload" || error?.stage === "duplicate");
+    if (retryable && entry.attempts < STATUS_SCHEDULE_MAX_ATTEMPTS) {
+      entry.status = "pending";
+      entry.runAt = Date.now() + STATUS_SCHEDULE_RETRY_MS;
+      persistStatusSchedulesQuietly();
+      armStatusSchedule(entry);
+      await notifyStatusChat(entry, sock, `⚠️ Scheduled status failed (${entry.time}): ${describe}\n_Retrying in 2 minutes (attempt ${entry.attempts + 1} of ${STATUS_SCHEDULE_MAX_ATTEMPTS})._`);
+      return { ok: false, retry: true };
+    }
+    entry.status = "failed";
+    persistStatusSchedulesQuietly();
+    await notifyStatusChat(entry, sock, `❌ Scheduled status failed (${entry.time}): ${describe}\n_It is kept in .scstatus list. Remove it with .scstatus del ${entry.time}_`);
+    console.error(`[scstatus] scheduled status ${label} failed:`, describe);
+    return { ok: false };
+  } finally {
+    statusScheduleRunning.delete(id);
+  }
+}
+
+/**
+ * Called when a WhatsApp session connects: remembers the socket and arms its saved schedules.
+ * A schedule that was mid-send when the bot stopped is not re-sent (its outcome is unknown); it is
+ * marked and reported. One missed by more than 6 hours while offline is marked expired, not posted.
+ */
+export function restoreStatusSchedules(sock) {
+  loadStatusSchedules();
+  const owner = registerStatusSocket(sock);
+  const now = Date.now();
+  let changed = false;
+  const reports = [];
+  for (const entry of statusScheduleStore.values()) {
+    if (owner && entry.owner && entry.owner !== owner) continue;
+    if (!entry.owner && owner) { entry.owner = owner; changed = true; }
+    if (entry.status === "running" && !statusScheduleRunning.has(entry.id)) {
+      entry.status = "unconfirmed";
+      entry.lastError = "the bot restarted while this status was being posted, so it may or may not have been posted. It was not sent again.";
+      changed = true;
+      reports.push([entry, `⚠️ Scheduled status (${entry.time}): ${entry.lastError}`]);
+      continue;
+    }
+    if (entry.status !== "pending") continue;
+    if (now - entry.runAt > STATUS_SCHEDULE_GRACE_MS) {
+      entry.status = "failed";
+      entry.lastError = "expired: the bot was offline at the scheduled time";
+      changed = true;
+      reports.push([entry, `❌ Scheduled status failed (${entry.time}): ${entry.lastError}. It is kept in .scstatus list.`]);
+      continue;
+    }
+    if (!statusScheduleTimers.has(entry.id)) armStatusSchedule(entry);
+  }
+  if (changed) persistStatusSchedulesQuietly();
+  for (const [entry, text] of reports) notifyStatusChat(entry, sock, text);
+  return reports.length;
+}
+
+// Test hook: forget timers and the in-memory copy so the next call re-reads the file (simulates a restart).
+export function _resetStatusSchedulesForTests() {
+  for (const t of statusScheduleTimers.values()) clearTimeout(t);
+  statusScheduleTimers.clear();
+  statusScheduleStore.clear();
+  statusScheduleRunning.clear();
+  statusScheduleLoaded = false;
+  statusSockets().clear();
 }

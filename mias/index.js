@@ -4120,6 +4120,8 @@ async function connectToWA(_0x4ec381 = ![]) {
         try {
           typeof globalThis["__restoreTkickTasks"] === "function" && globalThis["__restoreTkickTasks"](_0x5ec14e);
         } catch {}
+        // Re-arm saved .scstatus schedules on this connection (they persist across restarts).
+        import("./lib/eplugins/miasState.js").then((m) => m.restoreStatusSchedules(_0x5ec14e)).catch((e) => console.error("[scstatus] could not restore schedules:", e?.message || e));
         try {
           globalThis.__miasPluginWatchSock = _0x5ec14e;
           require("./lib/miasPluginSearch.cjs").startNewPluginWatcher({
@@ -39440,7 +39442,8 @@ cmd(["scstatus", "schedulestatus"], {
     }
     let out = '*Scheduled Status Updates:*\n\n';
     list.forEach((item, idx) => {
-      out += `${idx + 1}. Time: \`${item.time}\`\n`;
+      out += `${idx + 1}. Time: \`${item.time}\`` + (item.type && item.type !== 'text' ? ` (${item.type})` : '') + '\n';
+      if (item.status && item.status !== 'pending') out += `   _${item.status}: ${item.lastError || 'no details'}_\n`;
     });
     await sendReply(_sock, _msg, out.trim());
     return;
@@ -39449,8 +39452,8 @@ cmd(["scstatus", "schedulestatus"], {
   if (input.startsWith('del ')) {
     const time = input.slice(4).trim();
     const { delScheduleStatus } = await import('./lib/eplugins/miasState.js');
-    await delScheduleStatus(time, jid || '0');
-    await sendReply(_sock, _msg, '_Scheduled status removed._');
+    const removed = await delScheduleStatus(time, jid || '0');
+    await sendReply(_sock, _msg, removed ? '_Scheduled status removed._' : `_No scheduled status found for ${time}._`);
     return;
   }
 
@@ -39458,56 +39461,17 @@ cmd(["scstatus", "schedulestatus"], {
   const isScheduleTime = /^(?:at\s+)?\d{1,2}:\d{2}(?:\s*[ap]m)?$/i.test(input)
     || /^in\s+\d+\s*(?:s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?|d|days?)$/i.test(input);
 
-  if (isScheduleTime) {
-    const { createStatusSchedule } = await import('./lib/eplugins/miasState.js');
-    await createStatusSchedule(input, quoted ? 'media' : input, [], jid || '0');
-    await sendReply(_sock, _msg, `_Status scheduled for ${input}._`);
-    return;
-  }
-
-  // ── Audience collection so status actually posts and reaches contacts ──
-  const jidSet = new Set();
-  try {
-    const contacts = _sock.store?.contacts || globalThis.store?.contacts || {};
-    for (const k of Object.keys(contacts)) {
-      if (k.endsWith('@s.whatsapp.net') && !k.includes(':')) jidSet.add(k);
-    }
-  } catch {}
-  try {
-    const chats = _sock.store?.chats || globalThis.store?.chats || _sock.chats || {};
-    for (const k of Object.keys(chats)) {
-      if (k.endsWith('@s.whatsapp.net') && !k.includes(':')) jidSet.add(k);
-    }
-  } catch {}
-  try {
-    if (typeof _knownContacts !== 'undefined' && _knownContacts) {
-      for (const k of _knownContacts) {
-        if (typeof k === 'string' && k.endsWith('@s.whatsapp.net') && !k.includes(':')) jidSet.add(k);
-      }
-    }
-  } catch {}
-  try {
-    const groups = await _sock.groupFetchAllParticipating().catch(() => ({}));
-    for (const g of Object.values(groups || {})) {
-      for (const p of g.participants || []) {
-        const pj = typeof p.id === 'string' ? p.id : String(p.id || '');
-        const clean = pj.includes(':') ? pj.split(':')[0] + '@s.whatsapp.net' : pj;
-        if (clean.endsWith('@s.whatsapp.net')) jidSet.add(clean);
-      }
-    }
-  } catch {}
-  const senderJid = typeof getSender === 'function' ? getSender(_msg) : (_msg?.key?.participant || _msg?.key?.remoteJid);
-  if (senderJid && senderJid.endsWith('@s.whatsapp.net')) jidSet.add(senderJid);
-  const _selfJid = _sock.user?.id ? (_sock.user.id.includes(':') ? _sock.user.id.split(':')[0] + '@s.whatsapp.net' : _sock.user.id) : null;
-  if (_selfJid) jidSet.add(_selfJid);
-  const statusJidList = Array.from(jidSet);
-
   const imgMsg = quoted?.imageMessage || _msg?.message?.imageMessage;
   const vidMsg = quoted?.videoMessage || quoted?.ptvMessage || _msg?.message?.videoMessage;
   const audMsg = quoted?.audioMessage || _msg?.message?.audioMessage;
-  const textContent = input || quoted?.conversation || quoted?.extendedTextMessage?.text || '';
+  const quotedText = quoted?.conversation || quoted?.extendedTextMessage?.text || '';
+  const textContent = input || quotedText;
 
   let tempStatusFile = null;
+  const _withTimeout = (p, ms, label) => {
+    let t;
+    return Promise.race([p, new Promise((_, rej) => { t = setTimeout(() => rej(new Error(label + ' timed out')), ms); })]).finally(() => clearTimeout(t));
+  };
   const _downloadStatusToDisk = async (mediaMsg, type, ext = 'bin') => {
     if (!mediaMsg) return null;
     const rnd = require('crypto').randomBytes(6).toString('hex');
@@ -39533,54 +39497,95 @@ cmd(["scstatus", "schedulestatus"], {
           return tmp;
         }
       }
-    } catch (e) {}
+    } catch (e) {
+      console.error('[scstatus] media download error:', e?.message || e);
+    }
     return null;
   };
+  // Downloads the replied media; a failed download is reported as such, never as a WhatsApp failure.
+  const _readStatusMedia = async (mediaMsg, type, ext) => {
+    const tmp = await _downloadStatusToDisk(mediaMsg, type, ext);
+    if (!tmp || !require('fs').existsSync(tmp)) throw Object.assign(new Error(`Media download failed: could not download the ${type}.`), { stage: 'download' });
+    return require('fs').readFileSync(tmp);
+  };
+  const _cleanupStatusTemp = () => {
+    if (tempStatusFile) {
+      try {
+        if (require('fs').existsSync(tempStatusFile)) require('fs').unlinkSync(tempStatusFile);
+      } catch {}
+      tempStatusFile = null;
+    }
+  };
 
-  const _withTimeout = (p, ms, label) => {
-    let t;
-    return Promise.race([p, new Promise((_, rej) => { t = setTimeout(() => rej(new Error(label + ' timed out')), ms); })]).finally(() => clearTimeout(t));
-  };
-  const _postStatus = async (payload) => {
-    let sent = null;
-    let lastErr = null;
-    if (statusJidList.length > 0) {
-      try {
-        sent = await _withTimeout(_sock.sendMessage('status@broadcast', payload, { statusJidList }), 40000, 'Status upload');
-      } catch (e) { lastErr = e; }
+  if (isScheduleTime) {
+    const { createStatusSchedule, parseStatusScheduleTime } = await import('./lib/eplugins/miasState.js');
+    if (!parseStatusScheduleTime(input)) {
+      await sendReply(_sock, _msg, `❌ Invalid schedule time: ${input}\nUse a time like 14:30, at 9:00pm or in 10m.`);
+      return;
     }
-    if (!sent?.key?.id) {
-      try {
-        sent = await _withTimeout(_sock.sendMessage('status@broadcast', payload), 40000, 'Status upload');
-      } catch (e2) { lastErr = e2; }
+    if (!imgMsg && !vidMsg && !audMsg && !quotedText) {
+      await sendReply(_sock, _msg, `❌ Reply to the text, image, video or audio you want to schedule, then send ${CONFIG["PREFIX"]}scstatus ${input}`);
+      return;
     }
-    if (!sent?.key?.id && lastErr) throw lastErr;
-    if (!sent?.key?.id) throw new Error('WhatsApp did not confirm the status upload. No status was posted.');
-    return sent;
-  };
+    try {
+      let payload;
+      if (imgMsg) payload = { type: 'image', buffer: await _readStatusMedia(imgMsg, 'image', 'jpg'), caption: imgMsg.caption || '' };
+      else if (vidMsg) payload = { type: 'video', buffer: await _readStatusMedia(vidMsg, 'video', 'mp4'), caption: vidMsg.caption || '', mimetype: vidMsg.mimetype || 'video/mp4' };
+      else if (audMsg) payload = { type: 'audio', buffer: await _readStatusMedia(audMsg, 'audio', 'ogg'), mimetype: audMsg.mimetype || 'audio/ogg; codecs=opus' };
+      else payload = { type: 'text', text: quotedText };
+      await createStatusSchedule(input, quotedText, [], jid || '0', { sock: _sock, chat: jid, payload });
+    } catch (err) {
+      console.error('[scstatus] schedule error:', err?.message || err);
+      await sendReply(_sock, _msg, '❌ Could not schedule the status: ' + (err?.message || err));
+      return;
+    } finally {
+      _cleanupStatusTemp();
+    }
+    await sendReply(_sock, _msg, `_Status scheduled for ${input}._`);
+    return;
+  }
+
   if (imgMsg || vidMsg || audMsg || textContent) await react(_sock, _msg, '🌀').catch(() => {});
+
+  const statusApi = await import('./lib/eplugins/messageApi.js');
+  // The status is sent once, to its audience, and counts as posted only after WhatsApp's server ack.
+  // A slow or failed send is never retried, and never re-sent without its audience.
+  const _postStatus = async (payload) => {
+    const senderJid = typeof getSender === 'function' ? getSender(_msg) : (_msg?.key?.participant || _msg?.key?.remoteJid);
+    const extra = [senderJid];
+    try {
+      if (typeof _knownContacts !== 'undefined' && _knownContacts) extra.push(..._knownContacts);
+    } catch {}
+    const audience = await statusApi.buildStatusAudience(_sock, extra);
+    return statusApi.publishStatus(_sock, payload, {
+      statusJidList: audience.jids,
+      onSlow: () => sendReply(_sock, _msg, `_Still posting your status to ${audience.recipients} contacts. Please wait._`).catch(() => {}),
+      onLate: async (r) => {
+        if (r.ok) {
+          await react(_sock, _msg, '✅').catch(() => {});
+          await sendReply(_sock, _msg, '_Status updated successfully._').catch(() => {});
+        } else {
+          await sendReply(_sock, _msg, '❌ Failed to post status: ' + statusApi.describeStatusError(r.error)).catch(() => {});
+        }
+      },
+    });
+  };
 
   try {
     if (imgMsg) {
-      const tmp = await _downloadStatusToDisk(imgMsg, 'image', 'jpg');
-      if (!tmp || !require('fs').existsSync(tmp)) throw new Error('Could not download image');
-      const buffer = require('fs').readFileSync(tmp);
+      const buffer = await _readStatusMedia(imgMsg, 'image', 'jpg');
       await _postStatus({ image: buffer, caption: input || imgMsg.caption || '' });
       await react(_sock, _msg, '✅').catch(() => {});
       await sendReply(_sock, _msg, '_Status updated successfully._');
       return;
     } else if (vidMsg) {
-      const tmp = await _downloadStatusToDisk(vidMsg, 'video', 'mp4');
-      if (!tmp || !require('fs').existsSync(tmp)) throw new Error('Could not download video');
-      const buffer = require('fs').readFileSync(tmp);
+      const buffer = await _readStatusMedia(vidMsg, 'video', 'mp4');
       await _postStatus({ video: buffer, caption: input || vidMsg.caption || '', mimetype: vidMsg.mimetype || 'video/mp4', gifPlayback: false });
       await react(_sock, _msg, '✅').catch(() => {});
       await sendReply(_sock, _msg, '_Status updated successfully._');
       return;
     } else if (audMsg) {
-      const tmp = await _downloadStatusToDisk(audMsg, 'audio', 'ogg');
-      if (!tmp || !require('fs').existsSync(tmp)) throw new Error('Could not download audio');
-      const buffer = require('fs').readFileSync(tmp);
+      const buffer = await _readStatusMedia(audMsg, 'audio', 'ogg');
       await _postStatus({ audio: buffer, mimetype: audMsg.mimetype || 'audio/ogg; codecs=opus', ptt: false });
       await react(_sock, _msg, '✅').catch(() => {});
       await sendReply(_sock, _msg, '_Status updated successfully._');
@@ -39592,17 +39597,13 @@ cmd(["scstatus", "schedulestatus"], {
       return;
     }
   } catch (err) {
-    console.error('[scstatus] direct status error:', err?.message || err);
+    const why = err?.stage === 'download' ? err.message : statusApi.describeStatusError(err);
+    console.error(`[scstatus] direct status error (${err?.stage || 'unknown'}):`, why);
     await react(_sock, _msg, '❌').catch(() => {});
-    await sendReply(_sock, _msg, '❌ Failed to post status: ' + (err?.message || err));
+    await sendReply(_sock, _msg, (err?.stage === 'uncertain' || err?.stage === 'duplicate' ? '⚠️ ' : '❌ Failed to post status: ') + why);
     return;
   } finally {
-    if (tempStatusFile) {
-      try {
-        if (require('fs').existsSync(tempStatusFile)) require('fs').unlinkSync(tempStatusFile);
-      } catch {}
-      tempStatusFile = null;
-    }
+    _cleanupStatusTemp();
   }
 
   await sendReply(_sock, _msg, 'Usage:\n' + CONFIG["PREFIX"] + 'scstatus <text> (post a text status)\n' + CONFIG["PREFIX"] + 'scstatus [caption] (reply to image/video/audio/text to post it now)\n' + CONFIG["PREFIX"] + 'scstatus <time> (reply to media/text to schedule)\n' + CONFIG["PREFIX"] + 'scstatus list\n' + CONFIG["PREFIX"] + 'scstatus del <time>');

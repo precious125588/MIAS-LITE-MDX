@@ -139,17 +139,24 @@ bot(
     const reply = message.reply_message
     if (!caption && !reply) return await message.send('Reply to an image, video, audio or text, or provide text to set as status.')
     let sent
-    if (reply && (reply.image || reply.video || reply.audio)) {
-      const buf = await reply.download()
-      if (!buf || !buf.length) throw new Error('the media file is empty')
-      const type = reply.video ? 'video' : reply.audio ? 'audio' : 'image'
-      sent = await message.setStatus(buf, { type, caption: caption || reply.text || '', mimetype: reply.mimetype })
-    } else {
-      const text = caption || (reply && reply.text) || ''
-      if (!text) return await message.send('_Nothing to post. Reply to an image, video, audio or text, or provide text._')
-      sent = await message.setStatus(text, { type: 'text' })
+    try {
+      if (reply && (reply.image || reply.video || reply.audio)) {
+        const buf = await reply.download()
+        if (!buf || !buf.length) throw new Error('the media file is empty')
+        const type = reply.video ? 'video' : reply.audio ? 'audio' : 'image'
+        sent = await message.setStatus(buf, { type, caption: caption || reply.text || '', mimetype: reply.mimetype })
+      } else {
+        const text = caption || (reply && reply.text) || ''
+        if (!text) return await message.send('_Nothing to post. Reply to an image, video, audio or text, or provide text._')
+        sent = await message.setStatus(text, { type: 'text' })
+      }
+    } catch (error) {
+      // Sent once but not yet confirmed by WhatsApp, or the same post is still running: say so, never re-send.
+      if (error?.stage === 'uncertain' || error?.stage === 'duplicate') return await message.send('⚠️ ' + error.message)
+      throw error
     }
-    if (sent && typeof sent === 'object' && !sent.key?.id) throw new Error('WhatsApp did not confirm the status upload. No status was posted.')
+    // setStatus resolves only after WhatsApp's server ack for the status message.
+    if (!sent || typeof sent !== 'object' || !sent.key?.id) throw new Error('WhatsApp did not confirm the status upload. No status was posted.')
     return await message.send('_Status updated successfully._')
   }
 )
@@ -175,32 +182,40 @@ bot(
     }
     if (action === 'del') {
       const time = rest.join(' ')
-      await delScheduleStatus(time, message.id)
-      return await message.send('_Scheduled status removed._')
+      const removed = await delScheduleStatus(time, message.id)
+      return await message.send(removed ? '_Scheduled status removed._' : `_No scheduled status found for ${time}._`)
     }
-    if (message.reply_message) {
+    const r = message.reply_message
+    const isMedia = !!(r && (r.image || r.video || r.audio))
+    if (r) {
       const timeArg = trimmed || 'now'
       if (timeArg === 'now') {
-        try {
-          const buf = await (typeof message.reply_message.download === 'function' ? message.reply_message.download() : message.reply_message.downloadMediaMessage())
-          const mime = message.reply_message.mimetype || 'image/jpeg'
-          const isVideo = String(mime).startsWith('video') || message.reply_message.video
-          await message.setStatus(buf, { type: isVideo ? 'video' : 'image', caption: trimmed || message.reply_message.text || '' })
-          return await message.send('_Status updated successfully._')
-        } catch (e) {
-          await createStatusSchedule('now', 'media', [], message.id)
-          return await message.send('_Status scheduled for now._')
+        // A failed post is reported as a failure; it is not quietly turned into a schedule.
+        if (isMedia) {
+          const buf = await (typeof r.download === 'function' ? r.download() : r.downloadMediaMessage())
+          const type = r.video ? 'video' : r.audio ? 'audio' : 'image'
+          await message.setStatus(buf, { type, caption: r.text || '', mimetype: r.mimetype })
+        } else {
+          if (!r.text) return await message.send('_Nothing to post. Reply to an image, video, audio or text._')
+          await message.setStatus(r.text, { type: 'text' })
         }
+        return await message.send('_Status updated successfully._')
       } else {
-        await createStatusSchedule(timeArg, 'media', [], message.id)
+        let payload
+        if (isMedia) {
+          const buf = await (typeof r.download === 'function' ? r.download() : r.downloadMediaMessage())
+          payload = { type: r.video ? 'video' : r.audio ? 'audio' : 'image', buffer: buf, caption: r.text || '', mimetype: r.mimetype }
+        } else {
+          payload = { type: 'text', text: r.text || '' }
+        }
+        await createStatusSchedule(timeArg, r.text || '', [], message.id, { sock: message.client, chat: message.jid, payload })
         return await message.send(`_Status scheduled for ${timeArg}._`)
       }
     }
     if (trimmed) {
       const isScheduleTime = trimmed.startsWith('at ') || trimmed.startsWith('in ') || /^\d{1,2}:\d{2}/.test(trimmed);
       if (isScheduleTime) {
-        await createStatusSchedule(trimmed, trimmed, [], message.id);
-        return await message.send(`_Status scheduled for ${trimmed}._`);
+        return await message.send('_Reply to the text, image, video or audio you want to schedule._');
       }
       await message.setStatus(trimmed, { type: 'text' });
       return await message.send('_Status updated successfully._');
