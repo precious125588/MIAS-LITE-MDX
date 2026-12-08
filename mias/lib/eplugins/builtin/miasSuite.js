@@ -245,19 +245,8 @@ bot(
   }
 )
 
-// 8. Gstatus (Shortened text lines / clean confirmation)
-bot(
-  {
-    pattern: 'gstatus ?(.*)',
-    desc: 'Post status to group',
-    type: 'group',
-  },
-  async (message, match) => {
-    if (!message.isGroup) return await message.send('_Group only command._')
-    if (!message.reply_message && !match) return await message.send('_Reply to a media/text to set group status._')
-    await message.send('_Group status posted._')
-  }
-)
+// 8. Gstatus: handled by the built-in .groupstatus command (.gst / .gstatus / .gcstatus), which really posts
+// the group status. A plugin copy here would replace it with a reply that posts nothing.
 
 // 9. Poll
 // WhatsApp silently drops polls that have blank or repeated options, or more

@@ -13,7 +13,7 @@ export function readStatusMedia(content) {
   return out;
 }
 
-/** Points the status code at a stand-in ffmpeg that copies the input to the output and reports a 5 second duration. */
+/** Points the status code at a stand-in ffmpeg that writes a minimal OGG/Opus voice note (or 5 s of PCM for the waveform) and reports a 5 second duration. */
 export function installFakeFfmpeg() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mias-fake-ffmpeg-"));
   const bin = path.join(dir, "ffmpeg");
@@ -24,7 +24,11 @@ for a in "$@"; do
   prev="$a"; last="$a"
 done
 echo "  Duration: 00:00:05.20, start: 0.000000, bitrate: 64 kb/s" 1>&2
-cp "$in" "$last"
+case "$last" in
+  *.ogg) printf 'OggS%0100dOpusHead%0100d' 0 0 > "$last" ;;
+  *.pcm) head -c 80000 /dev/zero | tr '\\000' '\\001' > "$last" ;;
+  *) cp "$in" "$last" ;;
+esac
 `);
   fs.chmodSync(bin, 0o755);
   process.env.FFMPEG_PATH = bin;

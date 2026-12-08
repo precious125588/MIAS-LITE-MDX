@@ -519,6 +519,12 @@ export function nextStatusBackgroundColor() {
   return STATUS_BACKGROUND_COLORS[index];
 }
 
+/** "#RRGGBB" as the opaque ARGB number WhatsApp stores on a status (backgroundArgb). */
+export function statusColorArgb(hex) {
+  const m = /^#?([0-9a-f]{6})$/i.exec(String(hex || "").trim());
+  return ((0xff000000 | parseInt(m ? m[1] : "075E54", 16)) >>> 0);
+}
+
 /**
  * Shapes a status the way the WhatsApp phone app sends it:
  *  - text: a coloured text status (background colour + font), not a plain chat-style text message.
@@ -556,15 +562,19 @@ export function shapeStatusMessage(content, statusJidList) {
 // holding another copy in memory, and the folder is deleted when the post finishes, whether it worked or not.
 export const STATUS_TEMP_ROOT = () => process.env.MIAS_STATUS_TEMP_DIR || path.join(os.tmpdir(), "mias-status");
 
-async function ffmpegBin() {
-  if (process.env.FFMPEG_PATH && existsSync(process.env.FFMPEG_PATH)) return process.env.FFMPEG_PATH;
+/** Every usable ffmpeg on this server, best first: FFMPEG_PATH, ffmpeg-static, then the system one. */
+async function ffmpegCandidates() {
+  const list = [];
+  const add = (p) => { if (p && !list.includes(p)) list.push(p); };
+  if (process.env.FFMPEG_PATH && existsSync(process.env.FFMPEG_PATH)) add(process.env.FFMPEG_PATH);
   try {
     const mod = await import("ffmpeg-static");
     const p = typeof mod === "string" ? mod : mod.default;
-    if (p && existsSync(p)) return p;
+    if (p && existsSync(p)) add(p);
   } catch {}
-  for (const p of ["/usr/bin/ffmpeg", "/usr/local/bin/ffmpeg", "/bin/ffmpeg"]) if (existsSync(p)) return p;
-  return "ffmpeg";
+  for (const p of ["/usr/bin/ffmpeg", "/usr/local/bin/ffmpeg", "/bin/ffmpeg"]) if (existsSync(p)) add(p);
+  if (!list.length) add("ffmpeg");
+  return list;
 }
 
 /** True for a real OGG container holding Opus audio (what WhatsApp voice notes are). */
@@ -572,29 +582,110 @@ export function isOggOpus(buf) {
   return Buffer.isBuffer(buf) && buf.length > 64 && buf.subarray(0, 4).toString("latin1") === "OggS" && buf.subarray(0, 200).includes(Buffer.from("OpusHead"));
 }
 
+// Encoder settings tried in turn: libopus (what WhatsApp itself uses), then ffmpeg's built-in Opus encoder
+// for ffmpeg builds that ship without libopus.
+const VOICE_ENCODERS = [
+  ["-c:a", "libopus", "-b:a", "64k", "-vbr", "on", "-application", "voip"],
+  ["-c:a", "opus", "-strict", "-2", "-b:a", "64k"],
+];
+
+const parseFfmpegDuration = (text) => {
+  const m = /Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)/.exec(String(text || ""));
+  return m ? Math.max(1, Math.round(Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]))) : 0;
+};
+
 /**
- * Converts any audio (MP3, M4A/AAC, WAV, mislabelled "opus", video with sound...) to the OGG/Opus voice-note
- * format WhatsApp plays in status: mono, 48 kHz, libopus. Sending other audio as a voice status is what makes
- * WhatsApp show "This audio isn't available because something is wrong with the audio file".
+ * Converts any audio (MP3, M4A/AAC, WAV, AMR, mislabelled "opus", video with sound...) to the OGG/Opus
+ * voice-note format WhatsApp plays in status: mono, 48 kHz, Opus. Sending other audio as a voice status is
+ * what makes WhatsApp show "This audio isn't available because something is wrong with the audio file".
+ * Every ffmpeg found on the server and both Opus encoders are tried until one produces a real OGG/Opus file,
+ * so a broken ffmpeg-static download or an ffmpeg without libopus does not stop the post.
  * Returns the duration in seconds read from ffmpeg (0 when unknown).
  */
-export async function convertToVoiceNote(inputFile, outputFile, { runner } = {}) {
+export async function convertToVoiceNote(inputFile, outputFile, { runner, bins } = {}) {
   const run = runner || (await import("../ffmpegRunner.js")).runChecked;
-  const res = await run(await ffmpegBin(), [
-    "-y", "-hide_banner", "-i", inputFile,
-    "-vn", "-map_metadata", "-1", "-ac", "1", "-ar", "48000",
-    "-c:a", "libopus", "-b:a", "64k", "-vbr", "on", "-application", "voip",
-    "-f", "ogg", outputFile,
-  ], { timeoutMs: 120000, captureStdout: false });
-  const m = /Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)/.exec(String(res?.out || ""));
-  return m ? Math.max(1, Math.round(Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]))) : 0;
+  const errors = [];
+  for (const bin of bins || (await ffmpegCandidates())) {
+    for (const encoder of VOICE_ENCODERS) {
+      try {
+        await fs.rm(outputFile, { force: true }).catch(() => {});
+        const res = await run(bin, [
+          "-y", "-hide_banner", "-nostdin", "-i", inputFile,
+          "-map", "0:a:0", "-vn", "-sn", "-dn", "-map_metadata", "-1",
+          "-ac", "1", "-ar", "48000", ...encoder,
+          "-f", "ogg", outputFile,
+        ], { timeoutMs: 120000, captureStdout: false });
+        const head = await fs.readFile(outputFile).then((b) => b.subarray(0, 256)).catch(() => Buffer.alloc(0));
+        if (!isOggOpus(head)) throw new Error("ffmpeg did not produce an OGG/Opus file");
+        return parseFfmpegDuration(res?.out);
+      } catch (error) {
+        const text = `${error?.message || error}\n${error?.stderr || ""}`;
+        errors.push(String(error?.message || error));
+        // The file itself is unreadable or has no sound: another ffmpeg will not do better.
+        if (/Invalid data found|matches no streams|does not contain any stream|Output file .*does not contain|moov atom not found/i.test(text)) {
+          await fs.rm(outputFile, { force: true }).catch(() => {});
+          throw new Error(/matches no streams|does not contain any stream/i.test(text) ? "the file has no sound track" : "the file is not readable audio");
+        }
+        // A missing encoder only rules out this encoder; a binary that cannot start rules out this ffmpeg.
+        if (error?.code === "ENOENT" || error?.code === "EACCES" || /spawn .*ENOENT|ENOEXEC|exec format error/i.test(text)) break;
+      }
+    }
+  }
+  await fs.rm(outputFile, { force: true }).catch(() => {});
+  throw new Error(errors[errors.length - 1] || "ffmpeg is not installed");
+}
+
+const WAVEFORM_BARS = 64;
+const WAVEFORM_RATE = 8000;
+
+/** 64 bar heights (0-100) from signed 16-bit mono PCM, the waveform WhatsApp draws on a voice note. */
+export function waveformFromPcm(pcm, bars = WAVEFORM_BARS) {
+  const samples = Math.floor((pcm?.length || 0) / 2);
+  const out = new Uint8Array(bars);
+  if (!samples) return out;
+  const levels = new Array(bars).fill(0);
+  const per = samples / bars;
+  for (let b = 0; b < bars; b++) {
+    const from = Math.floor(b * per);
+    const to = Math.max(from + 1, Math.floor((b + 1) * per));
+    let sum = 0;
+    let n = 0;
+    for (let i = from; i < to && i < samples; i++) { sum += Math.abs(pcm.readInt16LE(i * 2)); n++; }
+    levels[b] = n ? sum / n : 0;
+  }
+  const max = Math.max(...levels);
+  if (max > 0) for (let b = 0; b < bars; b++) out[b] = Math.round((levels[b] / max) * 100);
+  return out;
+}
+
+/**
+ * Reads the exact length and the waveform of a voice note with ffmpeg, so WhatsApp shows the bars and the
+ * right time on the status (without them it draws a flat dotted line). Returns { seconds, waveform } or null.
+ */
+export async function voiceNoteDetails(file, { runner, bins } = {}) {
+  const run = runner || (await import("../ffmpegRunner.js")).runChecked;
+  const pcmFile = `${file}.pcm`;
+  try {
+    for (const bin of bins || (await ffmpegCandidates())) {
+      try {
+        await run(bin, ["-y", "-hide_banner", "-nostdin", "-i", file, "-vn", "-ac", "1", "-ar", String(WAVEFORM_RATE), "-f", "s16le", pcmFile], { timeoutMs: 60000, captureStdout: false });
+        const pcm = await fs.readFile(pcmFile);
+        if (pcm.length < 2) continue;
+        return { seconds: Math.max(1, Math.round(pcm.length / 2 / WAVEFORM_RATE)), waveform: waveformFromPcm(pcm) };
+      } catch {}
+    }
+    return null;
+  } finally {
+    await fs.rm(pcmFile, { force: true }).catch(() => {});
+  }
 }
 
 /**
  * Writes the status media to a temp folder and returns { content, cleanup }: content points Baileys at the
  * file ({ url }), audio is converted to a real voice note first. cleanup() deletes the folder.
  */
-export async function prepareStatusMedia(content, { convert = convertToVoiceNote } = {}) {
+export async function prepareStatusMedia(content, opts = {}) {
+  const convert = opts.convert || convertToVoiceNote;
   const key = ["image", "video", "audio"].find((k) => content?.[k]);
   if (!key) return { content, cleanup: async () => {} };
   const dir = path.join(STATUS_TEMP_ROOT(), `${Date.now().toString(36)}-${randomBytes(4).toString("hex")}`);
@@ -617,6 +708,8 @@ export async function prepareStatusMedia(content, { convert = convertToVoiceNote
     let seconds = 0;
     try {
       seconds = await convert(input, voice);
+      const head = await fs.readFile(voice).then((b) => b.subarray(0, 256)).catch(() => Buffer.alloc(0));
+      if (!isOggOpus(head)) throw new Error("the converted file is not a playable voice note");
     } catch (error) {
       // Without ffmpeg only a file that already is OGG/Opus can be sent as a voice status.
       const head = await fs.readFile(input).then((b) => b.subarray(0, 256)).catch(() => Buffer.alloc(0));
@@ -628,7 +721,10 @@ export async function prepareStatusMedia(content, { convert = convertToVoiceNote
     out.audio = { url: voice };
     out.mimetype = "audio/ogg; codecs=opus";
     out.ptt = true;
+    const details = await (opts.details || voiceNoteDetails)(voice).catch(() => null);
+    if (details?.seconds > 0) seconds = details.seconds;
     if (seconds > 0) out.seconds = seconds;
+    if (details?.waveform?.length) out.waveform = details.waveform;
     return { content: out, cleanup };
   } catch (error) {
     await cleanup();

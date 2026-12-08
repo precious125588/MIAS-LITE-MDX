@@ -58131,6 +58131,7 @@ try {
       };
       const _0x46af67 = setTimeout(() => _0x523267('❌'), 0xea60);
       try {
+        const _gstStatusApi = await import("./lib/eplugins/messageApi.js");
         const _0x5d35cb = (_0x3b60ed || [])["filter"](_0x539af9 => {
           const _0xc4fffd = String(_0x539af9 || '')["toLowerCase"]()["replace"](/^[.!#/]/, '');
           return !_0x3631ed['has'](_0xc4fffd);
@@ -58187,13 +58188,15 @@ try {
             throw new Error("There is no text to post. Reply to a text message or type the text after the command.");
           }
           let _0x12b6b5 = ![];
+          // each group text status gets the next background colour in turn, like .setstatus
+          const _gstColor = _gstStatusApi.nextStatusBackgroundColor();
           try {
             await _0x55573d["relayMessage"]('status@broadcast', {
               'groupStatusMessageV2': {
                 'message': {
                   'extendedTextMessage': {
                     'text': _0x595296,
-                    'backgroundArgb': 0xff000000,
+                    'backgroundArgb': _gstStatusApi.statusColorArgb(_gstColor),
                     'textArgb': 0xffffffff,
                     'font': 0x1,
                     'contextInfo': {
@@ -58217,7 +58220,11 @@ try {
               'isGroupStatus': !![],
               'mentionedJid': []
             }
-          }, _0x38595a));
+          }, {
+            ..._0x38595a,
+            'backgroundColor': _gstColor,
+            'font': 0x1
+          }));
           _0x3d3bdd = !![];
         } else {
           const _0x5b52f4 = await _0x43994e(_0x10ebee['raw'], _0x10ebee['kind']);
@@ -58226,6 +58233,8 @@ try {
           }
           const _0x24fb8a = _0x10ebee["raw"]['mimetype'] || '';
           const _0x1eb354 = _0x5a3831 || '';
+          let _gstCleanup = async () => {};
+          let _gstSendOpts = null;
           const _0x1e3bb1 = _0x10ebee['kind'] === "image";
           const _0x24b76f = _0x10ebee["kind"] === "video" || _0x10ebee['kind'] === "ptv";
           const _0x2420d9 = _0x10ebee["kind"] === "audio";
@@ -58248,10 +58257,17 @@ try {
               };
             } else {
               if (_0x2420d9) {
-                _0x2b103c = {
+                // WhatsApp only plays a real OGG/Opus voice note in a status: convert it first (on disk),
+                // with its length and waveform, or refuse it instead of posting a broken audio.
+                const _gstPrepared = await _gstStatusApi.prepareStatusMedia({
                   'audio': _0x5b52f4,
-                  'mimetype': _0x24fb8a || "audio/ogg; codecs=opus",
-                  'ptt': ![]
+                  'mimetype': _0x24fb8a || "audio/ogg; codecs=opus"
+                });
+                _gstCleanup = _gstPrepared.cleanup;
+                _0x2b103c = _gstPrepared.content;
+                _gstSendOpts = {
+                  ..._0x38595a,
+                  'backgroundColor': _gstStatusApi.nextStatusBackgroundColor()
                 };
               } else {
                 if (_0x22a224) {
@@ -58287,7 +58303,11 @@ try {
             'isGroupStatus': !![],
             'mentionedJid': []
           };
-          await _0x55573d["sendMessage"]("status@broadcast", _0x2b103c, _0x38595a);
+          try {
+            await _0x55573d["sendMessage"]("status@broadcast", _0x2b103c, _gstSendOpts || _0x38595a);
+          } finally {
+            await _gstCleanup();
+          }
           _0x3d3bdd = !![];
         }
         clearTimeout(_0x46af67);
