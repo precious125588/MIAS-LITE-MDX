@@ -25810,6 +25810,20 @@ try {
 } catch (_0x50f9d4) {
   console["error"]("[eplugin] built-in plugin manager failed to load:", _0x50f9d4?.["message"] || _0x50f9d4);
 }
+// .post is a hidden alias of .setstatus: it runs the same handler and is not listed in the menu.
+try {
+  const _setStatusEntry = commands["get"]("setstatus");
+  if (_setStatusEntry && typeof _setStatusEntry["handler"] === "function") {
+    aliases["set"]("post", "setstatus");
+    commands["set"]("post", {
+      ..._setStatusEntry,
+      'canonical': "setstatus",
+      'isAlias': true
+    });
+  }
+} catch (_postAliasErr) {
+  console["error"]("[eplugin] could not register .post as an alias of .setstatus:", _postAliasErr?.["message"] || _postAliasErr);
+}
 cmd("test", {
   'desc': "Test bot",
   'category': "DEBUG"
@@ -39295,8 +39309,7 @@ cmd(["or", "openrouter"], {
   }
 });
 
-// .post is a hidden alias of .scstatus: both post text, image, video or audio to your status.
-cmd(["scstatus", "schedulestatus", "post"], {
+cmd(["scstatus", "schedulestatus"], {
   'desc': "Post text, image, video or audio to your WhatsApp status, or schedule it — .scstatus [text/caption] (reply to media/text)",
   'category': "WHATSAPP",
   'ownerOnly': true

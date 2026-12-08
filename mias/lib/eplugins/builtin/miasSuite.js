@@ -126,23 +126,30 @@ bot(
 )
 
 // 7. Setstatus & Scstatus
+// .post is a hidden alias of .setstatus (registered in index.js), so both run this handler.
 bot(
   {
     pattern: 'setstatus ?(.*)',
-    desc: 'Update WhatsApp status',
+    desc: 'Post text, image, video or audio to your WhatsApp status (reply to media/text + .setstatus [caption])',
     fromMe: true,
     type: 'whatsapp',
   },
   async (message, match) => {
-    if (!match && !message.reply_message) return await message.send('Reply to a media or provide text to set as status.')
-    if (message.reply_message) {
-      const buf = await message.reply_message.download()
-      const mime = message.reply_message.mimetype || 'image/jpeg'
-      const isVideo = mime.startsWith('video')
-      await message.setStatus(buf, { type: isVideo ? 'video' : 'image', caption: match || '' })
+    const caption = String(match || '').trim()
+    const reply = message.reply_message
+    if (!caption && !reply) return await message.send('Reply to an image, video, audio or text, or provide text to set as status.')
+    let sent
+    if (reply && (reply.image || reply.video || reply.audio)) {
+      const buf = await reply.download()
+      if (!buf || !buf.length) throw new Error('the media file is empty')
+      const type = reply.video ? 'video' : reply.audio ? 'audio' : 'image'
+      sent = await message.setStatus(buf, { type, caption: caption || reply.text || '', mimetype: reply.mimetype })
     } else {
-      await message.setStatus(match, { type: 'text' })
+      const text = caption || (reply && reply.text) || ''
+      if (!text) return await message.send('_Nothing to post. Reply to an image, video, audio or text, or provide text._')
+      sent = await message.setStatus(text, { type: 'text' })
     }
+    if (sent && typeof sent === 'object' && !sent.key?.id) throw new Error('WhatsApp did not confirm the status upload. No status was posted.')
     return await message.send('_Status updated successfully._')
   }
 )

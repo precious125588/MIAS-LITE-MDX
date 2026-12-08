@@ -377,6 +377,9 @@ export function createMessage({ sock, msg, session, text, host = {}, textFilter 
       if (statusType === "video") {
         return sock.sendMessage("status@broadcast", { video: quotedMsg, caption }, sendOpts);
       }
+      if (statusType === "audio") {
+        return sock.sendMessage("status@broadcast", { audio: quotedMsg, mimetype: opts.mimetype || "audio/ogg; codecs=opus", ptt: false }, sendOpts);
+      }
       return sock.sendMessage("status@broadcast", { image: quotedMsg, caption }, sendOpts);
     }
     const contacts = Object.keys(sock?.store?.contacts || {}).filter(isUserJid);
