@@ -12809,7 +12809,7 @@ const MENU_CATEGORIES = [{
 }, {
   'name': "WHATSAPP",
   'emoji': '📱',
-  'cmds': ["scstatus", "setstatus", "unsend", "forward", "block", 'unblock', "blockall", 'post', "channelstatus", "clear", "pinchat", 'unpinchat', "mute", "unmute", "unmutechat", "cleanlast", "pin", "unpin", "star", "unstar", "archive", "unarchive", "del", "channel", "channelinfo", "channelreact", 'channelreactlink', "channelstats", "channelupdate", "chinfo", "chnInfo", "chnreact", 'creact', "creactchannel", 'cupdate', "reactchannel"]
+  'cmds': ["scstatus", "setstatus", "unsend", "forward", "block", 'unblock', "blockall", "channelstatus", "clear", "pinchat", 'unpinchat', "mute", "unmute", "unmutechat", "cleanlast", "pin", "unpin", "star", "unstar", "archive", "unarchive", "del", "channel", "channelinfo", "channelreact", 'channelreactlink', "channelstats", "channelupdate", "chinfo", "chnInfo", "chnreact", 'creact', "creactchannel", 'cupdate', "reactchannel"]
 }];
 MENU_CATEGORIES["splice"](0x0, MENU_CATEGORIES['length'], ...MENU_CATEGORIES['filter'](({
   name: _0x41380e
@@ -30041,118 +30041,6 @@ cmd("blockall", {
     }
   });
 });
-cmd("post", {
-  'desc': "Post text, image, video or audio to your WhatsApp status (reply to media + .post [caption])",
-  'category': 'WHATSAPP',
-  'ownerOnly': !![]
-}, async (_0x213cc9, _0x41d186, _0x52a6a5) => {
-  const _0x2892a6 = _0x41d186["message"]?.["extendedTextMessage"]?.["contextInfo"]?.["quotedMessage"];
-  const _0xf4f624 = _0x2892a6?.["imageMessage"] || _0x41d186["message"]?.["imageMessage"];
-  const _0x569f01 = _0x2892a6?.['videoMessage'] || _0x41d186["message"]?.["videoMessage"];
-  const _0x3bfa5b = _0x2892a6?.["audioMessage"] || _0x41d186["message"]?.["audioMessage"];
-  const _0x110ad8 = (Array["isArray"](_0x52a6a5) ? _0x52a6a5 : [])["join"]('\x20')["trim"]();
-  const _0x1a5929 = _0xf4f624 ? 'image' : _0x569f01 ? "video" : _0x3bfa5b ? "audio" : _0x110ad8 ? "text" : '';
-  const _0x3e6204 = '📤\x20*' + CONFIG['PREFIX'] + "post usage:*\n• *" + CONFIG['PREFIX'] + "post <text>* — post text\n• Reply to an image + *" + CONFIG["PREFIX"] + "post [caption]*\n• Reply to a video + *" + CONFIG["PREFIX"] + "post [caption]*\n• Reply to an audio + *" + CONFIG["PREFIX"] + 'post*';
-  if (!_0x1a5929) {
-    await react(_0x213cc9, _0x41d186, '❌');
-    await sendReply(_0x213cc9, _0x41d186, _0x3e6204);
-    return;
-  }
-  await react(_0x213cc9, _0x41d186, '🌀');
-  const _0x487b60 = async _0x5e0333 => {
-    await react(_0x213cc9, _0x41d186, '❌');
-    await sendReply(_0x213cc9, _0x41d186, _0x5e0333);
-  };
-  const _0x1cb985 = 0xea60;
-  let _0x5a5ca6 = ![];
-  const _0x2e99ff = setTimeout(() => {
-    !_0x5a5ca6 && (_0x5a5ca6 = !![], react(_0x213cc9, _0x41d186, '❌')["catch"](() => {}), sendReply(_0x213cc9, _0x41d186, "❌ Status post timed out after 60 seconds. Nothing was posted.")["catch"](() => {}));
-  }, _0x1cb985);
-  try {
-    let _0xd75cfd;
-    if (_0x1a5929 === 'text') {
-      _0xd75cfd = {
-        'text': _0x110ad8,
-        'backgroundColor': "#075E54",
-        'font': 0x0
-      };
-    } else {
-      const _0x19fd64 = _0x1a5929 === 'image' ? _0xf4f624 : _0x1a5929 === 'video' ? _0x569f01 : _0x3bfa5b;
-      const _0x351bf3 = (async () => {
-        const _0x219a9f = await downloadContentFromMessage(_0x19fd64, _0x1a5929);
-        let _0x43780d = Buffer['from']([]);
-        for await (const _0xf0827d of _0x219a9f) {
-          _0x43780d = Buffer["concat"]([_0x43780d, _0xf0827d]);
-        }
-        return _0x43780d;
-      })();
-      const _0x53bb0c = await Promise["race"]([_0x351bf3, new Promise((_0x2188d9, _0x4aa89f) => setTimeout(() => _0x4aa89f(new Error("Media download timed out")), 0x7530))]);
-      if (!_0x53bb0c || !_0x53bb0c['length']) {
-        throw new Error("the media file is empty");
-      }
-      if (_0x1a5929 === "image") {
-        _0xd75cfd = {
-          'image': _0x53bb0c,
-          'caption': _0x110ad8
-        };
-      } else {
-        if (_0x1a5929 === "video") {
-          _0xd75cfd = {
-            'video': _0x53bb0c,
-            'caption': _0x110ad8,
-            'gifPlayback': ![],
-            'mimetype': "video/mp4"
-          };
-        } else {
-          _0xd75cfd = {
-            'audio': _0x53bb0c,
-            'mimetype': _0x3bfa5b["mimetype"] || "audio/ogg; codecs=opus",
-            'ptt': ![]
-          };
-        }
-      }
-    }
-    const _0x2473e6 = Object["keys"](_0x213cc9['store']?.["contacts"] || {})["filter"](_0x10be85 => typeof _0x10be85 === "string" && _0x10be85["endsWith"]("@s.whatsapp.net") && !_0x10be85["includes"](':'));
-    const _0x48c6f8 = _0x213cc9["user"]?.['id'] ? _0x213cc9["user"]['id']["split"](':')[0x0]["split"]('@')[0x0] + '@s.whatsapp.net' : null;
-    if (_0x48c6f8 && !_0x2473e6["includes"](_0x48c6f8)) {
-      _0x2473e6["push"](_0x48c6f8);
-    }
-    let _0x3ce7ad = null;
-    let _0x457e74 = null;
-    if (_0x2473e6["length"] > 0x0) {
-      try {
-        _0x3ce7ad = await Promise["race"]([_0x213cc9['sendMessage']("status@broadcast", _0xd75cfd, {
-          'statusJidList': _0x2473e6
-        }), new Promise((_0x5ba61f, _0x5296cd) => setTimeout(() => _0x5296cd(new Error("Status upload timed out")), 0x9c40))]);
-      } catch (_0x20c732) {
-        _0x457e74 = _0x20c732;
-      }
-    }
-    if (!_0x3ce7ad?.["key"]?.['id']) {
-      try {
-        _0x3ce7ad = await Promise["race"]([_0x213cc9["sendMessage"]('status@broadcast', _0xd75cfd), new Promise((_0x3aa312, _0x31a934) => setTimeout(() => _0x31a934(new Error('Status\x20upload\x20timed\x20out')), 0x9c40))]);
-        _0x457e74 = null;
-      } catch (_0xe5277f) {
-        _0x457e74 = _0xe5277f;
-      }
-    }
-    if (!_0x3ce7ad?.["key"]?.['id'] && _0x457e74) {
-      throw _0x457e74;
-    }
-    if (!_0x3ce7ad?.["key"]?.['id']) {
-      throw new Error("WhatsApp did not confirm the status upload. No status was posted.");
-    }
-    _0x5a5ca6 = !![];
-    clearTimeout(_0x2e99ff);
-    const _0x3045fd = _0x1a5929 === "text" ? "Text" : _0x1a5929[0x0]['toUpperCase']() + _0x1a5929['slice'](0x1);
-    await react(_0x213cc9, _0x41d186, '✅');
-    await sendReply(_0x213cc9, _0x41d186, '✅\x20*' + _0x3045fd + " posted to status successfully!*");
-  } catch (_0x2beaa6) {
-    _0x5a5ca6 = !![];
-    clearTimeout(_0x2e99ff);
-    await _0x487b60(__confirmReplies["describePostFailure"]("send", _0x2beaa6, CONFIG["PREFIX"]));
-  }
-});
 globalThis["__miasConfirmReply"] = async (_0x119392, _0x1fed0e, _0xa6998f) => {
   try {
     const _0x50f6fc = _0x1fed0e?.["key"]?.["remoteJid"];
@@ -39407,8 +39295,9 @@ cmd(["or", "openrouter"], {
   }
 });
 
-cmd(["scstatus", "schedulestatus"], {
-  'desc': "Schedule status update or post status — .scstatus <time> (reply to media/text)",
+// .post is a hidden alias of .scstatus: both post text, image, video or audio to your status.
+cmd(["scstatus", "schedulestatus", "post"], {
+  'desc': "Post text, image, video or audio to your WhatsApp status, or schedule it — .scstatus [text/caption] (reply to media/text)",
   'category': "WHATSAPP",
   'ownerOnly': true
 }, async (_sock, _msg, _args) => {
@@ -39449,7 +39338,9 @@ cmd(["scstatus", "schedulestatus"], {
     return;
   }
 
-  const isScheduleTime = input.startsWith('at ') || input.startsWith('in ') || /^\d{1,2}:\d{2}/.test(input);
+  // Only a bare time schedules (".scstatus 14:30", "at 9:00pm", "in 10m"); any other text is posted as a text status.
+  const isScheduleTime = /^(?:at\s+)?\d{1,2}:\d{2}(?:\s*[ap]m)?$/i.test(input)
+    || /^in\s+\d+\s*(?:s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?|d|days?)$/i.test(input);
 
   if (isScheduleTime) {
     const { createStatusSchedule } = await import('./lib/eplugins/miasState.js');
@@ -39515,10 +39406,12 @@ cmd(["scstatus", "schedulestatus"], {
         }
       }
       if (typeof downloadContentFromMessage === 'function') {
-        const stream = await downloadContentFromMessage(mediaMsg, type);
-        const chunks = [];
-        for await (const chunk of stream) chunks.push(chunk);
-        const b = Buffer.concat(chunks);
+        const b = await _withTimeout((async () => {
+          const stream = await downloadContentFromMessage(mediaMsg, type);
+          const chunks = [];
+          for await (const chunk of stream) chunks.push(chunk);
+          return Buffer.concat(chunks);
+        })(), 30000, 'Media download');
         if (b && b.length > 0) {
           require('fs').writeFileSync(tmp, b);
           return tmp;
@@ -39528,22 +39421,28 @@ cmd(["scstatus", "schedulestatus"], {
     return null;
   };
 
+  const _withTimeout = (p, ms, label) => {
+    let t;
+    return Promise.race([p, new Promise((_, rej) => { t = setTimeout(() => rej(new Error(label + ' timed out')), ms); })]).finally(() => clearTimeout(t));
+  };
   const _postStatus = async (payload) => {
     let sent = null;
     let lastErr = null;
     if (statusJidList.length > 0) {
       try {
-        sent = await _sock.sendMessage('status@broadcast', payload, { statusJidList });
+        sent = await _withTimeout(_sock.sendMessage('status@broadcast', payload, { statusJidList }), 40000, 'Status upload');
       } catch (e) { lastErr = e; }
     }
     if (!sent?.key?.id) {
       try {
-        sent = await _sock.sendMessage('status@broadcast', payload);
+        sent = await _withTimeout(_sock.sendMessage('status@broadcast', payload), 40000, 'Status upload');
       } catch (e2) { lastErr = e2; }
     }
     if (!sent?.key?.id && lastErr) throw lastErr;
+    if (!sent?.key?.id) throw new Error('WhatsApp did not confirm the status upload. No status was posted.');
     return sent;
   };
+  if (imgMsg || vidMsg || audMsg || textContent) await react(_sock, _msg, '🌀').catch(() => {});
 
   try {
     if (imgMsg) {
@@ -39590,7 +39489,7 @@ cmd(["scstatus", "schedulestatus"], {
     }
   }
 
-  await sendReply(_sock, _msg, 'Usage:\n' + CONFIG["PREFIX"] + 'scstatus list\n' + CONFIG["PREFIX"] + 'scstatus del <time>\n' + CONFIG["PREFIX"] + 'scstatus <time> (reply to media/text)\n' + CONFIG["PREFIX"] + 'scstatus (reply to media/text to set immediately)');
+  await sendReply(_sock, _msg, 'Usage:\n' + CONFIG["PREFIX"] + 'scstatus <text> (post a text status)\n' + CONFIG["PREFIX"] + 'scstatus [caption] (reply to image/video/audio/text to post it now)\n' + CONFIG["PREFIX"] + 'scstatus <time> (reply to media/text to schedule)\n' + CONFIG["PREFIX"] + 'scstatus list\n' + CONFIG["PREFIX"] + 'scstatus del <time>');
 });
 
 cmd(["dalle", "dalle3", "dallexl"], {
