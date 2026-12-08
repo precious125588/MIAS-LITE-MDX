@@ -24455,9 +24455,13 @@ async function __miasAdminChange(_sock, _msg, _args, _action) {
       await _sock.sendMessage(_chat, { react: { text: e, key: _msg.key } });
     } catch (_) {}
   };
-  const _text = async t => {
+  const _text = async (t, mentions = []) => {
     try {
-      await _sock.sendMessage(_chat, { text: t }, { quoted: _msg });
+      const payload = { text: t };
+      if (mentions && mentions.length) {
+        payload.mentions = Array.from(new Set(mentions.filter(Boolean)));
+      }
+      await _sock.sendMessage(_chat, payload, { quoted: _msg });
     } catch (_) {}
   };
   const _fail = async t => {
@@ -24533,13 +24537,16 @@ async function __miasAdminChange(_sock, _msg, _args, _action) {
     return 'WhatsApp rejected the request (status ' + c + ').';
   };
   let _done = _ok.length;
+  const _badJids = new Set();
   try {
     const _res = await _sock.groupParticipantsUpdate(_chat, _ok, _action);
     const _bad = Array.isArray(_res) ? _res.filter(r => r && r.status != null && String(r.status) !== '200') : [];
     if (_bad.length) {
       _done -= _bad.length;
       for (const r of _bad) {
-        _errs.push('+' + _cleanNum(r.jid || r.content?.attrs?.jid || '') + ': ' + _why(r.status));
+        const _bj = r.jid || r.content?.attrs?.jid || r.id || '';
+        if (_bj) _badJids.add(_cleanNum(_bj));
+        _errs.push('+' + _cleanNum(_bj) + ': ' + _why(r.status));
       }
     }
   } catch (e) {
@@ -24551,6 +24558,22 @@ async function __miasAdminChange(_sock, _msg, _args, _action) {
     return _fail(_errs.join('; ').replace(/\.?$/, '.'));
   }
   await _react('✅');
+  const _actionPast = _action === 'promote' ? 'promoted' : 'demoted';
+  const _successLines = [];
+  const _successMentions = [];
+  for (const id of _ok) {
+    if (_badJids.has(_cleanNum(id))) continue;
+    const p = _find(id);
+    const num = _cleanNum((p && (p.phoneNumber || p.pn)) || id);
+    const tag = num ? '@' + num : (p?.name || p?.notify || 'member');
+    if (p?.id) _successMentions.push(p.id);
+    if (id) _successMentions.push(id);
+    if (num) _successMentions.push(num + '@s.whatsapp.net');
+    _successLines.push('_' + tag + ' ' + _actionPast + '_');
+  }
+  if (_successLines.length) {
+    await _text(_successLines.join('\n'), _successMentions);
+  }
   if (_errs.length) {
     await _text('❌ ' + _label + ' partly failed: ' + _errs.join('; ').replace(/\.?$/, '.'));
   }
