@@ -93,19 +93,34 @@ const nodeChildren = (node) => (Array.isArray(node?.content) ? node.content : []
  */
 export async function getStatusPrivacy(sock) {
   if (typeof sock?.query !== "function") return { type: "contacts", list: [], source: "default" };
+  // Asked fresh from WhatsApp on every post (never cached), so a privacy change made on the phone a moment
+  // ago is followed. A failed read is tried once more before the post is refused.
   let result;
-  try {
-    result = await withStatusTimeout(sock.query({
-      tag: "iq",
-      attrs: { to: "s.whatsapp.net", xmlns: "status", type: "get" },
-      content: [{ tag: "privacy", attrs: {} }],
-    }), STATUS_PRIVACY_TIMEOUT_MS, "reading your status privacy");
-  } catch (error) {
-    const code = Number(error?.data ?? error?.output?.statusCode);
-    if (code === 404) return { type: "contacts", list: [], source: "default" };
-    throw new StatusPostError("audience", `could not read your status privacy from WhatsApp (${error?.message || error}). Nothing was posted, so your privacy setting is not bypassed.`);
+  let lastError = null;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      result = await withStatusTimeout(sock.query({
+        tag: "iq",
+        attrs: { to: "s.whatsapp.net", xmlns: "status", type: "get" },
+        content: [{ tag: "privacy", attrs: {} }],
+      }), STATUS_PRIVACY_TIMEOUT_MS, "reading your status privacy");
+      lastError = null;
+      break;
+    } catch (error) {
+      const code = Number(error?.data ?? error?.output?.statusCode);
+      if (code === 404) return { type: "contacts", list: [], source: "default" };
+      lastError = error;
+      if (/connection closed|not connected|logged ?out/i.test(String(error?.message || ""))) break;
+    }
+  }
+  if (lastError) {
+    throw new StatusPostError("audience", `could not read your status privacy from WhatsApp (${lastError?.message || lastError}). Nothing was posted, so your privacy setting is not bypassed.`);
   }
   const privacy = result?.tag === "privacy" ? result : nodeChildren(result).find((n) => n?.tag === "privacy");
+  if (!privacy) {
+    // An answer without the privacy setting in it is not read as "My contacts": refuse instead of guessing.
+    throw new StatusPostError("audience", "WhatsApp did not return your status privacy setting. Nothing was posted, so your privacy setting is not bypassed.");
+  }
   const lists = nodeChildren(privacy).filter((n) => n?.tag === "list").map((n) => ({
     type: String(n.attrs?.type || ""),
     isDefault: n.attrs?.default === "true" || n.attrs?.default === true,
@@ -239,6 +254,7 @@ export function _resetAddressBooksForTests() {
 // LID and phone number) in one go. The result replaces the stored list, so deleted contacts drop out too.
 const CONTACTS_COLLECTION = "critical_unblock_low";
 const ADDRESS_BOOK_MAX_AGE_MS = 12 * 60 * 60 * 1000;
+const STATUS_CONTACTS_REFRESH_MS = 5 * 60 * 1000;
 const ADDRESS_BOOK_SYNC_TIMEOUT_MS = 60 * 1000;
 const addressBookSyncs = new Map();
 
@@ -404,7 +420,9 @@ export async function buildStatusAudience(sock, extra = []) {
     candidates = new Set(privacy.list);
     basis = "privacy-list";
   } else {
-    if (addressBookIsStale(sock)) {
+    // "My contacts" / "My contacts except...": the saved-contacts list is refreshed from WhatsApp when it is
+    // more than 5 minutes old, so contacts added or removed on the phone are followed on the next post.
+    if (addressBookIsStale(sock, STATUS_CONTACTS_REFRESH_MS)) {
       const r = await syncFullAddressBook(sock).catch((error) => ({ ok: false, reason: error?.message }));
       if (!r.ok && r.reason) console.warn("[status] could not load the full contact list:", r.reason);
     }
@@ -567,12 +585,14 @@ async function ffmpegCandidates() {
   const list = [];
   const add = (p) => { if (p && !list.includes(p)) list.push(p); };
   if (process.env.FFMPEG_PATH && existsSync(process.env.FFMPEG_PATH)) add(process.env.FFMPEG_PATH);
+  // The server's own ffmpeg (installed by the Dockerfile / nixpacks) first: it is built for this machine and
+  // ships libopus. The ffmpeg-static download is only a fallback, as it can be a partial or wrong-arch binary.
+  for (const p of ["/usr/bin/ffmpeg", "/usr/local/bin/ffmpeg", "/bin/ffmpeg"]) if (existsSync(p)) add(p);
   try {
     const mod = await import("ffmpeg-static");
     const p = typeof mod === "string" ? mod : mod.default;
     if (p && existsSync(p)) add(p);
   } catch {}
-  for (const p of ["/usr/bin/ffmpeg", "/usr/local/bin/ffmpeg", "/bin/ffmpeg"]) if (existsSync(p)) add(p);
   if (!list.length) add("ffmpeg");
   return list;
 }
@@ -584,9 +604,11 @@ export function isOggOpus(buf) {
 
 // Encoder settings tried in turn: libopus (what WhatsApp itself uses), then ffmpeg's built-in Opus encoder
 // for ffmpeg builds that ship without libopus.
+// Android WhatsApp is the strictest player: mono 48 kHz Opus, 20 ms frames, timestamps starting at zero and no
+// cover art or metadata streams, the same shape as a voice note recorded in the app.
 const VOICE_ENCODERS = [
-  ["-c:a", "libopus", "-b:a", "64k", "-vbr", "on", "-application", "voip"],
-  ["-c:a", "opus", "-strict", "-2", "-b:a", "64k"],
+  ["-c:a", "libopus", "-b:a", "48k", "-vbr", "on", "-compression_level", "10", "-frame_duration", "20", "-application", "voip"],
+  ["-c:a", "opus", "-strict", "-2", "-b:a", "48k"],
 ];
 
 const parseFfmpegDuration = (text) => {
@@ -613,6 +635,7 @@ export async function convertToVoiceNote(inputFile, outputFile, { runner, bins }
           "-y", "-hide_banner", "-nostdin", "-i", inputFile,
           "-map", "0:a:0", "-vn", "-sn", "-dn", "-map_metadata", "-1",
           "-ac", "1", "-ar", "48000", ...encoder,
+          "-avoid_negative_ts", "make_zero",
           "-f", "ogg", outputFile,
         ], { timeoutMs: 120000, captureStdout: false });
         const head = await fs.readFile(outputFile).then((b) => b.subarray(0, 256)).catch(() => Buffer.alloc(0));
@@ -706,10 +729,12 @@ export async function prepareStatusMedia(content, opts = {}) {
     }
     const voice = path.join(dir, "voice.ogg");
     let seconds = 0;
+    let converted = false;
     try {
-      seconds = await convert(input, voice);
+      seconds = Number(await convert(input, voice)) || 0;
       const head = await fs.readFile(voice).then((b) => b.subarray(0, 256)).catch(() => Buffer.alloc(0));
       if (!isOggOpus(head)) throw new Error("the converted file is not a playable voice note");
+      converted = true;
     } catch (error) {
       // Without ffmpeg only a file that already is OGG/Opus can be sent as a voice status.
       const head = await fs.readFile(input).then((b) => b.subarray(0, 256)).catch(() => Buffer.alloc(0));
@@ -722,6 +747,17 @@ export async function prepareStatusMedia(content, opts = {}) {
     out.mimetype = "audio/ogg; codecs=opus";
     out.ptt = true;
     const details = await (opts.details || voiceNoteDetails)(voice).catch(() => null);
+    if (converted && !opts.details && !opts.convert) {
+      // Decode the converted file end to end before posting it. A file that cannot be decoded, or that is much
+      // shorter than the source (ffmpeg stopped part way), is what phones show as "something is wrong with the
+      // audio file": refuse it instead of posting it.
+      if (!details?.seconds) {
+        throw new StatusPostError("upload", "the converted voice note could not be read back, so it was not posted. Try again or send a different audio.");
+      }
+      if (seconds > 3 && details.seconds < Math.floor(seconds * 0.8)) {
+        throw new StatusPostError("upload", `the voice note conversion stopped early (${details.seconds}s of ${seconds}s), so it was not posted. Try again.`);
+      }
+    }
     if (details?.seconds > 0) seconds = details.seconds;
     if (seconds > 0) out.seconds = seconds;
     if (details?.waveform?.length) out.waveform = details.waveform;

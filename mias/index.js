@@ -50481,6 +50481,94 @@ if (typeof __miasApplyDynamicOwnerName === 'function') {
     _0x3644f5['__gcWrapped'] = !![];
     commands['set'](_0x45f6b8, _0x3644f5);
   }
+  // .fullgcdp — the same full-image logic as .fulldp (no crop, no borders, fitted inside 720×720), applied to
+  // the group's picture. The bot must be a group admin; the bot owner or a group admin can use it.
+  const _fullGcDp = async (_sock, _msg, _args) => {
+    const _gid = _msg["key"]?.["remoteJid"] || '';
+    const _fail = async _t => {
+      try { await react(_sock, _msg, '❌'); } catch {}
+      await sendReply(_sock, _msg, _t);
+    };
+    if (!String(_gid)["endsWith"]("@g.us")) {
+      return _fail("👥 *Group only.* Use *" + CONFIG["PREFIX"] + "fullgcdp* inside the group whose picture you want to change.");
+    }
+    const _nums = _j => {
+      const _out = new Set();
+      for (const _v of [_j, (() => { try { return toStandardJid(resolveLid(_j)); } catch { return ''; } })()]) {
+        const _n = String(_v || '')["split"]('@')[0x0]["split"](':')[0x0]["replace"](/\D/g, '');
+        if (_n) _out["add"](_n);
+      }
+      return _out;
+    };
+    const _matches = (_p, _set) => [_p?.['id'], _p?.["lid"], _p?.["pn"], _p?.["phoneNumber"], _p?.["jid"]]["some"](_v => [..._nums(_v)]["some"](_n => _set["has"](_n)));
+    try {
+      try { await react(_sock, _msg, '🌀'); } catch {}
+      const _meta = await _sock["groupMetadata"](_gid);
+      try { updateLidMappingsFromMeta(_meta); } catch {}
+      const _parts = _meta?.["participants"] || [];
+      const _isAdm = _p => _p?.["admin"] === "admin" || _p?.["admin"] === "superadmin" || _p?.["isAdmin"] === !![] || _p?.["isSuperAdmin"] === !![];
+      const _sender = getSender(_msg);
+      const _senderSet = _nums(_sender);
+      const _botSet = new Set([..._nums(_sock["user"]?.['id']), ..._nums(_sock["user"]?.["lid"])]);
+      let _owner = ![];
+      try { _owner = Boolean(_msg["key"]?.["fromMe"] || isOwner(_sender)); } catch {}
+      const _senderAdmin = _parts["some"](_p => _isAdm(_p) && _matches(_p, _senderSet));
+      if (!_owner && !_senderAdmin) {
+        return _fail("🔒 *Admins only.* Only a group admin or the bot owner can change the group picture.");
+      }
+      if (!_parts["some"](_p => _isAdm(_p) && _matches(_p, _botSet))) {
+        return _fail("⚠️ *Make the bot an admin first.* WhatsApp only lets group admins change the group picture.");
+      }
+      const _src = await _0x534917(_sock, _msg, _args);
+      if (!Buffer["isBuffer"](_src) || _src["length"] === 0x0) {
+        return _fail("Usage: *" + CONFIG["PREFIX"] + "fullgcdp <image_url>*\nOr reply to a normal image with *" + CONFIG["PREFIX"] + "fullgcdp*\n\n_Uses the full image as the group picture, without cropping or added borders._");
+      }
+      const _img = await __miasFullDpBuffer(_src);
+      if (!Buffer["isBuffer"](_img) || _img["length"] === 0x0) {
+        throw new Error("Could not prepare the full group picture.");
+      }
+      let _t;
+      try {
+        await Promise["race"]([Promise["resolve"]()["then"](() => _sock["query"]({
+          'tag': 'iq',
+          'attrs': {
+            'to': "@s.whatsapp.net",
+            'type': "set",
+            'xmlns': "w:profile:picture",
+            'target': _gid
+          },
+          'content': [{
+            'tag': "picture",
+            'attrs': {
+              'type': "image"
+            },
+            'content': _img
+          }]
+        }, 0x4e20)), new Promise((_r, _j) => {
+          _t = setTimeout(() => _j(new Error("Group picture upload timed out after 20 seconds.")), 0x4e20);
+          _t["unref"]?.();
+        })]);
+      } finally {
+        clearTimeout(_t);
+      }
+      try { await react(_sock, _msg, '✅'); } catch {}
+      await sendReply(_sock, _msg, "FULL GROUP DP UPDATED");
+    } catch (_e) {
+      console["error"]("[FULLGCDP ERROR]", _e);
+      const _m = String(_e?.["message"] || _e);
+      await _fail(/not-authorized|forbidden|401|403/i["test"](_m) ? "❌ Failed to update the group picture: WhatsApp refused it. Make sure the bot is still a group admin." : "❌ Failed to update the full group picture: " + _m);
+    }
+  };
+  for (const _gcn of ["fullgcdp", "fullgcpp", "setfullgcdp", "fullgrouppic"]) {
+    const _ge = commands["get"](_gcn) || {
+      'desc': "Set full group picture (no crop, like fulldp) — reply to an image or give a URL",
+      'category': "GROUP"
+    };
+    _ge["handler"] = _fullGcDp;
+    _ge["ownerOnly"] = ![];
+    _ge['__gcWrapped'] = !![];
+    commands["set"](_gcn, _ge);
+  }
   for (const _0x83cb39 of ['setpp', 'setpfp', "setbotpic", 'botpic']) {
     const _0x3d5cf9 = commands["get"](_0x83cb39) || {
       'desc': "Set bot profile pic",
@@ -51154,7 +51242,7 @@ if (typeof __miasApplyDynamicOwnerName === 'function') {
       const _0x1f4482 = _0x5b889d();
       _0x1f4482[_0x1dbece] = _0x87bdf;
       _0x5552b1(_0x1f4482);
-      await sendReply(_0xb839e, _0x3d6cdf, "✅ *J's alias set to:* *" + _0x87bdf + '*\x0a\x0aRun\x20*' + CONFIG["PREFIX"] + "sync* now to generate the J's VCF.\nThe bot will keep using real pushnames internally — only the VCF you import to your phone uses the alias.");
+      await sendReply(_0xb839e, _0x3d6cdf, "✅ *J's alias set to:* *" + _0x87bdf + '*\x0a\x0aUse\x20*' + CONFIG["PREFIX"] + "vcf* in a group to get its contacts (it syncs by itself).\nThe bot will keep using real pushnames internally — only the VCF you import to your phone uses the alias.");
     }
   });
   try {
@@ -52722,13 +52810,13 @@ globalThis.__miasChatSyncFailText = __miasChatSyncFailText;
       });
     };
     {
-      const _0xa36e18 = commands["get"]('sync') || {
-        'desc': 'Sync\x20contacts\x20to\x20names\x20DB',
-        'category': "TOOLS"
-      };
-      _0xa36e18['handler'] = _0x49b3b8;
-      _0xa36e18["ownerOnly"] = ![];
-      commands["set"]("sync", _0xa36e18);
+      // The standalone sync command is disabled: .vcf now runs a fresh sync by itself, uses it for the file,
+      // and clears it afterwards. Nothing about it is kept in the names database.
+      void _0x49b3b8;
+      for (const _syncCmd of ["sync", "syncstatus"]) {
+        commands["delete"](_syncCmd);
+        try { aliases["delete"](_syncCmd); } catch {}
+      }
     }
     globalThis["__miasSyncGroup"] = _0x4fd1b9;
     globalThis["__miasSyncContacts"] = _0x125fdd;
@@ -52741,6 +52829,28 @@ globalThis.__miasChatSyncFailText = __miasChatSyncFailText;
       }
       return '';
     };
+    // .vcf sync data lives only in <tmp>/mias-vcf/sync_*: cleared after delivery, and any folder older than
+    // 10 minutes (a crash or restart mid-send) is removed by this sweeper.
+    const _vcfTempRoot = _0xf9fd94["join"](_0x49291b["tmpdir"](), "mias-vcf");
+    const _VCF_TEMP_TTL = 0xa * 0x3c * 0x3e8;
+    const _vcfSweep = async () => {
+      let _ents = [];
+      try { _ents = await _0x2a74f2["promises"]["readdir"](_vcfTempRoot); } catch { return; }
+      for (const _e of _ents) {
+        const _f = _0xf9fd94["join"](_vcfTempRoot, _e);
+        try {
+          const _st = await _0x2a74f2["promises"]["stat"](_f);
+          if (Date["now"]() - _st["mtimeMs"] >= _VCF_TEMP_TTL) {
+            await _0x2a74f2["promises"]["rm"](_f, { 'recursive': !![], 'force': !![] });
+          }
+        } catch {}
+      }
+    };
+    if (!globalThis["__miasVcfSweeper"]) {
+      globalThis["__miasVcfSweeper"] = setInterval(() => { _vcfSweep()["catch"](() => {}); }, 0xea60);
+      try { globalThis["__miasVcfSweeper"]["unref"]?.(); } catch {}
+      _vcfSweep()["catch"](() => {});
+    }
     const _0x313b87 = async (_0x4e1a40, _0x1b2630, _0x22c651) => {
       const _0x2c3f60 = _0x1b2630["key"]["remoteJid"];
       try {
@@ -52820,107 +52930,135 @@ globalThis.__miasChatSyncFailText = __miasChatSyncFailText;
           if (!_vcfMembers["length"]) {
             throw new Error("No contact phone numbers are available in this group");
           }
-          // 2) Fetch the WhatsApp username of every member (USync username protocol), in batches.
-          const _vcfUsernames = new Map();
-          const _vcfKeyOf = _j => _cleanNum(String(_j || ''));
-          let _vcfByLid = new Map();
-          for (const _m of _vcfMembers) {
-            if (_m.lid) _vcfByLid.set(_vcfKeyOf(_m.lid), _m.num);
-            const _metaU = _vcfCleanUsername(_m.p["username"]);
-            if (_metaU) _vcfUsernames.set(_m.num, _metaU);
-          }
-          try {
-            const _bl = await import("@whiskeysockets/baileys");
-            const _USyncQuery = _bl["USyncQuery"] || _bl["default"]?.["USyncQuery"];
-            const _USyncUser = _bl["USyncUser"] || _bl["default"]?.["USyncUser"];
-            if (typeof _USyncQuery === "function" && typeof _USyncUser === "function" && typeof _0x4e1a40["executeUSyncQuery"] === "function") {
-              for (let _i = 0x0; _i < _vcfMembers["length"]; _i += 0x32) {
-                const _batch = _vcfMembers.slice(_i, _i + 0x32);
-                const _q = new _USyncQuery()["withContext"]('interactive')["withUsernameProtocol"]();
-                for (const _m of _batch) {
-                  _q["withUser"](new _USyncUser()["withId"](_m.pnJid));
-                }
-                try {
-                  const _res = await globalThis.__miasDeadline(_0x4e1a40["executeUSyncQuery"](_q), 0x3a98, "username fetch");
-                  for (const _row of _res?.["list"] || []) {
-                    const _u = _vcfCleanUsername(_row?.["username"]);
-                    if (!_u) continue;
-                    const _rid = String(_row?.['id'] || '');
-                    let _n = _vcfKeyOf(_rid);
-                    if (_rid['endsWith']("@lid")) {
-                      _n = _vcfByLid.get(_n) || _vcfKeyOf(resolveLid(_rid));
-                    }
-                    if (_n && _0x5c372c.has(_n)) _vcfUsernames.set(_n, _u);
-                  }
-                } catch (_ue) {
-                  console["log"]("[vcf] username batch failed: " + (_ue?.["message"] || _ue));
-                }
-                await new Promise(_r => setImmediate(_r));
-              }
-            } else {
-              console["log"]("[vcf] USync username protocol unavailable on this Baileys build");
-            }
-          } catch (_ue) {
-            console["log"]("[vcf] username fetch skipped: " + (_ue?.["message"] || _ue));
-          }
-          _vcfByLid = null;
-          // 3) Build one card per member: real name first, username kept with it.
-          const _0x1f89ea = [];
+          // 2) Fresh sync for this .vcf, kept only on disk in its own temp folder. The folder is removed as soon
+          //    as the file is delivered (or the command fails), and a sweeper removes anything older than 10 min.
+          await _vcfSweep();
+          await _0x2a74f2["promises"]["mkdir"](_vcfTempRoot, { 'recursive': !![] });
+          const _vcfDir = await _0x2a74f2["promises"]["mkdtemp"](_0xf9fd94["join"](_vcfTempRoot, "sync_"));
+          const _vcfTimer = setTimeout(() => {
+            _0x2a74f2["promises"]["rm"](_vcfDir, { 'recursive': !![], 'force': !![] })["catch"](() => {});
+          }, _VCF_TEMP_TTL);
+          try { _vcfTimer["unref"]?.(); } catch {}
+          let _vcfCount = 0x0;
           const _0x5713f3 = {
             'named': 0x0,
             'usernames': 0x0,
             'numbersOnly': 0x0
           };
-          for (const _m of _vcfMembers) {
-            const _p = _m.p;
-            const _pNoUser = {
-              ..._p,
-              'username': undefined
-            };
-            let _name = ["name", "notify", "verifiedName", "pushName", "pushname", 'displayName', "contactName"].map(_k => _vcfIsName(_p?.[_k])).find(Boolean) || '';
-            if (!_name) {
-              try { _name = _vcfIsName(senderProfileName(_m.pnJid, _pNoUser)); } catch {}
-            }
-            if (!_name && _m.lid) {
-              try { _name = _vcfIsName(senderProfileName(_m.lid, _pNoUser)); } catch {}
-            }
-            if (!_name) {
-              try { _name = _vcfIsName(getSavedContactName(_m.num)); } catch {}
-            }
-            if (!_name) {
-              _name = _0x3b6cfb(_m.pnJid, _m.lid);
-            }
-            const _user = _vcfUsernames.get(_m.num) || '';
-            let _fn;
-            if (_name && _user) {
-              _fn = _name + " (@" + _user + ')';
-            } else if (_name) {
-              _fn = _name;
-            } else if (_user) {
-              _fn = '@' + _user;
-            } else {
-              _fn = 'User\x20' + _m.num;
-            }
-            if (_name) {
-              _0x5713f3["named"]++;
-              try { saveContact(_m.num, _name); } catch {}
-            }
-            if (_user) {
-              _0x5713f3["usernames"]++;
-            }
-            if (!_name && !_user) {
-              _0x5713f3["numbersOnly"]++;
-            }
-            const _card = ["BEGIN:VCARD", "VERSION:3.0", "FN:" + escapeVcardName(_fn)];
-            if (_user) {
-              _card.push("NICKNAME:" + escapeVcardName('@' + _user));
-            }
-            _card.push('TEL;type=CELL;type=VOICE;waid=' + _m.num + ':+' + _m.num, 'END:VCARD');
-            _0x1f89ea['push'](_card.join('\x0a'));
-          }
-          // 4) Deliver from a temp file on disk, then always delete it.
-          const _vcfTmp = _0xf9fd94["join"](_0x49291b["tmpdir"](), "vcf_" + Date["now"]() + '_' + Math["random"]()["toString"](0x24)["slice"](0x2, 0x8) + ".vcf");
           try {
+            // 2a) Usernames of every member (USync username protocol), in batches of 50.
+            const _vcfUsernames = new Map();
+            const _vcfKeyOf = _j => _cleanNum(String(_j || ''));
+            let _vcfByLid = new Map();
+            for (const _m of _vcfMembers) {
+              if (_m.lid) _vcfByLid.set(_vcfKeyOf(_m.lid), _m.num);
+              const _metaU = _vcfCleanUsername(_m.p["username"]);
+              if (_metaU) _vcfUsernames.set(_m.num, _metaU);
+            }
+            try {
+              const _bl = await import("@whiskeysockets/baileys");
+              const _USyncQuery = _bl["USyncQuery"] || _bl["default"]?.["USyncQuery"];
+              const _USyncUser = _bl["USyncUser"] || _bl["default"]?.["USyncUser"];
+              if (typeof _USyncQuery === "function" && typeof _USyncUser === "function" && typeof _0x4e1a40["executeUSyncQuery"] === "function") {
+                for (let _i = 0x0; _i < _vcfMembers["length"]; _i += 0x32) {
+                  const _batch = _vcfMembers.slice(_i, _i + 0x32);
+                  const _q = new _USyncQuery()["withContext"]('interactive')["withUsernameProtocol"]();
+                  for (const _m of _batch) {
+                    _q["withUser"](new _USyncUser()["withId"](_m.pnJid));
+                  }
+                  try {
+                    const _res = await globalThis.__miasDeadline(_0x4e1a40["executeUSyncQuery"](_q), 0x3a98, "username fetch");
+                    for (const _row of _res?.["list"] || []) {
+                      const _u = _vcfCleanUsername(_row?.["username"]);
+                      if (!_u) continue;
+                      const _rid = String(_row?.['id'] || '');
+                      let _n = _vcfKeyOf(_rid);
+                      if (_rid['endsWith']("@lid")) {
+                        _n = _vcfByLid.get(_n) || _vcfKeyOf(resolveLid(_rid));
+                      }
+                      if (_n && _0x5c372c.has(_n)) _vcfUsernames.set(_n, _u);
+                    }
+                  } catch (_ue) {
+                    console["log"]("[vcf] username batch failed: " + (_ue?.["message"] || _ue));
+                  }
+                  await new Promise(_r => setImmediate(_r));
+                }
+              } else {
+                console["log"]("[vcf] USync username protocol unavailable on this Baileys build");
+              }
+            } catch (_ue) {
+              console["log"]("[vcf] username fetch skipped: " + (_ue?.["message"] || _ue));
+            }
+            _vcfByLid = null;
+            // 2b) Names: participant data, profile names, saved contacts, the contact store, then a live lookup.
+            const _vcfNameOf = async _m => {
+              const _p = _m.p;
+              const _pNoUser = {
+                ..._p,
+                'username': undefined
+              };
+              let _name = ["name", "notify", "verifiedName", "pushName", "pushname", 'displayName', "contactName"].map(_k => _vcfIsName(_p?.[_k])).find(Boolean) || '';
+              if (!_name) {
+                try { _name = _vcfIsName(senderProfileName(_m.pnJid, _pNoUser)); } catch {}
+              }
+              if (!_name && _m.lid) {
+                try { _name = _vcfIsName(senderProfileName(_m.lid, _pNoUser)); } catch {}
+              }
+              if (!_name) {
+                try { _name = _vcfIsName(getSavedContactName(_m.num)); } catch {}
+              }
+              if (!_name) {
+                _name = _0x3b6cfb(_m.pnJid, _m.lid);
+              }
+              if (!_name) {
+                try { _name = _vcfIsName(await globalThis.__miasDeadline(_0x204050(_0x4e1a40, _m.lid || _m.pnJid, _0x2c3f60), 0xfa0, "name lookup")); } catch {}
+              }
+              return _name || '';
+            };
+            const _vcfSyncFile = _0xf9fd94["join"](_vcfDir, "sync.json");
+            const _vcfSyncRows = new Array(_vcfMembers["length"]);
+            for (let _i = 0x0; _i < _vcfMembers["length"]; _i += 0x8) {
+              await Promise.all(_vcfMembers.slice(_i, _i + 0x8).map(async (_m, _j) => {
+                _vcfSyncRows[_i + _j] = {
+                  'num': _m.num,
+                  'name': await _vcfNameOf(_m).catch(() => ''),
+                  'user': _vcfUsernames.get(_m.num) || ''
+                };
+              }));
+              await new Promise(_r => setImmediate(_r));
+            }
+            await _0x2a74f2["promises"]["writeFile"](_vcfSyncFile, JSON["stringify"](_vcfSyncRows), "utf8");
+            _vcfSyncRows["length"] = 0x0;
+            _vcfUsernames["clear"]();
+            // 3) Build the VCF from the synced data on disk: real name first, username kept with it.
+            const _synced = JSON["parse"](await _0x2a74f2["promises"]["readFile"](_vcfSyncFile, "utf8"));
+            const _0x1f89ea = [];
+            for (const _row of _synced) {
+              const _name = _vcfIsName(_row.name);
+              const _user = _vcfCleanUsername(_row.user);
+              let _fn;
+              if (_name && _user) {
+                _fn = _name + " (@" + _user + ')';
+              } else if (_name) {
+                _fn = _name;
+              } else if (_user) {
+                _fn = '@' + _user;
+              } else {
+                _fn = 'User\x20' + _row.num;
+              }
+              if (_name) _0x5713f3["named"]++;
+              if (_user) _0x5713f3["usernames"]++;
+              if (!_name && !_user) _0x5713f3["numbersOnly"]++;
+              const _card = ["BEGIN:VCARD", "VERSION:3.0", "FN:" + escapeVcardName(_fn)];
+              if (_user) {
+                _card.push("NICKNAME:" + escapeVcardName('@' + _user));
+              }
+              _card.push('TEL;type=CELL;type=VOICE;waid=' + _row.num + ':+' + _row.num, 'END:VCARD');
+              _0x1f89ea['push'](_card.join('\x0a'));
+            }
+            _vcfCount = _0x1f89ea["length"];
+            // 4) Deliver the file from disk.
+            const _vcfTmp = _0xf9fd94["join"](_vcfDir, "contacts.vcf");
             await _0x2a74f2["promises"]["writeFile"](_vcfTmp, _0x1f89ea["join"]('\x0a') + '\x0a', "utf8");
             _0x1f89ea["length"] = 0x0;
             await _0x4e1a40["sendMessage"](_0x2c3f60, {
@@ -52929,14 +53067,15 @@ globalThis.__miasChatSyncFailText = __miasChatSyncFailText;
               },
               'fileName': groupVcfFileName(_0x50b18c["subject"]),
               'mimetype': "text/vcard",
-              'caption': "📇 *" + _vcfMembers["length"] + "* contacts saved\n👤 Named: *" + _0x5713f3["named"] + "*\n🔖 With username: *" + _0x5713f3["usernames"] + "*\n🔢 Number only: *" + _0x5713f3["numbersOnly"] + '*'
+              'caption': "📇 *" + _vcfCount + "* contacts saved (fresh sync)\n👤 Named: *" + _0x5713f3["named"] + "*\n🔖 With username: *" + _0x5713f3["usernames"] + "*\n🔢 Number only: *" + _0x5713f3["numbersOnly"] + '*'
             }, {
               'quoted': _0x1b2630
             });
           } finally {
-            await _0x2a74f2["promises"]["unlink"](_vcfTmp)["catch"](() => {});
+            clearTimeout(_vcfTimer);
+            await _0x2a74f2["promises"]["rm"](_vcfDir, { 'recursive': !![], 'force': !![] })["catch"](() => {});
           }
-          console["log"]("[vcf] " + (_0x50b18c["subject"] || _0x2c3f60) + ':\x20' + _vcfMembers['length'] + " contacts (named " + _0x5713f3["named"] + ', usernames ' + _0x5713f3["usernames"] + ', number only ' + _0x5713f3['numbersOnly'] + ')');
+          console["log"]("[vcf] " + (_0x50b18c["subject"] || _0x2c3f60) + ':\x20' + _vcfCount + " contacts (named " + _0x5713f3["named"] + ', usernames ' + _0x5713f3["usernames"] + ', number only ' + _0x5713f3['numbersOnly'] + ')');
         }
         await react(_0x4e1a40, _0x1b2630, '✅')['catch'](() => {});
       } catch (_0x843912) {
@@ -58514,7 +58653,8 @@ try {
                 ..._0x2b103c,
                 'groupStatus': !![]
               }, {
-                'messageId': _0x38595a["messageId"]
+                'messageId': _0x38595a["messageId"],
+                ...(_gstSendOpts?.["backgroundColor"] ? { 'backgroundColor': _gstSendOpts["backgroundColor"] } : {})
               });
             } catch (_gstGroupErr) {
               console['error']("[gst] group status send failed, using status@broadcast:", _gstGroupErr?.['message'] || _gstGroupErr);
