@@ -677,17 +677,19 @@ export async function runScheduledStatus(id) {
       }
       if (entry.type === "image") content = { image: buffer, caption: entry.caption };
       else if (entry.type === "video") content = { video: buffer, caption: entry.caption, mimetype: entry.mimetype || "video/mp4", gifPlayback: false };
-      else content = { audio: buffer, mimetype: entry.mimetype || "audio/ogg; codecs=opus", ptt: false };
+      else content = { audio: buffer, mimetype: entry.mimetype || "audio/ogg; codecs=opus" };
     }
     const api = await import("./messageApi.js");
+    // Read the status privacy at posting time, so a change made after scheduling is respected.
     const audience = await api.buildStatusAudience(sock);
+    const shared = api.describeStatusAudience(audience);
     await api.publishStatus(sock, content, {
       statusJidList: audience.jids,
       onLate: (r) => {
         const current = statusScheduleStore.get(id);
         if (r.ok) {
           if (current) { removeStatusSchedule(id); persistStatusSchedulesQuietly(); }
-          notifyStatusChat(entry, sock, `_Scheduled status (${entry.time}) posted successfully._`);
+          notifyStatusChat(entry, sock, `_Scheduled status (${entry.time}) posted successfully._${shared ? "\n" + shared : ""}`);
         } else if (current) {
           current.status = "failed";
           current.lastError = api.describeStatusError(r.error);
@@ -698,7 +700,7 @@ export async function runScheduledStatus(id) {
     });
     removeStatusSchedule(id);
     persistStatusSchedulesQuietly();
-    await notifyStatusChat(entry, sock, `_Scheduled status (${entry.time}) posted successfully._`);
+    await notifyStatusChat(entry, sock, `_Scheduled status (${entry.time}) posted successfully._${shared ? "\n" + shared : ""}`);
     return { ok: true };
   } catch (error) {
     let describe = String(error?.message || error);

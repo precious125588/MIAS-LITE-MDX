@@ -7,6 +7,7 @@
  */
 import { createHash, randomBytes } from "node:crypto";
 import fs from "node:fs/promises";
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { matchesEvent } from "./dispatchRules.js";
@@ -62,13 +63,192 @@ export function statusUserJid(jid) {
   return m ? `${m[1]}@${m[2]}` : "";
 }
 
+// ── Status privacy ──
+// WhatsApp keeps the owner's status privacy on its server: "My contacts", "My contacts except..."
+// or "Only share with...". The official apps build the status audience from it, so this does the same
+// (as whatsmeow does): read it fresh before every post and send only to the people it allows.
+export const STATUS_PRIVACY_LABELS = {
+  contacts: "My contacts",
+  blacklist: "My contacts except...",
+  whitelist: "Only share with...",
+};
+const STATUS_PRIVACY_TIMEOUT_MS = 15000;
+const STATUS_LID_LOOKUP_TIMEOUT_MS = 20000;
+
+const withStatusTimeout = (promise, ms, label) => {
+  let timer;
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`${label} timed out`)), ms); }),
+  ]).finally(() => clearTimeout(timer));
+};
+
+const nodeChildren = (node) => (Array.isArray(node?.content) ? node.content : []);
+
 /**
- * Everyone who should receive the status: saved contacts, 1:1 chats, contacts the bot has seen,
- * and members of the bot's groups. Phone-number (PN) and LID JIDs are both kept as they are; a PN
- * is dropped only when the session's own LID mapping says the same person is already in the list
- * by LID. The bot's own number is always included so its other devices get the status.
+ * The owner's status privacy, read from WhatsApp: { type: "contacts" | "blacklist" | "whitelist", list, source }.
+ * A server "not found" answer means the account never changed it, which is "My contacts".
+ * Any other failure throws, so a status is never posted past a privacy setting that could not be read.
  */
-export async function buildStatusAudience(sock, extra = []) {
+export async function getStatusPrivacy(sock) {
+  if (typeof sock?.query !== "function") return { type: "contacts", list: [], source: "default" };
+  let result;
+  try {
+    result = await withStatusTimeout(sock.query({
+      tag: "iq",
+      attrs: { to: "s.whatsapp.net", xmlns: "status", type: "get" },
+      content: [{ tag: "privacy", attrs: {} }],
+    }), STATUS_PRIVACY_TIMEOUT_MS, "reading your status privacy");
+  } catch (error) {
+    const code = Number(error?.data ?? error?.output?.statusCode);
+    if (code === 404) return { type: "contacts", list: [], source: "default" };
+    throw new StatusPostError("audience", `could not read your status privacy from WhatsApp (${error?.message || error}). Nothing was posted, so your privacy setting is not bypassed.`);
+  }
+  const privacy = result?.tag === "privacy" ? result : nodeChildren(result).find((n) => n?.tag === "privacy");
+  const lists = nodeChildren(privacy).filter((n) => n?.tag === "list").map((n) => ({
+    type: String(n.attrs?.type || ""),
+    isDefault: n.attrs?.default === "true" || n.attrs?.default === true,
+    list: nodeChildren(n).filter((u) => u?.tag === "user" && u.attrs?.jid).map((u) => statusUserJid(String(u.attrs.jid))).filter(Boolean),
+  }));
+  if (!lists.length) return { type: "contacts", list: [], source: "default" };
+  const chosen = lists.find((l) => l.isDefault) || lists[0];
+  if (!STATUS_PRIVACY_LABELS[chosen.type]) {
+    throw new StatusPostError("audience", `WhatsApp returned an unknown status privacy setting ("${chosen.type}"). Nothing was posted, so your privacy setting is not bypassed.`);
+  }
+  return { type: chosen.type, list: [...new Set(chosen.list)], source: "server" };
+}
+
+// ── Saved (address book) contacts ──
+// "My contacts" means the people saved in the phone's address book. Baileys reports them with a
+// saved name (contact.name, from the app-state or history sync); people only known from chats or
+// groups carry just a push name (contact.notify). They are remembered per session, on disk,
+// because WhatsApp sends the address book only during a sync, not on every restart.
+const addressBooks = new Map();
+let addressBookLoaded = false;
+let addressBookSaveTimer = null;
+const addressBookFile = () => process.env.STATUS_ADDRESS_BOOK_FILE || path.join(process.cwd(), "nexstore", "status_address_book.json");
+const selfKeyOf = (sock) => jidDigits(sock?.user?.id) || "0";
+
+function loadAddressBooks() {
+  if (addressBookLoaded) return;
+  addressBookLoaded = true;
+  try {
+    const raw = JSON.parse(readTextFile(addressBookFile()) || "{}");
+    for (const [key, list] of Object.entries(raw || {})) {
+      if (Array.isArray(list)) addressBooks.set(key, new Set(list.map(statusUserJid).filter(Boolean)));
+    }
+  } catch {}
+}
+
+function readTextFile(file) {
+  try { return readFileSync(file, "utf8"); } catch { return ""; }
+}
+
+function saveAddressBooksSoon() {
+  if (addressBookSaveTimer) return;
+  addressBookSaveTimer = setTimeout(async () => {
+    addressBookSaveTimer = null;
+    try {
+      const file = addressBookFile();
+      await fs.mkdir(path.dirname(file), { recursive: true });
+      const out = {};
+      for (const [key, set] of addressBooks) out[key] = [...set];
+      await fs.writeFile(file, JSON.stringify(out));
+    } catch (error) {
+      console.error("[status] could not save the saved-contacts list:", error?.message || error);
+    }
+  }, 2000);
+  if (typeof addressBookSaveTimer?.unref === "function") addressBookSaveTimer.unref();
+}
+
+const contactJidForms = (c) => [c?.id, c?.lid, c?.jid, c?.phoneNumber && (String(c.phoneNumber).includes("@") ? c.phoneNumber : `${String(c.phoneNumber).replace(/\D/g, "")}@s.whatsapp.net`)]
+  .map((j) => statusUserJid(j)).filter(Boolean);
+const isSavedContact = (c) => typeof c?.name === "string" && c.name.trim().length > 0;
+
+/** Records saved contacts from a contacts.upsert / contacts.update batch (entries without a saved name are ignored). */
+export function rememberAddressBookContacts(sock, contacts = []) {
+  loadAddressBooks();
+  const key = selfKeyOf(sock);
+  let set = addressBooks.get(key);
+  let changed = false;
+  for (const c of Array.isArray(contacts) ? contacts : [contacts]) {
+    if (!isSavedContact(c)) continue;
+    if (!set) { set = new Set(); addressBooks.set(key, set); }
+    for (const j of contactJidForms(c)) {
+      if (!set.has(j)) { set.add(j); changed = true; }
+    }
+  }
+  if (changed) saveAddressBooksSoon();
+  return changed;
+}
+
+/** The saved contacts known for this session: remembered ones plus any in the socket's contact store. */
+export function savedContactsOf(sock) {
+  loadAddressBooks();
+  const out = new Set(addressBooks.get(selfKeyOf(sock)) || []);
+  const store = sock?.store?.contacts || globalThis.store?.contacts;
+  try {
+    const values = store instanceof Map ? [...store.entries()] : Object.entries(store || {});
+    for (const [id, c] of values) {
+      if (isSavedContact(c)) for (const j of contactJidForms({ id, ...c })) out.add(j);
+    }
+  } catch {}
+  return out;
+}
+
+export function _resetAddressBooksForTests() {
+  addressBooks.clear();
+  addressBookLoaded = false;
+}
+
+/** Map of PN JID -> LID JID for the given JIDs, from the session's LID mapping (and a WhatsApp lookup for unknown ones). */
+async function lidMapFor(sock, jids) {
+  const map = new Map();
+  const pns = [...new Set(jids.filter((j) => j.endsWith("@s.whatsapp.net")))];
+  if (!pns.length) return map;
+  const repo = sock?.signalRepository?.lidMapping;
+  if (typeof repo?.getLIDsForPNs === "function") {
+    try {
+      const pairs = await withStatusTimeout(repo.getLIDsForPNs(pns), STATUS_LID_LOOKUP_TIMEOUT_MS, "LID lookup");
+      for (const pair of pairs || []) {
+        const pn = statusUserJid(pair?.pn);
+        const lid = statusUserJid(pair?.lid);
+        if (pn && lid && lid.endsWith("@lid")) map.set(pn, lid);
+      }
+    } catch {}
+  }
+  const missing = pns.filter((j) => !map.has(j));
+  if (missing.length && typeof sock?.authState?.keys?.get === "function") {
+    try {
+      const users = missing.map((j) => j.split("@")[0]);
+      const stored = (await sock.authState.keys.get("lid-mapping", users)) || {};
+      for (const user of users) {
+        const lidUser = stored[user];
+        if (typeof lidUser === "string" && lidUser) map.set(`${user}@s.whatsapp.net`, `${lidUser.split(":")[0]}@lid`);
+      }
+    } catch {}
+  }
+  return map;
+}
+
+/** Map of LID JID -> PN JID, from the session's stored mapping only. */
+async function pnMapFor(sock, jids) {
+  const map = new Map();
+  const lids = [...new Set(jids.filter((j) => j.endsWith("@lid")))];
+  const repo = sock?.signalRepository?.lidMapping;
+  if (!lids.length || typeof repo?.getPNsForLIDs !== "function") return map;
+  try {
+    for (const pair of (await withStatusTimeout(repo.getPNsForLIDs(lids), STATUS_LID_LOOKUP_TIMEOUT_MS, "PN lookup")) || []) {
+      const lid = statusUserJid(pair?.lid);
+      const pn = statusUserJid(pair?.pn);
+      if (lid && pn) map.set(lid, pn);
+    }
+  } catch {}
+  return map;
+}
+
+/** Everyone the bot knows about: contact store, 1:1 chats, contacts seen in chats, and group members. */
+async function knownPeopleOf(sock, extra = []) {
   const set = new Set();
   const add = (jid) => { const u = statusUserJid(jid); if (u) set.add(u); };
   const keysOf = (obj) => {
@@ -94,34 +274,92 @@ export async function buildStatusAudience(sock, extra = []) {
     }
   }
   for (const j of Array.isArray(extra) ? extra : [extra]) add(j);
+  return { set, groupCount, groupError };
+}
 
+/**
+ * The status audience, built from the owner's WhatsApp status privacy the way the phone app does:
+ *  - "Only share with...": exactly the people on that list.
+ *  - "My contacts except...": saved contacts, minus everyone on the except list.
+ *  - "My contacts": saved contacts.
+ * When no saved contacts are known yet for this session (WhatsApp only sends the address book during a
+ * sync), the contact modes use the people the bot knows from chats and groups instead; WhatsApp still shows
+ * a status only to people who have the owner's number saved. `extra` only adds candidates in those modes;
+ * it never adds anyone to an "Only share with" audience.
+ * PN and LID JIDs for the same person are merged; on a LID account every recipient is addressed by LID
+ * where WhatsApp knows it, so the list is not a PN/LID mix. The bot's own number is always included so its
+ * other devices (the phone) show the status under "My status".
+ */
+export async function buildStatusAudience(sock, extra = []) {
+  const privacy = await getStatusPrivacy(sock);
   const self = statusUserJid(sock?.user?.id);
   const selfLid = statusUserJid(sock?.user?.lid);
-  if (selfLid) set.delete(selfLid);
+  const isSelf = (j) => j === self || (selfLid && j === selfLid);
 
-  // Same person listed as PN and as LID: keep the LID, using only the mapping this session already stored.
-  const pns = [...set].filter((j) => j.endsWith("@s.whatsapp.net"));
-  let mappedDupes = 0;
-  if (pns.length && typeof sock?.authState?.keys?.get === "function") {
-    try {
-      const users = pns.map((j) => j.split("@")[0]);
-      const mapping = (await sock.authState.keys.get("lid-mapping", users)) || {};
-      for (const user of users) {
-        const lidUser = mapping[user];
-        if (typeof lidUser === "string" && lidUser && set.has(`${lidUser.split(":")[0]}@lid`)) {
-          set.delete(`${user}@s.whatsapp.net`);
-          mappedDupes++;
-        }
+  let candidates;
+  let basis;
+  let groupCount = 0;
+  let groupError = null;
+  if (privacy.type === "whitelist") {
+    candidates = new Set(privacy.list);
+    basis = "privacy-list";
+  } else {
+    const saved = savedContactsOf(sock);
+    if (saved.size) {
+      candidates = saved;
+      basis = "saved-contacts";
+    } else {
+      const known = await knownPeopleOf(sock, extra);
+      candidates = known.set;
+      groupCount = known.groupCount;
+      groupError = known.groupError;
+      basis = "known-chats";
+    }
+  }
+  candidates = new Set([...candidates].filter((j) => j && !isSelf(j)));
+
+  // "My contacts except...": drop everyone on the except list, whichever form (PN or LID) either side uses.
+  let excludedCount = 0;
+  if (privacy.type === "blacklist" && privacy.list.length) {
+    const excluded = new Set(privacy.list);
+    const listLids = await lidMapFor(sock, privacy.list);
+    const listPns = await pnMapFor(sock, privacy.list);
+    for (const v of listLids.values()) excluded.add(v);
+    for (const v of listPns.values()) excluded.add(v);
+    const candLids = await lidMapFor(sock, [...candidates]);
+    for (const j of [...candidates]) {
+      if (excluded.has(j) || (candLids.has(j) && excluded.has(candLids.get(j)))) {
+        candidates.delete(j);
+        excludedCount++;
       }
-    } catch {}
+    }
   }
-  if (self) set.add(self);
-  const jids = [...set];
-  const recipients = jids.filter((j) => j !== self);
+
+  // Same person listed as PN and as LID: keep one entry. On a LID account, address everyone by LID where known.
+  const lidMap = await lidMapFor(sock, [...candidates, ...(self ? [self] : [])]);
+  const useLid = !!selfLid;
+  const set = new Set();
+  let mappedDupes = 0;
+  for (const j of candidates) {
+    const lid = lidMap.get(j);
+    if (lid && (useLid || candidates.has(lid))) {
+      if (set.has(lid) || candidates.has(lid)) mappedDupes++;
+      set.add(lid);
+    } else {
+      set.add(j);
+    }
+  }
+  for (const j of [...set]) if (isSelf(j)) set.delete(j);
+  const recipients = [...set];
   if (!recipients.length) {
-    const why = groupError ? ` (group list failed: ${groupError?.message || groupError})` : "";
-    throw new StatusPostError("audience", `no status recipients were found for this WhatsApp session${why}. Nothing was posted.`);
+    let why;
+    if (privacy.type === "whitelist") why = `your status privacy is "Only share with..." and nobody is selected`;
+    else if (privacy.type === "blacklist" && excludedCount) why = `your status privacy "My contacts except..." excludes everyone the bot knows`;
+    else why = `no status recipients were found for this WhatsApp session${groupError ? ` (group list failed: ${groupError?.message || groupError})` : ""}`;
+    throw new StatusPostError("audience", `${why}. Nothing was posted.`);
   }
+  const selfJid = useLid && selfLid ? selfLid : self;
+  const jids = selfJid ? [...recipients, selfJid] : recipients;
   return {
     jids,
     recipients: recipients.length,
@@ -129,8 +367,23 @@ export async function buildStatusAudience(sock, extra = []) {
     lid: recipients.filter((j) => j.endsWith("@lid")).length,
     groups: groupCount,
     mappedDupes,
+    excluded: excludedCount,
     groupError: groupError ? String(groupError?.message || groupError) : null,
+    privacy: privacy.type,
+    privacyLabel: STATUS_PRIVACY_LABELS[privacy.type],
+    privacySource: privacy.source,
+    basis,
   };
+}
+
+/** One line for the owner: who the status went to and why. */
+export function describeStatusAudience(audience) {
+  if (!audience?.recipients) return "";
+  const n = audience.recipients;
+  const who = `${n} ${n === 1 ? "person" : "people"}`;
+  if (audience.privacy === "whitelist") return `_Shared with ${who} (your status privacy: Only share with...)._`;
+  if (audience.privacy === "blacklist") return `_Shared with ${who} (your status privacy: My contacts except..., ${audience.excluded || 0} excluded)._`;
+  return `_Shared with ${who} (your status privacy: My contacts)._`;
 }
 
 function statusFingerprint(content) {
@@ -142,6 +395,40 @@ function statusFingerprint(content) {
     else if (v?.url) h.update(`${key}:${v.url}`);
   }
   return h.digest("hex");
+}
+
+// Text status background colours the WhatsApp phone app offers.
+const STATUS_TEXT_COLORS = ["#075E54", "#128C7E", "#25D366", "#34B7F1", "#7E57C2", "#C2185B", "#E64A19", "#5D4037", "#455A64", "#1E88E5"];
+
+/**
+ * Shapes a status the way the WhatsApp phone app sends it:
+ *  - text: a coloured text status (background colour + font), not a plain chat-style text message.
+ *    backgroundColor/font may be given in the content; they are moved to the send options, where Baileys reads them.
+ *  - voice (Opus/OGG audio): a voice status (ptt) with a background colour, as the phone records it.
+ *  - video: plays as a video, never as a GIF.
+ * Returns { content, options } for sock.sendMessage.
+ */
+export function shapeStatusMessage(content, statusJidList) {
+  const out = { ...(content || {}) };
+  const options = { statusJidList };
+  const color = out.backgroundColor;
+  const font = out.font;
+  delete out.backgroundColor;
+  delete out.font;
+  const isText = typeof out.text === "string" && !out.image && !out.video && !out.audio;
+  if (isText) {
+    options.backgroundColor = color || STATUS_TEXT_COLORS[Math.floor(Math.random() * STATUS_TEXT_COLORS.length)];
+    options.font = Number.isInteger(font) ? font : 0;
+  } else if (out.audio) {
+    if (/opus|ogg/i.test(String(out.mimetype || ""))) {
+      out.ptt = true;
+      out.mimetype = "audio/ogg; codecs=opus";
+      options.backgroundColor = color || STATUS_TEXT_COLORS[Math.floor(Math.random() * STATUS_TEXT_COLORS.length)];
+    }
+  } else if (out.video) {
+    out.gifPlayback = false;
+  }
+  return { content: out, options };
 }
 
 const UPLOAD_ERROR = /upload|media ?conn|mms|host|encrypt|thumbnail|ffmpeg|file ?(?:too|size)|ENOENT|read(?:ing)? (?:the )?file/i;
@@ -164,7 +451,7 @@ export function describeStatusError(error) {
  * Post one status. It is sent exactly once: a slow or failed send is never retried, and never
  * re-sent without its audience. Resolves after WhatsApp's server ack; throws StatusPostError with
  * stage "audience" | "upload" | "send" | "rejected" | "uncertain" | "duplicate".
- *   opts.statusJidList  recipients (from buildStatusAudience)
+ *   opts.statusJidList  recipients (from buildStatusAudience, which follows the owner's status privacy)
  *   opts.onSlow()       called once if the post is still running after opts.slowAfterMs
  *   opts.onLate(result) for an "uncertain" post: called if WhatsApp's ack arrives later
  */
@@ -201,7 +488,8 @@ export async function publishStatus(sock, content, opts = {}) {
   try {
     let sent;
     try {
-      sent = await sock.sendMessage(STATUS_JID, content, { statusJidList });
+      const shaped = shapeStatusMessage(content, statusJidList);
+      sent = await sock.sendMessage(STATUS_JID, shaped.content, shaped.options);
     } catch (error) {
       const stage = UPLOAD_ERROR.test(String(error?.message || error)) && (content.image || content.video || content.audio) ? "upload" : "send";
       throw new StatusPostError(stage, String(error?.message || error), { cause: error });
@@ -580,18 +868,19 @@ export function createMessage({ sock, msg, session, text, host = {}, textFilter 
       } else if (statusType === "video") {
         content = { video: quotedMsg, caption };
       } else if (statusType === "audio") {
-        content = { audio: quotedMsg, mimetype: opts.mimetype || "audio/ogg; codecs=opus", ptt: false };
+        content = { audio: quotedMsg, mimetype: opts.mimetype || "audio/ogg; codecs=opus" };
       } else {
         content = { image: quotedMsg, caption };
       }
       try {
         const audience = await buildStatusAudience(sock);
         const notify = (t) => sock.sendMessage(jid, { text: t }, { quoted: msg }).catch(() => {});
-        return await publishStatus(sock, content, {
+        const sent = await publishStatus(sock, content, {
           statusJidList: audience.jids,
-          onSlow: jid ? () => notify(`_Still posting your status to ${audience.recipients} contacts. Please wait._`) : undefined,
-          onLate: jid ? (r) => notify(r.ok ? "_Status updated successfully._" : `❌ ${describeStatusError(r.error)}`) : undefined,
+          onSlow: jid ? () => notify(`_Still posting your status to ${audience.recipients} ${audience.recipients === 1 ? "person" : "people"} (your status privacy: ${audience.privacyLabel}). Please wait._`) : undefined,
+          onLate: jid ? (r) => notify(r.ok ? `_Status updated successfully._\n${describeStatusAudience(audience)}` : `❌ ${describeStatusError(r.error)}`) : undefined,
         });
+        return { ...sent, audience };
       } catch (error) {
         note();
         if (error instanceof StatusPostError) throw Object.assign(new Error(describeStatusError(error)), { stage: error.stage });
@@ -601,7 +890,10 @@ export function createMessage({ sock, msg, session, text, host = {}, textFilter 
     const self = me();
     let contacts = [];
     if (type === "contact") {
-      try { contacts = (await buildStatusAudience(sock)).jids.filter((j) => j !== statusUserJid(self)); } catch {}
+      try {
+        const own = new Set([statusUserJid(self), statusUserJid(sock?.user?.lid)].filter(Boolean));
+        contacts = (await buildStatusAudience(sock)).jids.filter((j) => !own.has(j));
+      } catch {}
     }
     const list = type === "contact" ? contacts : (Array.isArray(jids) ? jids : []).filter(isUserJid);
     if (list.length === 0 || (list.length === 1 && list.includes(self))) {

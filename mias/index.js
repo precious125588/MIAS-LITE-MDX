@@ -3918,6 +3918,8 @@ async function connectToWA(_0x4ec381 = ![]) {
       });
     });
     _0x5ec14e['ev']['on']("contacts.upsert", (_0x1c6064 = []) => {
+      // Saved (address book) contacts decide who "My contacts" is for .setstatus/.scstatus.
+      import("./lib/eplugins/messageApi.js").then((m) => m.rememberAddressBookContacts(_0x5ec14e, _0x1c6064)).catch(() => {});
       for (const _0x10f59f of _0x1c6064) {
         try {
           const _0x35ef10 = toStandardJid(resolveLid(_0x10f59f?.['id'] || ''));
@@ -3931,6 +3933,7 @@ async function connectToWA(_0x4ec381 = ![]) {
       }
     });
     _0x5ec14e['ev']['on']("contacts.update", (_0x2e176d = []) => {
+      import("./lib/eplugins/messageApi.js").then((m) => m.rememberAddressBookContacts(_0x5ec14e, _0x2e176d)).catch(() => {});
       for (const _0x46c5ec of _0x2e176d) {
         try {
           const _0x5785d3 = toStandardJid(resolveLid(_0x46c5ec?.['id'] || ''));
@@ -39550,20 +39553,24 @@ cmd(["scstatus", "schedulestatus"], {
   const statusApi = await import('./lib/eplugins/messageApi.js');
   // The status is sent once, to its audience, and counts as posted only after WhatsApp's server ack.
   // A slow or failed send is never retried, and never re-sent without its audience.
+  // The audience follows your WhatsApp status privacy (My contacts / My contacts except... / Only share with...).
+  // Contacts the bot has seen are only extra candidates for the contact modes, never for "Only share with".
+  let _statusAudience = null;
+  const _statusDone = () => '_Status updated successfully._' + (_statusAudience ? '\n' + statusApi.describeStatusAudience(_statusAudience) : '');
   const _postStatus = async (payload) => {
-    const senderJid = typeof getSender === 'function' ? getSender(_msg) : (_msg?.key?.participant || _msg?.key?.remoteJid);
-    const extra = [senderJid];
+    const extra = [];
     try {
       if (typeof _knownContacts !== 'undefined' && _knownContacts) extra.push(..._knownContacts);
     } catch {}
     const audience = await statusApi.buildStatusAudience(_sock, extra);
+    _statusAudience = audience;
     return statusApi.publishStatus(_sock, payload, {
       statusJidList: audience.jids,
-      onSlow: () => sendReply(_sock, _msg, `_Still posting your status to ${audience.recipients} contacts. Please wait._`).catch(() => {}),
+      onSlow: () => sendReply(_sock, _msg, `_Still posting your status to ${audience.recipients} ${audience.recipients === 1 ? 'person' : 'people'} (your status privacy: ${audience.privacyLabel}). Please wait._`).catch(() => {}),
       onLate: async (r) => {
         if (r.ok) {
           await react(_sock, _msg, '✅').catch(() => {});
-          await sendReply(_sock, _msg, '_Status updated successfully._').catch(() => {});
+          await sendReply(_sock, _msg, _statusDone()).catch(() => {});
         } else {
           await sendReply(_sock, _msg, '❌ Failed to post status: ' + statusApi.describeStatusError(r.error)).catch(() => {});
         }
@@ -39576,24 +39583,24 @@ cmd(["scstatus", "schedulestatus"], {
       const buffer = await _readStatusMedia(imgMsg, 'image', 'jpg');
       await _postStatus({ image: buffer, caption: input || imgMsg.caption || '' });
       await react(_sock, _msg, '✅').catch(() => {});
-      await sendReply(_sock, _msg, '_Status updated successfully._');
+      await sendReply(_sock, _msg, _statusDone());
       return;
     } else if (vidMsg) {
       const buffer = await _readStatusMedia(vidMsg, 'video', 'mp4');
       await _postStatus({ video: buffer, caption: input || vidMsg.caption || '', mimetype: vidMsg.mimetype || 'video/mp4', gifPlayback: false });
       await react(_sock, _msg, '✅').catch(() => {});
-      await sendReply(_sock, _msg, '_Status updated successfully._');
+      await sendReply(_sock, _msg, _statusDone());
       return;
     } else if (audMsg) {
       const buffer = await _readStatusMedia(audMsg, 'audio', 'ogg');
-      await _postStatus({ audio: buffer, mimetype: audMsg.mimetype || 'audio/ogg; codecs=opus', ptt: false });
+      await _postStatus({ audio: buffer, mimetype: audMsg.mimetype || 'audio/ogg; codecs=opus' });
       await react(_sock, _msg, '✅').catch(() => {});
-      await sendReply(_sock, _msg, '_Status updated successfully._');
+      await sendReply(_sock, _msg, _statusDone());
       return;
     } else if (textContent) {
       await _postStatus({ text: textContent, backgroundColor: '#075E54', font: 1 });
       await react(_sock, _msg, '✅').catch(() => {});
-      await sendReply(_sock, _msg, '_Status updated successfully._');
+      await sendReply(_sock, _msg, _statusDone());
       return;
     }
   } catch (err) {

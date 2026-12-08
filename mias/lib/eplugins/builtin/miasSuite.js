@@ -126,6 +126,15 @@ bot(
 )
 
 // 7. Setstatus & Scstatus
+// Both post through message.setStatus, which sends only to the audience your WhatsApp status privacy allows
+// and resolves after WhatsApp's server ack.
+const statusDoneText = (sent) => {
+  const a = sent && sent.audience
+  if (!a || !a.recipients) return '_Status updated successfully._'
+  const who = a.recipients + (a.recipients === 1 ? ' person' : ' people')
+  const privacy = a.privacy === 'whitelist' ? 'Only share with...' : a.privacy === 'blacklist' ? `My contacts except..., ${a.excluded || 0} excluded` : 'My contacts'
+  return `_Status updated successfully._\n_Shared with ${who} (your status privacy: ${privacy})._`
+}
 // .post is a hidden alias of .setstatus (registered in index.js), so both run this handler.
 bot(
   {
@@ -157,7 +166,7 @@ bot(
     }
     // setStatus resolves only after WhatsApp's server ack for the status message.
     if (!sent || typeof sent !== 'object' || !sent.key?.id) throw new Error('WhatsApp did not confirm the status upload. No status was posted.')
-    return await message.send('_Status updated successfully._')
+    return await message.send(statusDoneText(sent))
   }
 )
 
@@ -191,15 +200,21 @@ bot(
       const timeArg = trimmed || 'now'
       if (timeArg === 'now') {
         // A failed post is reported as a failure; it is not quietly turned into a schedule.
-        if (isMedia) {
-          const buf = await (typeof r.download === 'function' ? r.download() : r.downloadMediaMessage())
-          const type = r.video ? 'video' : r.audio ? 'audio' : 'image'
-          await message.setStatus(buf, { type, caption: r.text || '', mimetype: r.mimetype })
-        } else {
-          if (!r.text) return await message.send('_Nothing to post. Reply to an image, video, audio or text._')
-          await message.setStatus(r.text, { type: 'text' })
+        let sent
+        try {
+          if (isMedia) {
+            const buf = await (typeof r.download === 'function' ? r.download() : r.downloadMediaMessage())
+            const type = r.video ? 'video' : r.audio ? 'audio' : 'image'
+            sent = await message.setStatus(buf, { type, caption: r.text || '', mimetype: r.mimetype })
+          } else {
+            if (!r.text) return await message.send('_Nothing to post. Reply to an image, video, audio or text._')
+            sent = await message.setStatus(r.text, { type: 'text' })
+          }
+        } catch (error) {
+          if (error?.stage === 'uncertain' || error?.stage === 'duplicate') return await message.send('⚠️ ' + error.message)
+          throw error
         }
-        return await message.send('_Status updated successfully._')
+        return await message.send(statusDoneText(sent))
       } else {
         let payload
         if (isMedia) {
@@ -217,8 +232,14 @@ bot(
       if (isScheduleTime) {
         return await message.send('_Reply to the text, image, video or audio you want to schedule._');
       }
-      await message.setStatus(trimmed, { type: 'text' });
-      return await message.send('_Status updated successfully._');
+      let sent
+      try {
+        sent = await message.setStatus(trimmed, { type: 'text' });
+      } catch (error) {
+        if (error?.stage === 'uncertain' || error?.stage === 'duplicate') return await message.send('⚠️ ' + error.message)
+        throw error
+      }
+      return await message.send(statusDoneText(sent));
     }
     return await message.send('Usage:\n.scstatus list\n.scstatus del <time>\n.scstatus <time> (reply to media/text)\n.scstatus (reply to media/text to set immediately)')
   }

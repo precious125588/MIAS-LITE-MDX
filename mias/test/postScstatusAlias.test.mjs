@@ -212,8 +212,9 @@ test("status audience keeps PN and LID JIDs as they are and never comes back emp
     mapping: { "999": "888" },
   });
   const a = await buildStatusAudience(sock, ["222@lid"]);
-  // device parts stripped; groups and broadcast lists excluded; the bot's own LID removed; the bot's PN added
-  assert.deepEqual(new Set(a.jids), new Set(["987@s.whatsapp.net", "111@s.whatsapp.net", "777@lid", "888@lid", "222@lid", "123@s.whatsapp.net"]));
+  // device parts stripped; groups and broadcast lists excluded; the bot itself added once, by its LID on a LID account
+  assert.deepEqual(new Set(a.jids), new Set(["987@s.whatsapp.net", "111@s.whatsapp.net", "777@lid", "888@lid", "222@lid", "555@lid"]));
+  assert.equal(a.privacy, "contacts");
   // 999 (PN) is the same person as 888@lid per the session's own mapping, so only the LID is kept; no LID became a PN
   assert.equal(a.jids.includes("999@s.whatsapp.net"), false);
   assert.equal(a.mappedDupes, 1);
@@ -313,7 +314,7 @@ test(".scstatus posts now with an audience, never retries without it, and report
   assert.equal(f.statusSends[0].content.text, "hello");
   assert.ok(f.statusSends[0].opts.statusJidList.includes("321@lid") && f.statusSends[0].opts.statusJidList.includes("444@s.whatsapp.net"));
   assert.deepEqual(h.reactions, ["🌀", "✅"]);
-  assert.ok(h.replies.includes("_Status updated successfully._"));
+  assert.ok(h.replies.some((t) => t.startsWith("_Status updated successfully._") && /your status privacy: My contacts/.test(t)));
 
   h = loadScstatusHandler();
   f = fakeStatusSock();
