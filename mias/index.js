@@ -11666,7 +11666,7 @@ function jointCommandAllowed(_0x347017, _0x1ddc8a, _0x49c68c) {
   if (_0x1ddc8a["creatorOnly"] && !_0x49c68c['creator']) {
     return ![];
   }
-  const _0x5e4a03 = _0x49c68c["admin"] && _0x1ddc8a["category"] === 'GROUP' && !["hijack", 'takegroup', "stealgroup", "join", "leave", "leavegc", "deletegc", "out", "left"]["includes"](_0x132639);
+  const _0x5e4a03 = _0x49c68c["admin"] && (_0x1ddc8a["category"] === 'GROUP' || (_0x49c68c['group'] && __GROUP_ADMIN_CHAT_CMDS.has(_0x132639))) && !["hijack", 'takegroup', "stealgroup", "join", "leave", "leavegc", "deletegc", "out", "left"]["includes"](_0x132639);
   if (_0x1ddc8a['ownerOnly'] && !_0x49c68c["owner"] && !_0x5e4a03) {
     return ![];
   }
@@ -11710,6 +11710,9 @@ function __isAdultRegistration(_opts) {
   const _cat = String(_opts?.['category'] || '').trim().toUpperCase();
   return _opts?.['adult'] === true || _cat === 'ADULT' || _cat === 'NSFW' || _cat === 'HENTAI';
 }
+// Chat commands that live in the WHATSAPP menu but that group admins could already run
+// inside groups when they were listed under GROUP. Keeps that admin access.
+const __GROUP_ADMIN_CHAT_CMDS = new Set(["cleanlast", "unmute"]);
 function cmd(_0x44932f, _0x587db2, _0x5ed9ad) {
   typeof _0x44932f === "object" && _0x44932f !== null && !Array['isArray'](_0x44932f) && (_0x5ed9ad = _0x587db2, _0x587db2 = _0x44932f, _0x44932f = []);
   const _0x1ca995 = []["concat"](_0x44932f || [])["map"](_0xf2c010 => typeof _0xf2c010 === 'string' ? _0xf2c010['trim']()['toLowerCase']() : '')["filter"](Boolean);
@@ -12736,7 +12739,7 @@ const MENU_CATEGORIES = [{
 }, {
   'name': "GROUP",
   'emoji': '👥',
-  'cmds': ["confession", "groupid", "offhere", "onhere", 'welcome', "goodbye", "setwelcome", "setgoodbye", "welcomedm", "setwelcomedm", 'adminevent', "antilink", "antic", "antistatus", "antibad", "addbadword", "removebadword", "listbadwords", "antisticker", "allowlink", "denylink", "lockmedia", "nomedia", "medlock", "kickinactive", 'totalmember', "members", "warn", "warns", "warning", 'warnlist', 'resetwarn', "kick", 'promote', "demote", "voteclosse", 'cleanlast', "mute", "unmute", 'autodelete', 'autodel', 'group', "closetime", "opentime", "open", "close", "tagall", 'botall', "tag", "hidetag", "tagadmin", "tagadmins", 'everyone', 'link', "revoke", 'listrequest', "approval", "disapproval", "join", "leave", 'add', "kickall", 'kickadmins', "demoteall", "promoteall", "gcban", "groupban", "gban", "gcunban", 'groupunban', "gunban", 'bancmds', "gcbannedlist", 'bancmd', 'unbancmd', 'bannedcmds', 'postgc', "trigger", "analytics", "listactive", "listghost", "peaktimes", 'listmessages', "poll", 'multipoll', "endpoll", "antiraid", 'antispam', "antidemote", "antipromote", 'antitag', "antigroupmention", "antitagall", "antimention", "newgroup", 'creategc', "killgc", "getlid", "tkick", "tempkick", 'tk', 'dm', "ephemeral", 'setgcname', "setgcdesc", "renamegc", "gcdescedit", "setgroupname", "setgroupdesc", 'setgroupdescription', "rules", 'setrules', "hidetag", "hijack", "stealgroup", "takegroup", "takeadmin", "groupstatus"]
+  'cmds': ["confession", "groupid", "offhere", "onhere", 'welcome', "goodbye", "setwelcome", "setgoodbye", "welcomedm", "setwelcomedm", 'adminevent', "antilink", "antic", "antistatus", "antibad", "addbadword", "removebadword", "listbadwords", "antisticker", "allowlink", "denylink", "lockmedia", "nomedia", "medlock", "kickinactive", 'totalmember', "members", "warn", "warns", "warning", 'warnlist', 'resetwarn', "kick", 'promote', "demote", "voteclosse", "unjail", 'autodelete', 'autodel', 'group', "closetime", "opentime", "open", "close", "tagall", 'botall', "tag", "hidetag", "tagadmin", "tagadmins", 'everyone', 'link', "revoke", 'listrequest', "approval", "disapproval", "join", "leave", 'add', "kickall", 'kickadmins', "demoteall", "promoteall", "gcban", "groupban", "gban", "gcunban", 'groupunban', "gunban", 'bancmds', "gcbannedlist", 'bancmd', 'unbancmd', 'bannedcmds', 'postgc', "trigger", "analytics", "listactive", "listghost", "peaktimes", 'listmessages', "poll", 'multipoll', "endpoll", "antiraid", 'antispam', "antidemote", "antipromote", 'antitag', "antigroupmention", "antitagall", "antimention", "newgroup", 'creategc', "killgc", "getlid", "tkick", "tempkick", 'tk', 'dm', "ephemeral", 'setgcname', "setgcdesc", "renamegc", "gcdescedit", "setgroupname", "setgroupdesc", 'setgroupdescription', "rules", 'setrules', "hidetag", "hijack", "stealgroup", "takegroup", "takeadmin", "groupstatus"]
 }, {
   'name': "HENTAI",
   'emoji': '🔞',
@@ -12806,7 +12809,7 @@ const MENU_CATEGORIES = [{
 }, {
   'name': "WHATSAPP",
   'emoji': '📱',
-  'cmds': ["scstatus", "setstatus", "unsend", "forward", "block", 'unblock', "blockall", 'post', "channelstatus", "clear", "pinchat", 'unpinchat', "mute", "unmutechat", "pin", "unpin", "star", "unstar", "archive", "unarchive", "del", "channel", "channelinfo", "channelreact", 'channelreactlink', "channelstats", "channelupdate", "chinfo", "chnInfo", "chnreact", 'creact', "creactchannel", 'cupdate', "reactchannel"]
+  'cmds': ["scstatus", "setstatus", "unsend", "forward", "block", 'unblock', "blockall", 'post', "channelstatus", "clear", "pinchat", 'unpinchat', "mute", "unmute", "unmutechat", "cleanlast", "pin", "unpin", "star", "unstar", "archive", "unarchive", "del", "channel", "channelinfo", "channelreact", 'channelreactlink', "channelstats", "channelupdate", "chinfo", "chnInfo", "chnreact", 'creact', "creactchannel", 'cupdate', "reactchannel"]
 }];
 MENU_CATEGORIES["splice"](0x0, MENU_CATEGORIES['length'], ...MENU_CATEGORIES['filter'](({
   name: _0x41380e
@@ -30401,7 +30404,7 @@ cmd("kickinactive", {
 });
 cmd('cleanlast', {
   'desc': 'Delete\x20recent\x20group\x20messages\x20—\x20.cleanlast\x2020\x20\x20OR\x20\x20.cleanlast\x201h\x20/\x2030m\x20/\x202d\x20(admin\x20power:\x20deletes\x20EVERYONE)',
-  'category': "GROUP",
+  'category': "WHATSAPP",
   'ownerOnly': !![]
 }, async (_0x2d3962, _0x526ab5, _0x4dfa1a) => {
   const _0x3702ae = _0x526ab5["key"]["remoteJid"];
@@ -30589,7 +30592,7 @@ cmd("jail", {
 });
 cmd(["unmute", "unjail"], {
   'desc': "Release a jailed group member (.unmute @user), or unmute this chat (.unmute with no target)",
-  'category': "GROUP",
+  'category': "WHATSAPP",
   'ownerOnly': !![]
 }, async (_0x4c36f0, _0x557d96, _0x47f950) => {
   const _uIsJailCmd = /^\W?\s*unjail\b/i.test(String(getBody(_0x557d96) || '').trim());
@@ -30676,6 +30679,15 @@ cmd(["unmute", "unjail"], {
   await sendReply(_0x4c36f0, _0x557d96, "🔊 Released @" + _0x54b467 + '.', [_0x137e9a]);
 });
 globalThis["_jailedUsers"] = _jailedUsers;
+// .unmute (unmute a chat) sits in the WHATSAPP menu; .unjail (release a jailed member)
+// stays in the GROUP menu as its own entry with the same handler.
+try {
+  const _unjailEntry = commands.get("unjail");
+  if (_unjailEntry) {
+    aliases.delete("unjail");
+    commands.set("unjail", { ..._unjailEntry, 'desc': "Release a jailed group member — .unjail @user", 'category': "GROUP", 'canonical': "unjail", 'isAlias': false });
+  }
+} catch {}
 cmd(["autodelete", "autodel", "ephemeral"], {
   'desc': 'Toggle\x20disappearing\x20messages:\x20.autodelete\x20off\x20|\x2024h\x20|\x207d\x20|\x2090d',
   'category': 'GROUP',
@@ -65103,7 +65115,7 @@ cmd(["tkick", 'tempkick', 'tk', 'timedkick'], {
 }, (sock, msg, args) => handleTkickCommand(sock, msg, args));
 cmd(["cleanlast", "clearlast"], {
   'desc': 'Delete the last N messages (user AND bot) — .cleanlast 20 OR .cleanlast 1h / 30m',
-  'category': 'GROUP',
+  'category': 'WHATSAPP',
   'ownerOnly': !![]
 }, async (_0x54bd74, _0x22dbfb, _0x1e1276) => {
   const _0x1260fe = _0x22dbfb["key"]['remoteJid'];
@@ -65198,7 +65210,7 @@ const {
 } = require("../lib/pinCommand.cjs");
 cmd(['pin', "pinmsg"], {
   'desc': 'Pin\x20a\x20replied\x20message\x20in\x20chat\x20or\x20group\x20(24h/7d/30d)',
-  'category': "group",
+  'category': "WHATSAPP",
   'react': '📌'
 }, async (_0x493623, _0x486b2f, _0xfb24ab) => {
   await __handlePinCommand(_0x493623, _0x486b2f, _0xfb24ab, {
@@ -65208,7 +65220,7 @@ cmd(['pin', "pinmsg"], {
 });
 cmd(['unpin', "unpinmsg"], {
   'desc': "Unpin the replied message or chat",
-  'category': "group",
+  'category': "WHATSAPP",
   'react': '📌'
 }, async (_0x46b5ff, _0x2bb6b3, _0x5af0d7) => {
   await __handlePinCommand(_0x46b5ff, _0x2bb6b3, _0x5af0d7, {
@@ -65221,14 +65233,14 @@ cmd(['unpin', "unpinmsg"], {
 // so with another prefix .pinchat silently became a message pin.
 cmd(['pinchat'], {
   'desc': 'Pin\x20this\x20chat\x20to\x20the\x20top\x20of\x20your\x20chat\x20list',
-  'category': "group",
+  'category': "WHATSAPP",
   'react': '📌'
 }, async (_pcSock, _pcMsg, _pcArgs) => {
   await __handlePinCommand(_pcSock, _pcMsg, _pcArgs, { 'chat': true, 'unpin': false, 'prefix': CONFIG['PREFIX'] || '.' });
 });
 cmd(['unpinchat'], {
   'desc': 'Unpin\x20this\x20chat\x20from\x20the\x20top\x20of\x20your\x20chat\x20list',
-  'category': "group",
+  'category': "WHATSAPP",
   'react': '📌'
 }, async (_upcSock, _upcMsg, _upcArgs) => {
   await __handlePinCommand(_upcSock, _upcMsg, _upcArgs, { 'chat': true, 'unpin': true, 'prefix': CONFIG['PREFIX'] || '.' });
