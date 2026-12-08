@@ -44,7 +44,7 @@ export function menuExclusionReport(commands, aliases = new Map()) {
   const resolve = name => {
     const key = MENU_DISPLAY_LABELS[name] || name;
     const entry = commands.get(key);
-      const canonical = String(entry?.canonical || aliases.get(key) || MENU_ALIAS_MAP.get(key) || key).toLowerCase();
+      const canonical = menuCanonicalName(key, entry, commands, aliases);
     return commands.has(canonical) ? canonical : null;
   };
   const report = {};
@@ -140,8 +140,23 @@ export const MENU_ALIAS_MAP = new Map([
   ['remini', '4k'],
   ['hdvideo', 'hd'],
   ['hd-video', 'hd'],
-  ['tthd', 'hd']
+  ['tthd', 'hd'],
+  // GROUP menu: separate commands that repeat another listed command. Menu-only;
+  // the hidden names keep working when typed.
+  ['closetime', 'close'],
+  ['opentime', 'open'],
+  ['listmessages', 'msgs'],
+  ['group', 'groupinfo']
 ]);
+// Menu-only canonical name. MENU_ALIAS_MAP wins over a command's own canonical
+// (many entries set canonical to their own name), so mapped aliases stay hidden.
+// Falls back to the command's own canonical when the mapped primary is not registered.
+export function menuCanonicalName(name, entry, commands, aliases = new Map()) {
+  const key = String(name || '').toLowerCase();
+  const forced = MENU_ALIAS_MAP.get(key);
+  if (forced && forced !== key && commands?.has?.(forced)) return forced;
+  return String(entry?.canonical || aliases.get(key) || key).toLowerCase();
+}
 
 export function isMenuEntryVisible(name, entry, context = {}) {
   const cmdKey = String(name || '').toLowerCase();
@@ -194,7 +209,7 @@ export function canonicalMenuEntries(commands, aliases = new Map(), categories =
     for (const name of cat.cmds || []) {
       const key = String(name).toLowerCase();
       const entry = commands.get(key);
-      const canonical = String(entry?.canonical || aliases.get(key) || MENU_ALIAS_MAP.get(key) || key).toLowerCase();
+      const canonical = menuCanonicalName(key, entry, commands, aliases);
       if (!shared.has(canonical)) shared.set(canonical, category);
     }
   }
@@ -203,7 +218,8 @@ export function canonicalMenuEntries(commands, aliases = new Map(), categories =
   const sharedAliasOf = menuSharedEntryAliases(commands, aliases);
   for (const [name, entry] of commands) {
     if (!isMenuEntryVisible(name, entry, context)) continue;
-    const canonical = String(entry.canonical || aliases.get(name) || MENU_ALIAS_MAP.get(name) || sharedAliasOf.get(name) || name).toLowerCase();
+    const mapped = menuCanonicalName(name, entry, commands, aliases);
+    const canonical = String(mapped !== String(name).toLowerCase() ? mapped : (sharedAliasOf.get(name) || name)).toLowerCase();
     if (hidden.has(canonical) && !['tg-sticker', 'time'].includes(canonical)) continue;
     // A deleted canonical must not be advertised by a dangling alias.
     const primary = commands.get(canonical);
