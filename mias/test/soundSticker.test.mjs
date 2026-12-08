@@ -48,7 +48,7 @@ test('video -> sound sticker -> take -> tomp4 keeps the sound', { skip: !hasFfmp
   assert.equal(found.audio.mimetype, 'audio/ogg; codecs=opus');
   const sWebp = await downloadMedia(found.sticker, 'sticker', baileys);
   const sOgg = await downloadMedia(found.audio, 'audio', baileys);
-  assert.equal(exifJson(sWebp)['sound-sha256'], crypto.createHash('sha256').update(sOgg).digest('base64'));
+  assert.equal(exifJson(sWebp)['sound-sha256'], undefined, 'no sound-sha256 EXIF key (it breaks playback on iPhones); the sound travels natively');
 
   // take: new pack info, same sound
   const renamed = setStickerSoundHash(sWebp, 'placeholder');
@@ -57,7 +57,7 @@ test('video -> sound sticker -> take -> tomp4 keeps the sound', { skip: !hasFfmp
   const tOgg = await downloadMedia(t.audio, 'audio', baileys);
   const tWebp = await downloadMedia(t.sticker, 'sticker', baileys);
   assert.equal(Buffer.compare(tOgg, sOgg), 0);
-  assert.equal(exifJson(tWebp)['sound-sha256'], crypto.createHash('sha256').update(tOgg).digest('base64'));
+  assert.equal(exifJson(tWebp)['sound-sha256'], 'placeholder', 'the renamed sticker is sent as given, not re-encoded');
 
   // tomp4 with the sticker's sound
   const inP = path.join(tmp, 's.webp'); const sP = path.join(tmp, 's.ogg'); const outP = path.join(tmp, 'o.mp4');

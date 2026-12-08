@@ -10711,6 +10711,9 @@ function storeMessage(_0x444373) {
     _0x1f3570["_ts"] = Number(_0x5ca11d) * 0x3e8;
     _msgRetryStore['set'](_0x4d6856, _0x1f3570);
     _msgRetryStore["set"](_0x444373["key"]['id'], _0x1f3570);
+    // Sound stickers are also kept in the on-disk sound-sticker memory (survives restarts and
+    // store eviction), so .take keeps the sound even when the quote drops it.
+    try { if (_0x2af622?.["stickerMessage"]?.["audioMessage"] || _0x444373["message"]?.["audioStickerMessage"]) globalThis.__miasRememberSoundSticker?.(_0x444373["key"]['id'], _0x444373["message"]); } catch {}
     if (_msgRetryStore["size"] > 0x1770) {
       const _0x35d5a6 = _msgRetryStore['keys']()['next']()['value'];
       const _0x28a6df = _msgRetryStore["get"](_0x35d5a6);

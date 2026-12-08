@@ -62,20 +62,137 @@ function hasMediaRef(m) {
  * (quotes can drop it) it looks the original message up in the bot's message
  * store by the quoted message id.
  */
-export function findSoundStickerFor(quotedMessage, stanzaId, store = globalThis._msgStore) {
+export function findSoundStickerFor(quotedMessage, stanzaId, store = globalThis._msgStore, index = soundStickerIndex()) {
   const found = findSoundSticker(quotedMessage);
-  if (found.audio || !stanzaId || !store || typeof store.get !== "function") return found;
+  if (found.audio) return found;
+  let result = found;
   try {
-    const stored = store.get(String(stanzaId));
-    if (!stored) return found;
-    const original = findSoundSticker(stored);
-    if (original.audio && hasMediaRef(original.audio)) {
-      return { sticker: found.sticker && hasMediaRef(found.sticker) ? found.sticker : original.sticker, audio: original.audio };
+    const stored = stanzaId && store && typeof store.get === "function" ? store.get(String(stanzaId)) : null;
+    if (stored) {
+      const original = findSoundSticker(stored);
+      if (original.audio && hasMediaRef(original.audio)) {
+        return { sticker: found.sticker && hasMediaRef(found.sticker) ? found.sticker : original.sticker, audio: original.audio };
+      }
+      if (!found.sticker && original.sticker) result = original;
     }
-    if (!found.sticker && original.sticker) return original;
   } catch {}
-  return found;
+  // The quote dropped the sound and the message store does not have it (the bot's own sound
+  // stickers never reach the store, it is emptied on restart and it only keeps recent
+  // messages). The sound-sticker memory knows it by message id or by the sticker file itself,
+  // so a sticker that was already taken once still keeps its sound when it is taken again.
+  try {
+    const remembered = index?.lookup?.(stanzaId, result.sticker);
+    if (remembered?.audio && hasMediaRef(remembered.audio)) {
+      return { sticker: result.sticker && hasMediaRef(result.sticker) ? result.sticker : remembered.sticker, audio: remembered.audio };
+    }
+  } catch {}
+  return result;
 }
+
+/* ── Sound-sticker memory ──────────────────────────────────────────────────
+ * Remembers every sound sticker the bot sees or sends: message id -> entry, and the
+ * sticker file's sha256 -> entry. Kept on disk so it survives restarts. */
+const SOUND_INDEX_MAX = 3000;
+
+function b64(v) {
+  const b = normalizeMediaKeyValue(v);
+  return Buffer.isBuffer(b) ? b.toString("base64") : (typeof v === "string" ? v : null);
+}
+
+function plainMedia(m) {
+  if (!m || typeof m !== "object") return null;
+  const out = {};
+  for (const k of ["url", "directPath", "mimetype", "fileLength", "seconds", "isAnimated", "width", "height", "mediaKeyTimestamp"]) {
+    if (m[k] != null) out[k] = typeof m[k] === "object" && typeof m[k].toString === "function" && !Buffer.isBuffer(m[k]) ? Number(m[k].toString()) : m[k];
+  }
+  for (const k of ["mediaKey", "fileSha256", "fileEncSha256", "streamingSidecar"]) {
+    const v = b64(m[k]);
+    if (v) out[k] = v;
+  }
+  return out;
+}
+
+function liveMedia(m) {
+  if (!m) return m;
+  const out = { ...m };
+  for (const k of ["mediaKey", "fileSha256", "fileEncSha256", "streamingSidecar"]) {
+    if (typeof out[k] === "string") out[k] = Buffer.from(out[k], "base64");
+  }
+  return out;
+}
+
+export function createSoundStickerIndex({ file, max = SOUND_INDEX_MAX } = {}) {
+  const byId = new Map();
+  const bySha = new Map();
+  let saveTimer = null;
+  const load = () => {
+    if (!file) return;
+    try {
+      const rows = JSON.parse(fs.readFileSync(file, "utf8"));
+      for (const row of Array.isArray(rows) ? rows : []) put(row, false);
+    } catch {}
+  };
+  const save = () => {
+    if (!file || saveTimer) return;
+    saveTimer = setTimeout(() => {
+      saveTimer = null;
+      try {
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        const tmp = file + ".tmp";
+        fs.writeFileSync(tmp, JSON.stringify([...new Set(byId.values())]));
+        fs.renameSync(tmp, file);
+      } catch {}
+    }, 1500);
+    saveTimer.unref?.();
+  };
+  function put(entry, persist = true) {
+    if (!entry?.audio || !entry?.sticker) return false;
+    if (entry.id) { byId.delete(entry.id); byId.set(entry.id, entry); }
+    if (entry.sticker.fileSha256) bySha.set(entry.sticker.fileSha256, entry);
+    while (byId.size > max) {
+      const oldest = byId.keys().next().value;
+      const e = byId.get(oldest);
+      byId.delete(oldest);
+      if (e?.sticker?.fileSha256 && bySha.get(e.sticker.fileSha256) === e) bySha.delete(e.sticker.fileSha256);
+    }
+    if (persist) save();
+    return true;
+  }
+  load();
+  return {
+    /** Remember the sound of a sticker message (any container); ignores stickers without sound. */
+    remember(id, message) {
+      try {
+        const { sticker, audio } = findSoundSticker(message);
+        if (!sticker || !audio || !hasMediaRef(audio)) return false;
+        const s = plainMedia(sticker);
+        delete s.contextInfo;
+        return put({ id: id ? String(id) : null, sticker: s, audio: plainMedia(audio), at: Date.now() });
+      } catch { return false; }
+    },
+    lookup(id, sticker) {
+      let e = id ? byId.get(String(id)) : null;
+      if (!e && sticker?.fileSha256) e = bySha.get(b64(sticker.fileSha256));
+      return e ? { sticker: liveMedia(e.sticker), audio: liveMedia(e.audio) } : null;
+    },
+    get size() { return byId.size; },
+  };
+}
+
+export function soundStickerIndex() {
+  if (!globalThis.__miasSoundStickerIndex) {
+    const dir = process.env.NEXSTORE_DIR || path.join(process.cwd(), "nexstore");
+    const file = process.env.MIAS_SOUND_STICKER_INDEX || path.join(dir, "sound-stickers.json");
+    globalThis.__miasSoundStickerIndex = createSoundStickerIndex({ file });
+  }
+  return globalThis.__miasSoundStickerIndex;
+}
+
+/** Called for every stored incoming message: remembers it when it is a sound sticker. */
+export function rememberSoundSticker(id, message) {
+  try { return soundStickerIndex().remember(id, message); } catch { return false; }
+}
+try { globalThis.__miasRememberSoundSticker = rememberSoundSticker; } catch {}
 
 /** Media keys can come back from storage as base64 strings or {__buf} objects. */
 function normalizeMediaKeyValue(key) {
@@ -313,5 +430,8 @@ export async function sendSoundSticker(sock, jid, webp, ogg, { seconds = 5, quot
   };
   const msg = B.generateWAMessageFromContent(jid, content, { userJid: sock.user?.id });
   await withTimeout(sock.relayMessage(jid, msg.message, { messageId: msg.key.id }), timeoutMs, "sound sticker send");
+  // relayMessage does not put the bot's own message in the message store, and a quote of it
+  // usually drops the sound. Remember it, so .take on this sticker (again and again) keeps the sound.
+  try { (globalThis.__miasRememberSoundSticker || rememberSoundSticker)(msg.key.id, msg.message); } catch {}
   return msg;
 }

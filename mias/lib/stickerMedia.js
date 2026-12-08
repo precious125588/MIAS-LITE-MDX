@@ -170,6 +170,13 @@ async function ffmpegPath() {
   );
 }
 
+// Colours: phone videos are BT.709 (often full range). Handing ffmpeg's WebP encoder YUV
+// ("format=yuva420p") passed that BT.709 data straight through, but WebP is always decoded
+// as BT.601, so reds, blues and purples came out darker and greens over-bright. Converting
+// to RGBA first (using the video's own colour tags) lets libwebp do the RGB->WebP
+// conversion itself, which is exactly what every WebP viewer expects.
+export const STICKER_PIXEL_FORMAT = "format=bgra";
+
 async function runFfmpeg(input, output, { animated, fps = MAX_VIDEO_FPS, seconds = MAX_VIDEO_SECONDS, quality, size = MAX_DIMENSION }) {
   const binary = await ffmpegPath();
   const box = Math.max(64, Math.min(MAX_DIMENSION, Math.floor(Number(size) || MAX_DIMENSION)));
@@ -178,12 +185,12 @@ async function runFfmpeg(input, output, { animated, fps = MAX_VIDEO_FPS, seconds
         `fps=${fps}`,
         `scale=${box}:${box}:force_original_aspect_ratio=decrease`,
         `pad=${MAX_DIMENSION}:${MAX_DIMENSION}:(ow-iw)/2:(oh-ih)/2:color=0x00000000`,
-        "format=yuva420p",
+        STICKER_PIXEL_FORMAT,
       ].join(",")
     : [
         `scale=${MAX_DIMENSION}:${MAX_DIMENSION}:force_original_aspect_ratio=decrease`,
         `pad=${MAX_DIMENSION}:${MAX_DIMENSION}:(ow-iw)/2:(oh-ih)/2:color=0x00000000`,
-        "format=yuva420p",
+        STICKER_PIXEL_FORMAT,
       ].join(",");
 
   const args = [
@@ -255,19 +262,33 @@ async function addMetadata(buffer, pack, author) {
   }
 }
 
+// Static stickers: high quality, colour-managed. The old encoder (wa-sticker-formatter at
+// quality 75 with plain 4:2:0 chroma) ignored the photo's colour profile and smeared
+// saturated colours, so stickers looked a little darker and duller than the picture.
+const STATIC_QUALITIES = [92, 85, 75, 60, 45];
+const STATIC_TARGET_BYTES = 500 * 1024;
+
+export async function encodeStaticSticker(buffer) {
+  const mod = await import("sharp");
+  const sharp = mod.default || mod;
+  // rotate(): honour the photo's orientation. toColourspace("srgb"): convert from the embedded
+  // colour profile (Display P3 etc.) to sRGB, which is what WhatsApp shows stickers in.
+  const base = sharp(buffer, { animated: false, failOn: "none" })
+    .rotate()
+    .resize(MAX_DIMENSION, MAX_DIMENSION, { fit: "contain", background: { r: 0, g: 0, b: 0, alpha: 0 } })
+    .toColourspace("srgb");
+  let last = null;
+  for (const quality of STATIC_QUALITIES) {
+    last = await base.clone().webp({ quality, alphaQuality: 100, smartSubsample: true, effort: 5 }).toBuffer();
+    if (last.length <= STATIC_TARGET_BYTES) break;
+  }
+  if (!isWebp(last)) throw new Error("sharp did not produce a WebP");
+  return last;
+}
+
 async function staticSticker(buffer, pack, author) {
   try {
-    const mod = await import("wa-sticker-formatter");
-    const Sticker = mod.Sticker || mod.default?.Sticker;
-    const StickerTypes = mod.StickerTypes || mod.default?.StickerTypes;
-    if (!Sticker || !StickerTypes) throw new Error("wa-sticker-formatter is unavailable");
-    const sticker = new Sticker(buffer, {
-      pack,
-      author,
-      type: StickerTypes.FULL,
-      quality: 75,
-    });
-    return await sticker.toBuffer();
+    return await encodeStaticSticker(buffer);
   } catch {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mias-sticker-"));
     try {
