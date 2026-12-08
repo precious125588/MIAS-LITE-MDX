@@ -7036,6 +7036,9 @@ async function connectToWA(_0x4ec381 = ![]) {
           return String(_0x1dfed1);
         };
         const _0x3f7184 = (_0xc504e5 || [])['map'](_0x9761ef)["filter"](Boolean);
+        if (_0x589115 === "promote" || _0x589115 === "demote") {
+          await _miasPdmAnnounce(_0x5ec14e, _0x5b475b, _0x1ea465);
+        }
         await Promise['all'](_0x3f7184["map"](async _0x57b939 => {
           let _0x112d90 = typeof resolveLid === "function" ? resolveLid(_0x57b939) || _0x57b939 : _0x57b939;
           if (_0x112d90["endsWith"]("@lid")) {
@@ -7265,6 +7268,28 @@ async function connectToWA(_0x4ec381 = ![]) {
         }
       } catch (_0x3703fb) {
         console["error"]("[group-participants.update]", _0x3703fb?.['message']);
+      }
+    });
+    _0x5ec14e['ev']['on']('messages.upsert', async _pdmUpsert => {
+      try {
+        const _pdmMsgs = _pdmUpsert?.messages || [];
+        if (!_pdmMsgs.some(_m => _m?.messageStubType === 29 || _m?.messageStubType === 30 || _m?.messageStubType === 'GROUP_PARTICIPANT_PROMOTE' || _m?.messageStubType === 'GROUP_PARTICIPANT_DEMOTE')) {
+          return;
+        }
+        const _pdmState = await import("./lib/eplugins/miasState.js");
+        for (const _m of _pdmMsgs) {
+          const _evt = _pdmState.parsePdmStub(_m);
+          if (!_evt) {
+            continue;
+          }
+          const _ts = Number(_m?.messageTimestamp?.low ?? _m?.messageTimestamp ?? 0) * 1000;
+          if (_ts && Date.now() - _ts > 10 * 60 * 1000) {
+            continue;
+          }
+          await _miasPdmAnnounce(_0x5ec14e, _evt, null);
+        }
+      } catch (_pdmErr) {
+        console["error"]("[PDM] stub check failed:", _pdmErr?.message || _pdmErr);
       }
     });
     connectInFlight = ![];
@@ -7515,6 +7540,86 @@ const storeLidMapping = (_0x4c3a9d, _0x120c57) => {
   }
 };
 const getLidMapping = _0x6fb01b => _0x6fb01b ? _lidToJidMap['get'](_0x6fb01b["toLowerCase"]()) : null;
+// PDM (Promote/Demote Monitor): announce admin changes in groups where `.pdm on` is set.
+// Called from group-participants.update and from raw promote/demote stub messages.
+async function _miasPdmAnnounce(_sock, _evt, _knownName) {
+  try {
+    const _gid = _evt?.id;
+    const _action = _evt?.action;
+    if (!_gid || !String(_gid).endsWith("@g.us") || (_action !== "promote" && _action !== "demote")) {
+      return false;
+    }
+    const _st = await import("./lib/eplugins/miasState.js");
+    if (!_st.getPdm(_gid, "0")) {
+      return false;
+    }
+    const _toPn = async _raw => {
+      let _j = _st.pdmJid(_raw);
+      if (!_j) {
+        return '';
+      }
+      try {
+        if (typeof resolveLid === "function") {
+          _j = resolveLid(_j) || _j;
+        }
+      } catch {}
+      if (String(_j).endsWith("@lid")) {
+        const _lm = _sock?.signalRepository?.lidMapping;
+        for (const _q of [_j, _j.split('@')[0]]) {
+          try {
+            const _pn = await _lm?.getPNForLID?.(_q);
+            if (_pn) {
+              _j = String(_pn).includes('@') ? String(_pn) : _pn + "@s.whatsapp.net";
+              break;
+            }
+          } catch {}
+        }
+      }
+      return String(_j).replace(/:\d+(?=@)/, '');
+    };
+    const _rawTargets = Array.isArray(_evt.participants) ? _evt.participants : [];
+    const _targets = [...new Set((await Promise.all(_rawTargets.map(_toPn))).filter(Boolean))];
+    if (!_targets.length) {
+      return false;
+    }
+    const _rawActors = [_evt.authorPn, _evt.author, _evt.actor].filter(Boolean);
+    let _actor = '';
+    for (const _a of _rawActors) {
+      _actor = await _toPn(_a);
+      if (_actor && !_actor.endsWith("@lid")) {
+        break;
+      }
+    }
+    const _targetAliases = _rawTargets.flatMap(_t => _st.pdmAliases(_t));
+    // Self-demote/self-promote: the actor is the only target under any of its ids (LID or phone).
+    if (_targets.length === 1) {
+      const _actorUsers = new Set([_actor, ..._rawActors.flatMap(_a => _st.pdmAliases(_a))].map(_st.pdmUser).filter(Boolean));
+      const _targetUsers = [_targets[0], ..._targetAliases].map(_st.pdmUser).filter(Boolean);
+      if (_targetUsers.some(_u => _actorUsers.has(_u))) {
+        _actor = _targets[0];
+      }
+    }
+    if (!_st.pdmShouldAnnounce(_gid, _action, _targets, Date.now(), _targetAliases)) {
+      return false;
+    }
+    let _groupName = _knownName && _knownName !== _gid ? _knownName : '';
+    if (!_groupName) {
+      try {
+        _groupName = _groupMetaCache.get(_gid)?.subject || '';
+      } catch {}
+    }
+    const _notice = _st.formatPdmNotice({ action: _action, actor: _actor, targets: _targets, groupName: _groupName });
+    if (!_notice) {
+      return false;
+    }
+    console.log("[PDM] " + _action + " in " + _gid + ": actor=" + (_st.pdmUser(_actor) || "unknown") + " targets=" + _targets.map(_st.pdmUser).join(',') + (_notice.selfChange ? " (self)" : ''));
+    await _sock.sendMessage(_gid, { text: _notice.text, mentions: _notice.mentions });
+    return true;
+  } catch (_e) {
+    console.error("[PDM] announce failed:", _e?.message || _e);
+    return false;
+  }
+}
 const resolveLid = _0x49f8ad => {
   if (!_0x49f8ad) {
     return _0x49f8ad || '';

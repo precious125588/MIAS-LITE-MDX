@@ -306,11 +306,11 @@ bot(
   async (message, match) => {
     if (!message.isGroup) return await message.send('_Group only command._')
     const raw = (match || '').trim().toLowerCase()
-    if (raw === 'on') {
+    if (['on', 'enable', 'true', '1'].includes(raw)) {
       setPdm(message.jid, true, message.id)
-      return await message.send('_PDM enabled for this group._')
+      return await message.send('_PDM enabled for this group._\nI will announce every promote and demote here, including admins who demote themselves.')
     }
-    if (raw === 'off') {
+    if (['off', 'disable', 'false', '0'].includes(raw)) {
       setPdm(message.jid, false, message.id)
       return await message.send('_PDM disabled for this group._')
     }
