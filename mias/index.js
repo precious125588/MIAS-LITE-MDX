@@ -24739,21 +24739,8 @@ cmd("revoke", {
     await _0x4f5b41["groupRevokeInvite"](_0x1c9434["key"]["remoteJid"]);
     const _0x496feb = await _0x4f5b41["groupInviteCode"](_0x1c9434['key']["remoteJid"]);
     const _0x27a83f = "https://chat.whatsapp.com/" + _0x496feb;
-    const _0x1054a5 = "✅ *Invite link revoked!*\n\n🔗 *New link:*\n" + _0x27a83f;
-    try {
-      await sendCTAButtons(_0x4f5b41, _0x1c9434['key']['remoteJid'], _0x1c9434, _0x1054a5, [{
-        'type': "url",
-        'text': "🔗 New Join Link",
-        'url': _0x27a83f
-      }, {
-        'type': 'copy',
-        'text': '📋\x20Copy\x20New\x20Link',
-        'value': _0x27a83f,
-        'id': "new_grp_link"
-      }], CONFIG["BOT_NAME"] + " • Revoke Link");
-    } catch {
-      await sendReply(_0x4f5b41, _0x1c9434, _0x1054a5);
-    }
+    const _0x1054a5 = "*Invite link revoked!*\n🔗 *New link:*\n" + _0x27a83f;
+    await sendReply(_0x4f5b41, _0x1c9434, _0x1054a5);
   } catch {
     await sendReply(_0x4f5b41, _0x1c9434, '❌\x20Failed.');
   }
