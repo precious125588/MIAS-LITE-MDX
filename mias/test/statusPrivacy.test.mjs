@@ -385,8 +385,8 @@ test("status posts carry <meta status_setting> for the privacy used, and can be 
   delete process.env.MIAS_STATUS_META;
 });
 
-// Video statuses: probe parsing decides convert vs keep, and the post carries seconds/size/preview.
-test("status videos: H.264/yuv420p/AAC MP4 is kept, HEVC/VP9/10-bit is converted, rotation swaps the size", async () => {
+// Video statuses: the original file is always posted (never converted); probe parsing reads its details and the post carries seconds/size/preview.
+test("status videos: probe parsing reads codec/size/rotation, and the original video is posted with seconds/size/preview", async () => {
   const api = await import("../lib/eplugins/messageApi.js");
   const ok = api.parseVideoProbe(`Input #0, mov,mp4,m4a,3gp,3g2,mj2, from 'a.mp4':
   Duration: 00:00:12.48, start: 0.000000, bitrate: 900 kb/s
@@ -411,5 +411,6 @@ test("status videos: H.264/yuv420p/AAC MP4 is kept, HEVC/VP9/10-bit is converted
   });
   assert.equal(p.content.seconds, 9); assert.equal(p.content.width, 720); assert.equal(p.content.height, 1280);
   assert.equal(p.content.mimetype, "video/mp4"); assert.ok(Buffer.isBuffer(p.content.jpegThumbnail)); assert.equal(p.content.caption, "c");
+  assert.equal(fs.readFileSync(p.content.video.url, "utf8"), "x".repeat(64), "the original video bytes are posted");
   await p.cleanup();
 });

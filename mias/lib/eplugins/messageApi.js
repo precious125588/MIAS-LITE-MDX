@@ -1113,11 +1113,10 @@ export function waveformFromPcm(pcm, bars = WAVEFORM_BARS) {
 // no width/height, and a preview frame only when a system "ffmpeg" happens to be on PATH. Text statuses carry
 // none of that, which is why only video statuses showed the red bar and "Couldn't play this video" on your
 // own phone. Before a video status is uploaded it is now:
-//   • checked with ffmpeg: H.264 video in yuv420p (+ AAC sound) in MP4 is what every WhatsApp phone plays;
-//     anything else (HEVC/H.265, VP9, AV1, 10-bit, MKV/WebM, odd sizes) is converted to it;
-//   • rewritten with the index (moov) at the front (+faststart), so phones can stream it while it downloads;
-//   • sent with its real seconds, width, height and a JPEG preview frame, like a status posted from the app.
-// When ffmpeg is missing or fails, the original file is posted as before (never worse than it was).
+//   • sent as the ORIGINAL file: it is never converted or remuxed (same bytes the user replied to);
+//   • sent with its real seconds, width, height and a JPEG preview frame (read from the original with ffmpeg),
+//     like a status posted from the app.
+// When ffmpeg is missing or fails, the original file is posted without those details.
 const STATUS_VIDEO_MAX_SIDE = 1280;
 
 /** What ffmpeg says about a video file (parsed from "ffmpeg -i"). */
@@ -1156,8 +1155,8 @@ export function isPhoneReadyVideo(info) {
 }
 
 /**
- * Makes a video ready for a WhatsApp status (see above). Returns
- * { file, seconds, width, height, jpegThumbnail, converted } or null when ffmpeg cannot read it / is missing.
+ * Reads a status video's details and preview frame (see above); the file itself is never changed. Returns
+ * { file (the original), seconds, width, height, jpegThumbnail, converted: false } or null when ffmpeg cannot read it / is missing.
  */
 export async function prepareStatusVideo(input, dir, { runner, bins } = {}) {
   const ff = await import("../ffmpegRunner.js");
@@ -1173,35 +1172,10 @@ export async function prepareStatusVideo(input, dir, { runner, bins } = {}) {
       return null;
     }
     if (!info.hasVideo) return null; // not a video ffmpeg can read: post the file as it is
-    const out = path.join(dir, "status-video.mp4");
-    const ready = isPhoneReadyVideo(info);
-    const scale = `scale=trunc(iw*min(1\\,${STATUS_VIDEO_MAX_SIDE}/max(iw\\,ih))/2)*2:trunc(ih*min(1\\,${STATUS_VIDEO_MAX_SIDE}/max(iw\\,ih))/2)*2`;
-    const attempts = ready
-      ? [["-map", "0:v:0", "-map", "0:a:0?", "-c", "copy"]]
-      : [];
-    attempts.push([
-      "-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn",
-      "-vf", scale, "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
-      "-profile:v", "high", "-level", "4.1", "-pix_fmt", "yuv420p",
-      "-c:a", "aac", "-b:a", "128k", "-ac", "2", "-ar", "44100",
-    ]);
-    let converted = false;
-    for (const codecArgs of attempts) {
-      try {
-        await fs.rm(out, { force: true }).catch(() => {});
-        await run(bin, ["-y", "-hide_banner", "-nostdin", "-i", input, ...codecArgs, "-movflags", "+faststart", "-f", "mp4", out],
-          { timeoutMs: Math.max(180000, Math.round((info.seconds || 60) * 8000)), captureStdout: false });
-        const check = parseVideoProbe((await probeRun(bin, ["-hide_banner", "-nostdin", "-i", out], { timeoutMs: 30000 }))?.out);
-        if (!check.hasVideo || (info.seconds > 3 && check.seconds < info.seconds * 0.8)) throw new Error("the converted video is incomplete");
-        converted = codecArgs.includes("libx264");
-        info = { ...info, ...check, rotation: converted ? 0 : (check.rotation || info.rotation) };
-        break;
-      } catch (error) {
-        console.warn(`[status] video ${codecArgs.includes("libx264") ? "conversion" : "remux"} failed: ${String(error?.message || error).slice(0, 200)}`);
-        await fs.rm(out, { force: true }).catch(() => {});
-      }
-    }
-    const file = existsSync(out) ? out : input;
+    // The original video is always posted as it is: never converted, never remuxed. ffmpeg only reads its
+    // length/size and takes the preview frame from it.
+    const file = input;
+    const converted = false;
     let jpegThumbnail;
     try {
       const thumb = path.join(dir, "status-thumb.jpg");
@@ -1281,13 +1255,13 @@ export async function prepareStatusMedia(content, opts = {}) {
         console.warn("[status] could not check the video, posting it as it is:", error?.message || error);
         return null;
       });
-      out.video = { url: v?.file || input };
+      out.video = { url: input }; // always the original file, never a converted copy
       if (v) {
-        out.mimetype = "video/mp4";
+        if (!out.mimetype) out.mimetype = "video/mp4";
         if (v.seconds) out.seconds = v.seconds;
         if (v.width && v.height) { out.width = v.width; out.height = v.height; }
         if (v.jpegThumbnail) out.jpegThumbnail = v.jpegThumbnail;
-        console.log(`[status] video ready: ${v.converted ? "converted to H.264/AAC" : "kept as is"}, ${v.seconds || "?"}s, ${v.width || "?"}x${v.height || "?"}, preview ${v.jpegThumbnail ? "yes" : "no"}`);
+        console.log(`[status] video ready: original (not converted), ${v.seconds || "?"}s, ${v.width || "?"}x${v.height || "?"}, preview ${v.jpegThumbnail ? "yes" : "no"}`);
       }
       return { content: out, cleanup };
     }
