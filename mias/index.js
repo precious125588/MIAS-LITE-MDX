@@ -12157,9 +12157,9 @@ const __GROUP_ADMIN_CHAT_CMDS = new Set(["pin", "unpin", "del"]);
 // matter what its own ownerOnly flag says. Exceptions: PIN, UNPIN and DEL also work for
 // group admins, but only inside a group. Sudo users count as owner; a command granted to
 // someone with the grant feature still works for them.
-const __WA_OWNER_CMDS = new Set(["archive", "unarchive", "block", "unblock", "blocklist", "blocked", "channelstatus", "cstatus", "cleanlast", "clearlast", "clear", "clearchat", "del", "forward", "fwd", "ison", "mute", "mutechat", "unmute", "unmutechat", "pin", "pinmsg", "unpin", "unpinmsg", "pinchat", "unpinchat", "scstatus", "schedulestatus", "setstatus", "post", "star", "starmsg", "unstar", "unstarmsg"]);
+const __WA_OWNER_CMDS = new Set(["archive", "unarchive", "block", "unblock", "blocklist", "blocked", "channelstatus", "cstatus", "cleanlast", "clearlast", "clear", "clearchat", "del", "forward", "fwd", "ison", "mute", "mutechat", "unmute", "unmutechat", "pin", "pinmsg", "unpin", "unpinmsg", "pinchat", "unpinchat", "scstatus", "schedulestatus", "setstatus", "post", "reshare", "repost", "restatus", "sharestatus", "rstatus", "star", "starmsg", "unstar", "unstarmsg"]);
 const __WA_GROUP_ADMIN_ALIASES = { "pin": "pin", "pinmsg": "pin", "unpin": "unpin", "unpinmsg": "unpin", "del": "del" };
-const __WA_MENU_ROOTS = ["archive", "unarchive", "block", "unblock", "blocklist", "channelstatus", "cleanlast", "clear", "del", "forward", "ison", "mute", "unmute", "pin", "unpin", "pinchat", "unpinchat", "scstatus", "setstatus", "star", "unstar"];
+const __WA_MENU_ROOTS = ["archive", "unarchive", "block", "unblock", "blocklist", "channelstatus", "cleanlast", "clear", "del", "forward", "ison", "mute", "unmute", "pin", "unpin", "pinchat", "unpinchat", "scstatus", "setstatus", "reshare", "star", "unstar"];
 // Returns null (not a WHATSAPP menu command), 'owner' or 'group-admin'.
 function __miasWaCmdPolicy(_name, _entry) {
   const _names = [];
@@ -13284,7 +13284,7 @@ const MENU_CATEGORIES = [{
 }, {
   'name': "WHATSAPP",
   'emoji': '📱',
-  'cmds': ["scstatus", "setstatus", "unsend", "forward", "block", 'unblock', "blockall", "channelstatus", "clear", "pinchat", 'unpinchat', "mute", "unmute", "unmutechat", "cleanlast", "pin", "unpin", "star", "unstar", "archive", "unarchive", "del", "channel", "channelinfo", "channelreact", 'channelreactlink', "channelstats", "channelupdate", "chinfo", "chnInfo", "chnreact", 'creact', "creactchannel", 'cupdate', "reactchannel"]
+  'cmds': ["scstatus", "setstatus", "reshare", "unsend", "forward", "block", 'unblock', "blockall", "channelstatus", "clear", "pinchat", 'unpinchat', "mute", "unmute", "unmutechat", "cleanlast", "pin", "unpin", "star", "unstar", "archive", "unarchive", "del", "channel", "channelinfo", "channelreact", 'channelreactlink', "channelstats", "channelupdate", "chinfo", "chnInfo", "chnreact", 'creact', "creactchannel", 'cupdate', "reactchannel"]
 }];
 MENU_CATEGORIES["splice"](0x0, MENU_CATEGORIES['length'], ...MENU_CATEGORIES['filter'](({
   name: _0x41380e
@@ -39923,13 +39923,21 @@ cmd(["or", "openrouter"], {
   }
 });
 
-cmd(["scstatus", "schedulestatus"], {
-  'desc': "Post text, image, video or audio to your WhatsApp status, or schedule it — .scstatus [text/caption] (reply to media/text)",
-  'category': "WHATSAPP",
-  'ownerOnly': true
-}, async (_sock, _msg, _args) => {
+// One status engine for .scstatus and .reshare: same download, same audience (your WhatsApp status privacy),
+// same batch-by-batch delivery with the live two-line report, same 🌀 → ✅/❌ reactions, same scheduling.
+// _cmdName only changes the command name shown in usage/error texts and logs.
+// _opts.privateReports: when the replied message is someone's status and you typed the command in their chat,
+// every text report goes to your own chat instead, so that person never sees your bot's status reports.
+const __miasStatusPostHandler = (_cmdName, _opts = {}) => async (_sock, _msg, _args) => {
   const jid = _msg?.key?.remoteJid;
   const input = (_args || []).join(' ').trim();
+  const _ctxInfo = _msg?.message?.extendedTextMessage?.contextInfo || {};
+  const _selfJid = (() => { try { return jidNormalizedUser(_sock?.user?.id || ''); } catch { return ''; } })();
+  const _repliedToStatus = _ctxInfo.remoteJid === 'status@broadcast';
+  const _reportJid = (_opts.privateReports && _repliedToStatus && _selfJid && jid !== _selfJid ? _selfJid : jid) || jid;
+  const _reportElsewhere = _reportJid !== jid;
+  // sendReply in the command chat, or a plain message in your own chat when reports are private.
+  const _say = (_t) => _reportElsewhere ? _sock.sendMessage(_reportJid, { text: _t }) : sendReply(_sock, _msg, _t);
 
   let quoted = _msg?.message?.extendedTextMessage?.contextInfo?.quotedMessage;
   for (let i = 0; i < 5 && quoted; i++) {
@@ -39946,7 +39954,7 @@ cmd(["scstatus", "schedulestatus"], {
     const { getScheduleStatus } = await import('./lib/eplugins/miasState.js');
     const list = await getScheduleStatus(jid || '0');
     if (!list || !list.length) {
-      await sendReply(_sock, _msg, 'No scheduled status updates.');
+      await _say('No scheduled status updates.');
       return;
     }
     let out = '*Scheduled Status Updates:*\n\n';
@@ -39954,7 +39962,7 @@ cmd(["scstatus", "schedulestatus"], {
       out += `${idx + 1}. Time: \`${item.time}\`` + (item.type && item.type !== 'text' ? ` (${item.type})` : '') + '\n';
       if (item.status && item.status !== 'pending') out += `   _${item.status}: ${item.lastError || 'no details'}_\n`;
     });
-    await sendReply(_sock, _msg, out.trim());
+    await _say(out.trim());
     return;
   }
 
@@ -39962,7 +39970,7 @@ cmd(["scstatus", "schedulestatus"], {
     const time = input.slice(4).trim();
     const { delScheduleStatus } = await import('./lib/eplugins/miasState.js');
     const removed = await delScheduleStatus(time, jid || '0');
-    await sendReply(_sock, _msg, removed ? '_Scheduled status removed._' : `_No scheduled status found for ${time}._`);
+    await _say(removed ? '_Scheduled status removed._' : `_No scheduled status found for ${time}._`);
     return;
   }
 
@@ -40010,7 +40018,7 @@ cmd(["scstatus", "schedulestatus"], {
         if (_hasFile()) return tmp;
       }
     } catch (e) {
-      console.error('[scstatus] media download error:', e?.message || e);
+      console.error(`[${_cmdName}] media download error:`, e?.message || e);
     }
     return null;
   };
@@ -40033,11 +40041,11 @@ cmd(["scstatus", "schedulestatus"], {
   if (isScheduleTime) {
     const { createStatusSchedule, parseStatusScheduleTime } = await import('./lib/eplugins/miasState.js');
     if (!parseStatusScheduleTime(input)) {
-      await sendReply(_sock, _msg, `❌ Invalid schedule time: ${input}\nUse a time like 14:30, at 9:00pm or in 10m.`);
+      await _say(`❌ Invalid schedule time: ${input}\nUse a time like 14:30, at 9:00pm or in 10m.`);
       return;
     }
     if (!imgMsg && !vidMsg && !audMsg && !quotedText) {
-      await sendReply(_sock, _msg, `❌ Reply to the text, image, video or audio you want to schedule, then send ${CONFIG["PREFIX"]}scstatus ${input}`);
+      await _say(`❌ Reply to the text, image, video or audio you want to schedule, then send ${CONFIG["PREFIX"]}${_cmdName} ${input}`);
       return;
     }
     try {
@@ -40048,13 +40056,13 @@ cmd(["scstatus", "schedulestatus"], {
       else payload = { type: 'text', text: quotedText };
       await createStatusSchedule(input, quotedText, [], jid || '0', { sock: _sock, chat: jid, payload });
     } catch (err) {
-      console.error('[scstatus] schedule error:', err?.message || err);
-      await sendReply(_sock, _msg, '❌ Could not schedule the status: ' + (err?.message || err));
+      console.error(`[${_cmdName}] schedule error:`, err?.message || err);
+      await _say('❌ Could not schedule the status: ' + (err?.message || err));
       return;
     } finally {
       _cleanupStatusTemp();
     }
-    await sendReply(_sock, _msg, `_Status scheduled for ${input}._`);
+    await _say(`_Status scheduled for ${input}._`);
     return;
   }
 
@@ -40075,21 +40083,21 @@ cmd(["scstatus", "schedulestatus"], {
     _statusAudience = audience;
     _statusLive = statusApi.createStatusLiveReport({
       audience,
-      send: (t) => _sock.sendMessage(jid, { text: t }, { quoted: _msg }),
-      edit: (key, t) => _sock.sendMessage(jid, { text: t, edit: key }),
+      send: (t) => _reportElsewhere ? _sock.sendMessage(_reportJid, { text: t }) : _sock.sendMessage(jid, { text: t }, { quoted: _msg }),
+      edit: (key, t) => _sock.sendMessage(_reportJid, { text: t, edit: key }),
     });
     _statusResult = await statusApi.publishStatus(_sock, payload, {
       statusJidList: audience.jids,
       onProgress: _statusLive.progress,
       onComplete: _statusLive.complete,
-      onSlow: () => sendReply(_sock, _msg, `_Still posting your status to ${audience.recipients} ${audience.recipients === 1 ? 'person' : 'people'} (your status privacy: ${audience.privacyLabel}). Please wait._`).catch(() => {}),
+      onSlow: () => _say(`_Still posting your status to ${audience.recipients} ${audience.recipients === 1 ? 'person' : 'people'} (your status privacy: ${audience.privacyLabel}). Please wait._`).catch(() => {}),
       onLate: async (r) => {
         if (r.ok) {
           _statusResult = r.value;
           await react(_sock, _msg, '✅').catch(() => {});
           await _statusLive.posted(r.value);
         } else {
-          await sendReply(_sock, _msg, (r.error?.stage === 'uncertain' ? '⚠️ ' : '❌ Failed to post status: ') + statusApi.describeStatusError(r.error)).catch(() => {});
+          await _say((r.error?.stage === 'uncertain' ? '⚠️ ' : '❌ Failed to post status: ') + statusApi.describeStatusError(r.error)).catch(() => {});
         }
       },
     });
@@ -40124,16 +40132,31 @@ cmd(["scstatus", "schedulestatus"], {
     }
   } catch (err) {
     const why = err?.stage === 'download' ? err.message : statusApi.describeStatusError(err);
-    console.error(`[scstatus] direct status error (${err?.stage || 'unknown'}):`, why);
+    console.error(`[${_cmdName}] direct status error (${err?.stage || 'unknown'}):`, why);
     await react(_sock, _msg, '❌').catch(() => {});
-    await sendReply(_sock, _msg, (err?.stage === 'uncertain' || err?.stage === 'duplicate' ? '⚠️ ' : '❌ Failed to post status: ') + why);
+    await _say((err?.stage === 'uncertain' || err?.stage === 'duplicate' ? '⚠️ ' : '❌ Failed to post status: ') + why);
     return;
   } finally {
     _cleanupStatusTemp();
   }
 
-  await sendReply(_sock, _msg, 'Usage:\n' + CONFIG["PREFIX"] + 'scstatus <text> (post a text status)\n' + CONFIG["PREFIX"] + 'scstatus [caption] (reply to image/video/audio/text to post it now)\n' + CONFIG["PREFIX"] + 'scstatus <time> (reply to media/text to schedule)\n' + CONFIG["PREFIX"] + 'scstatus list\n' + CONFIG["PREFIX"] + 'scstatus del <time>');
-});
+  await _say('Usage:\n' + CONFIG["PREFIX"] + _cmdName + ' <text> (post a text status)\n' + CONFIG["PREFIX"] + _cmdName + ' [caption] (reply to image/video/audio/text to post it now)\n' + CONFIG["PREFIX"] + _cmdName + ' <time> (reply to media/text to schedule)\n' + CONFIG["PREFIX"] + _cmdName + ' list\n' + CONFIG["PREFIX"] + _cmdName + ' del <time>');
+};
+
+cmd(["scstatus", "schedulestatus"], {
+  'desc': "Post text, image, video or audio to your WhatsApp status, or schedule it — .scstatus [text/caption] (reply to media/text)",
+  'category': "WHATSAPP",
+  'ownerOnly': true
+}, __miasStatusPostHandler('scstatus'));
+
+// .reshare: reply to a status (or any video, image, audio or text) and it is saved and posted to YOUR status,
+// exactly like .setstatus / .scstatus: same privacy audience, same batches, same live report, same reactions.
+// Owner only (also listed in __WA_OWNER_CMDS, so the WHATSAPP-menu owner gate applies to every alias).
+cmd(["reshare", "repost", "restatus", "sharestatus", "rstatus"], {
+  'desc': "Save a status/video/image/audio/text you reply to and post it to your WhatsApp status — .reshare [new caption] (reply to it). Also .reshare <text>, .reshare <time> to schedule, .reshare list, .reshare del <time>",
+  'category': "WHATSAPP",
+  'ownerOnly': true
+}, __miasStatusPostHandler('reshare', { privateReports: true }));
 
 cmd(["dalle", "dalle3", "dallexl"], {
   'desc': 'Generate\x20image\x20with\x20DALL-E\x203\x20XL\x20—\x20.dalle\x20<prompt>',
