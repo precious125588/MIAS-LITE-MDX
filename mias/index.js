@@ -18318,7 +18318,70 @@ cmd("__legacy_img_disabled__", {
   }
   await react(_0x1510ab, _0x1c80ef, '❌');
 });
-globalThis.__MIAS_RECENT_IMAGES__ = globalThis.__MIAS_RECENT_IMAGES__ || new Set();
+// .image never repeats a picture in the same chat: every picture it sends is remembered per chat
+// (saved in nexstore so a restart does not forget), keyed by its Pinterest file name so the same
+// picture at another size (236x / 736x / originals) still counts as already sent.
+const IMAGE_SEEN_MAX_PER_CHAT = 5000;
+const IMAGE_SEEN_MAX_CHATS = 1000;
+const IMAGE_QUERY_VARIANTS = ['', ' wallpaper', ' aesthetic', ' fanart', ' pfp', ' icon', ' art', ' 4k', ' manga', ' edit', ' cute', ' dark', ' hd', ' cool'];
+const imageSeen = globalThis.__MIAS_IMAGE_SEEN__ = globalThis.__MIAS_IMAGE_SEEN__ || { 'chats': new Map(), 'variants': new Map(), 'loaded': false, 'timer': null };
+const imageSeenFile = () => process.env.IMAGE_SEEN_FILE || require("path").join(process.cwd(), "nexstore", "image_seen.json");
+const imageKeyOf = _url => {
+  const _m = String(_url || '').match(/pinimg\.com\/(?:[^/]+\/)*?([0-9a-f]{2}\/[0-9a-f]{2}\/[0-9a-f]{2}\/[^/?#]+?)(?:\.[a-z0-9]+)?(?:[?#]|$)/i);
+  return _m ? _m[1].toLowerCase() : String(_url || '').split(/[?#]/)[0].toLowerCase();
+};
+function loadImageSeen() {
+  if (imageSeen.loaded) return;
+  imageSeen.loaded = true;
+  try {
+    const _raw = JSON.parse(require("fs").readFileSync(imageSeenFile(), "utf8")) || {};
+    for (const [_chat, _keys] of Object.entries(_raw.chats || {})) imageSeen.chats.set(_chat, new Set(Array.isArray(_keys) ? _keys : []));
+    for (const [_k, _v] of Object.entries(_raw.variants || {})) imageSeen.variants.set(_k, Number(_v) || 0);
+  } catch {}
+}
+function saveImageSeenSoon() {
+  if (imageSeen.timer) return;
+  imageSeen.timer = setTimeout(async () => {
+    imageSeen.timer = null;
+    try {
+      const _file = imageSeenFile();
+      const _fsp = require("fs").promises;
+      await _fsp.mkdir(require("path").dirname(_file), { 'recursive': true });
+      const _data = { 'chats': {}, 'variants': Object.fromEntries(imageSeen.variants) };
+      for (const [_chat, _set] of imageSeen.chats) _data.chats[_chat] = [..._set];
+      const _tmp = _file + ".tmp";
+      await _fsp.writeFile(_tmp, JSON.stringify(_data));
+      await _fsp.rename(_tmp, _file);
+    } catch (_e) {
+      console.error("[image/seen-save]", _e?.message || _e);
+    }
+  }, 2000);
+  imageSeen.timer.unref?.();
+}
+function imageSeenSet(_chat) {
+  loadImageSeen();
+  let _set = imageSeen.chats.get(_chat);
+  if (_set) {
+    imageSeen.chats.delete(_chat);
+    imageSeen.chats.set(_chat, _set);
+  } else {
+    _set = new Set();
+    imageSeen.chats.set(_chat, _set);
+    while (imageSeen.chats.size > IMAGE_SEEN_MAX_CHATS) imageSeen.chats.delete(imageSeen.chats.keys().next().value);
+  }
+  return _set;
+}
+function markImagesSeen(_chat, _urls) {
+  const _set = imageSeenSet(_chat);
+  for (const _url of _urls) {
+    const _key = imageKeyOf(_url);
+    _set.delete(_key);
+    _set.add(_key);
+  }
+  while (_set.size > IMAGE_SEEN_MAX_PER_CHAT) _set.delete(_set.keys().next().value);
+  saveImageSeenSoon();
+}
+globalThis.__MIAS_IMAGE_TOOLS__ = { imageKeyOf, markImagesSeen, imageSeenSet, IMAGE_QUERY_VARIANTS };
 
 cmd(["image", "img"], {
   'desc': "Send up to five Pinterest images — .image <query>",
@@ -18337,18 +18400,22 @@ cmd(["image", "img"], {
   } = require("./lib/imageDisk.cjs");
   const _0x26a1db = [];
   const _0x2bcead = new Set();
+  let _currentVariant = 0;
   const _0x3e93e0 = _0x256e78 => {
     const _0x2dd2ae = typeof _0x256e78 === "string" ? _0x256e78 : _0x256e78?.["image"] || _0x256e78?.["image_url"] || _0x256e78?.['images_url'] || _0x256e78?.["url"] || '';
     const _0x4cd34c = typeof _0x256e78 === "object" ? _0x256e78?.["source"] || _0x256e78?.["link"] || '' : '';
     if (!/^https?:\/\/(?:[^/]+\.)?pinimg\.com\//i["test"](String(_0x2dd2ae))) {
       return;
     }
-    if (_0x2bcead["has"](_0x2dd2ae)) {
+    const _imgKey = imageKeyOf(_0x2dd2ae);
+    if (_0x2bcead["has"](_imgKey)) {
       return;
     }
-    _0x2bcead['add'](_0x2dd2ae);
+    _0x2bcead['add'](_imgKey);
     _0x26a1db["push"]({
       'image': _0x2dd2ae,
+      'key': _imgKey,
+      'variant': _currentVariant,
       'source': /^https?:\/\/(?:www\.)?pinterest\./i["test"](String(_0x4cd34c)) ? _0x4cd34c : '',
       'caption': typeof _0x256e78 === "object" ? String(_0x256e78?.['caption'] || _0x256e78?.["title"] || '')["trim"]() : ''
     });
@@ -18357,7 +18424,7 @@ cmd(["image", "img"], {
     const _0x56bad2 = Array["isArray"](_0x465074) ? _0x465074 : _0x465074 && typeof _0x465074 === 'object' ? _0x465074["result"] || _0x465074["results"] || _0x465074["data"] || _0x465074["items"] || [] : [];
     for (const _0x30591c of _0x56bad2) {
       _0x3e93e0(_0x30591c);
-      if (_0x26a1db["length"] >= 30) {
+      if (_0x26a1db["length"] >= 400) {
         break;
       }
     }
@@ -18370,10 +18437,10 @@ cmd(["image", "img"], {
   } catch (_0x493fee) {
     console["error"]('[image/pinterest-search]', _0x493fee?.["message"] || _0x493fee);
   }
-  try {
+  const _fetchMore = async _q => {
     const _0x149616 = await Promise["allSettled"]([
-      prexzyGet("/search/pinterest", { 'q': _0x1c50f4 }, 0x2710),
-      _0x4a8c7e['get']("https://api.nexray.eu.cc/search/pinterest?q=" + encodeURIComponent(_0x1c50f4), { 'timeout': 0x2710 })
+      prexzyGet("/search/pinterest", { 'q': _q }, 0x2710),
+      _0x4a8c7e['get']("https://api.nexray.eu.cc/search/pinterest?q=" + encodeURIComponent(_q), { 'timeout': 0x2710 })
     ]);
     const _0x5f44b3 = _0x149616[0x0];
     if (_0x5f44b3["status"] === "fulfilled") {
@@ -18385,7 +18452,25 @@ cmd(["image", "img"], {
       const _0x2a16b6 = _0x2b9fab["value"]?.["data"];
       _0x3e3572(_0x2a16b6?.["result"] || _0x2a16b6?.["results"] || _0x2a16b6?.["data"] || _0x2a16b6);
     }
+  };
+  try {
+    await _fetchMore(_0x1c50f4);
   } catch {}
+
+  // Skip every picture this chat already got. When the plain search has fewer than five new ones,
+  // look a little wider (akaza wallpaper, akaza fanart, ...) so the next five are still new.
+  const _seenHere = imageSeenSet(_0x33bf6e);
+  const _variantKey = _0x33bf6e + '|' + _0x1c50f4.toLowerCase();
+  const _variantStart = Math.max(1, imageSeen.variants.get(_variantKey) || 1);
+  const _freshCount = () => _0x26a1db.filter(_item => !_seenHere.has(_item.key)).length;
+  const _triedVariants = [];
+  for (let _vi = _variantStart; _vi < IMAGE_QUERY_VARIANTS.length && _freshCount() < 8 && _triedVariants.length < 3; _vi += 1) {
+    _currentVariant = _vi;
+    _triedVariants.push(_vi);
+    try {
+      await _fetchMore(_0x1c50f4 + IMAGE_QUERY_VARIANTS[_vi]);
+    } catch {}
+  }
 
   if (!_0x26a1db["length"]) {
     await react(_0x259e45, _0x53eb9b, '❌');
@@ -18393,33 +18478,19 @@ cmd(["image", "img"], {
     return;
   }
 
-  // Deduplicate against recently delivered images so users never see duplicates
-  let _freshPool = _0x26a1db.filter(_item => !globalThis.__MIAS_RECENT_IMAGES__.has(_item.image));
-  if (_freshPool.length < 5) {
-    const _freshUrls = new Set(_freshPool.map(_f => _f.image));
-    for (const _fallbackItem of _0x26a1db) {
-      if (!_freshUrls.has(_fallbackItem.image)) {
-        _freshPool.push(_fallbackItem);
-        _freshUrls.add(_fallbackItem.image);
-      }
-    }
+  const _freshPool = _0x26a1db.filter(_item => !_seenHere.has(_item.key));
+  if (!_freshPool.length) {
+    await react(_0x259e45, _0x53eb9b, '❌');
+    await sendReply(_0x259e45, _0x53eb9b, "❌ You've already seen every picture I can find for *" + _0x1c50f4 + "*.\n_Try another search term._");
+    return;
   }
-
-  // Randomize / shuffle the candidates so consecutive searches deliver different fresh pictures
+  // Shuffle the new pictures so each search feels different, then take a few spares in case a download fails.
   for (let _si = _freshPool.length - 1; _si > 0; _si--) {
     const _sj = Math.floor(Math.random() * (_si + 1));
     [_freshPool[_si], _freshPool[_sj]] = [_freshPool[_sj], _freshPool[_si]];
   }
-  const _finalSelection = _freshPool.slice(0, 5);
-  for (const _chosen of _finalSelection) {
-    if (globalThis.__MIAS_RECENT_IMAGES__.size >= 2000) {
-      const _oldestKey = globalThis.__MIAS_RECENT_IMAGES__.keys().next().value;
-      globalThis.__MIAS_RECENT_IMAGES__.delete(_oldestKey);
-    }
-    globalThis.__MIAS_RECENT_IMAGES__.add(_chosen.image);
-  }
-
-  const _0x29b339 = await Promise["allSettled"](_finalSelection['map'](async _0x14c0dc => {
+  const _candidates = _freshPool.slice(0, 8);
+  const _0x29b339 = await Promise["allSettled"](_candidates['map'](async _0x14c0dc => {
     const _0x1a5e62 = await _0x2fbb1e(_0x14c0dc["image"], {
       'axiosImpl': _0x4a8c7e,
       'timeoutMs': 0x3a98,
@@ -18430,7 +18501,25 @@ cmd(["image", "img"], {
       'file': _0x1a5e62
     };
   }));
-  const _0x374aac = _0x29b339['filter'](_0x53ad86 => _0x53ad86["status"] === "fulfilled" && _0x53ad86["value"]?.["file"])['map'](_0xc24db4 => _0xc24db4["value"]);
+  // Pictures that cannot be downloaded are remembered too, so they are not retried next time.
+  const _broken = _candidates.filter((_c, _ci) => !(_0x29b339[_ci].status === "fulfilled" && _0x29b339[_ci].value?.file));
+  if (_broken.length) markImagesSeen(_0x33bf6e, _broken.map(_b => _b.image));
+  const _downloaded = _0x29b339.filter(_r => _r.status === "fulfilled" && _r.value?.file).map(_r => _r.value);
+  for (const _extra of _downloaded.slice(5)) await _extra.file.cleanup().catch(() => {});
+  const _0x374aac = _downloaded.slice(0, 5);
+  // Move past wider searches whose pictures have all been sent now.
+  const _advanceVariants = () => {
+    let _next = _variantStart;
+    for (const _vi of _triedVariants) {
+      if (_0x26a1db.some(_item => _item.variant === _vi && !_seenHere.has(_item.key))) break;
+      _next = _vi + 1;
+    }
+    if (_next !== (imageSeen.variants.get(_variantKey) || 1)) {
+      imageSeen.variants.set(_variantKey, _next);
+      while (imageSeen.variants.size > IMAGE_SEEN_MAX_CHATS * 5) imageSeen.variants.delete(imageSeen.variants.keys().next().value);
+      saveImageSeenSoon();
+    }
+  };
   if (!_0x374aac["length"]) {
     await react(_0x259e45, _0x53eb9b, '❌');
     await sendReply(_0x259e45, _0x53eb9b, "❌ Pinterest found results for *" + _0x1c50f4 + "*, but none could be downloaded as valid images.");
@@ -18450,6 +18539,7 @@ cmd(["image", "img"], {
         if (!_0x381e9d?.["key"]?.['id']) {
           throw new Error('WhatsApp\x20did\x20not\x20confirm\x20the\x20image\x20send');
         }
+        markImagesSeen(_0x33bf6e, [_0x5aad00["image"]]);
         _0xc4f083 += 0x1;
       } catch (_0x24734e) {
         console["error"]("[image/pinterest-delivery]", _0x24734e?.["message"] || _0x24734e);
@@ -18465,6 +18555,7 @@ cmd(["image", "img"], {
     _0xc4f083 < _0x374aac["length"] ? (await react(_0x259e45, _0x53eb9b, '❌'), await sendReply(_0x259e45, _0x53eb9b, "❌ Only " + _0xc4f083 + '/' + _0x374aac["length"] + " images were accepted by WhatsApp. Retry to fetch the missing images.")) : await react(_0x259e45, _0x53eb9b, '✅');
   } finally {
     await Promise["all"](_0x374aac["map"](_0x2c7f47 => _0x2c7f47["file"]["cleanup"]()['catch'](() => {})));
+    _advanceVariants();
   }
 });
 cmd(["lyrics", "lyrics2", 'dclyrics', "lyricsdc", "dcsonglyrics"], {
