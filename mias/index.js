@@ -18321,22 +18321,29 @@ cmd("__legacy_img_disabled__", {
 // .image never repeats a picture in the same chat: every picture it sends is remembered per chat
 // (saved in nexstore so a restart does not forget), keyed by its Pinterest file name so the same
 // picture at another size (236x / 736x / originals) still counts as already sent.
-const IMAGE_SEEN_MAX_PER_CHAT = 5000;
-const IMAGE_SEEN_MAX_CHATS = 1000;
+// Each picture is kept as an 8-character code only, with hard limits, so memory and the file stay
+// small: at most 200 chats x 500 pictures x 8 bytes = about 800 KB, usually just a few KB.
+const IMAGE_SEEN_MAX_PER_CHAT = 500;
+const IMAGE_SEEN_MAX_CHATS = 200;
 const IMAGE_QUERY_VARIANTS = ['', ' wallpaper', ' aesthetic', ' fanart', ' pfp', ' icon', ' art', ' 4k', ' manga', ' edit', ' cute', ' dark', ' hd', ' cool'];
 const imageSeen = globalThis.__MIAS_IMAGE_SEEN__ = globalThis.__MIAS_IMAGE_SEEN__ || { 'chats': new Map(), 'variants': new Map(), 'loaded': false, 'timer': null };
 const imageSeenFile = () => process.env.IMAGE_SEEN_FILE || require("path").join(process.cwd(), "nexstore", "image_seen.json");
 const imageKeyOf = _url => {
   const _m = String(_url || '').match(/pinimg\.com\/(?:[^/]+\/)*?([0-9a-f]{2}\/[0-9a-f]{2}\/[0-9a-f]{2}\/[^/?#]+?)(?:\.[a-z0-9]+)?(?:[?#]|$)/i);
-  return _m ? _m[1].toLowerCase() : String(_url || '').split(/[?#]/)[0].toLowerCase();
+  const _full = _m ? _m[1].toLowerCase() : String(_url || '').split(/[?#]/)[0].toLowerCase();
+  return require("crypto").createHash("md5").update(_full).digest("hex").slice(0, 8);
 };
 function loadImageSeen() {
   if (imageSeen.loaded) return;
   imageSeen.loaded = true;
   try {
     const _raw = JSON.parse(require("fs").readFileSync(imageSeenFile(), "utf8")) || {};
-    for (const [_chat, _keys] of Object.entries(_raw.chats || {})) imageSeen.chats.set(_chat, new Set(Array.isArray(_keys) ? _keys : []));
-    for (const [_k, _v] of Object.entries(_raw.variants || {})) imageSeen.variants.set(_k, Number(_v) || 0);
+    for (const [_chat, _codes] of Object.entries(_raw.c || {}).slice(-IMAGE_SEEN_MAX_CHATS)) {
+      const _set = new Set(String(_codes || '').match(/[0-9a-f]{8}/g) || []);
+      while (_set.size > IMAGE_SEEN_MAX_PER_CHAT) _set.delete(_set.keys().next().value);
+      imageSeen.chats.set(_chat, _set);
+    }
+    for (const [_k, _v] of Object.entries(_raw.v || {}).slice(-IMAGE_SEEN_MAX_CHATS)) imageSeen.variants.set(_k, Number(_v) || 0);
   } catch {}
 }
 function saveImageSeenSoon() {
@@ -18347,8 +18354,8 @@ function saveImageSeenSoon() {
       const _file = imageSeenFile();
       const _fsp = require("fs").promises;
       await _fsp.mkdir(require("path").dirname(_file), { 'recursive': true });
-      const _data = { 'chats': {}, 'variants': Object.fromEntries(imageSeen.variants) };
-      for (const [_chat, _set] of imageSeen.chats) _data.chats[_chat] = [..._set];
+      const _data = { 'c': {}, 'v': Object.fromEntries(imageSeen.variants) };
+      for (const [_chat, _set] of imageSeen.chats) _data.c[_chat] = [..._set].join('');
       const _tmp = _file + ".tmp";
       await _fsp.writeFile(_tmp, JSON.stringify(_data));
       await _fsp.rename(_tmp, _file);
@@ -18516,7 +18523,7 @@ cmd(["image", "img"], {
     }
     if (_next !== (imageSeen.variants.get(_variantKey) || 1)) {
       imageSeen.variants.set(_variantKey, _next);
-      while (imageSeen.variants.size > IMAGE_SEEN_MAX_CHATS * 5) imageSeen.variants.delete(imageSeen.variants.keys().next().value);
+      while (imageSeen.variants.size > IMAGE_SEEN_MAX_CHATS) imageSeen.variants.delete(imageSeen.variants.keys().next().value);
       saveImageSeenSoon();
     }
   };
