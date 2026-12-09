@@ -167,6 +167,51 @@ function patchOfflineDrain(dir, log = console.log) {
   return { file, status: 'patched' };
 }
 
+// Android-identity sessions get some channel (w:mex) replies as a binary body, so
+// Baileys' JSON.parse throws `Unexpected token '', "\x1d1203634"... is not valid JSON`
+// and every channel command fails. Route that parse through lib/mexResponse.cjs,
+// which keeps real JSON as-is and reads the channel fields out of binary replies.
+const MEX_MARK = '__MIAS_MEX_DECODE__';
+const MEX_DECODER = path.resolve(__dirname, '..', 'lib', 'mexResponse.cjs');
+const MEX_PARSE = 'const data = JSON.parse(child.content.toString());';
+
+function mexHeader(decoderPath) {
+  return `/* ${MEX_MARK} */
+import { createRequire as __miasCreateRequire } from 'node:module';
+const __miasMexDecoder = (() => {
+    const req = __miasCreateRequire(import.meta.url);
+    for (const p of [${JSON.stringify(decoderPath)}, process.cwd() + '/lib/mexResponse.cjs']) {
+        try { return req(p); } catch {}
+    }
+    return null;
+})();
+`;
+}
+
+function patchMexResponse(dir, log = console.log, decoderPath = MEX_DECODER) {
+  const file = path.join(dir, 'lib', 'Socket', 'mex.js');
+  if (!fs.existsSync(file)) return { file, status: 'missing' };
+  let code = fs.readFileSync(file, 'utf8');
+  if (code.includes(MEX_MARK)) {
+    // Keep the decoder path current if the app folder moved.
+    const fresh = mexHeader(decoderPath);
+    const end = code.indexOf('})();\n', code.indexOf(MEX_MARK));
+    if (end < 0) return { file, status: 'already' };
+    const old = code.slice(0, end + 6);
+    if (old === fresh) return { file, status: 'already' };
+    fs.writeFileSync(file, fresh + code.slice(end + 6), 'utf8');
+    return { file, status: 'patched' };
+  }
+  if (!code.includes(MEX_PARSE)) {
+    log(`[mex-decode] pattern not found in ${file}; left unpatched`);
+    return { file, status: 'pattern_missing', step: 'mex-json-parse' };
+  }
+  code = code.replace(MEX_PARSE,
+    'const data = __miasMexDecoder ? __miasMexDecoder.parseMexResult(child.content, { dataPath, queryId, variables }) : JSON.parse(child.content.toString());');
+  fs.writeFileSync(file, mexHeader(decoderPath) + code, 'utf8');
+  return { file, status: 'patched' };
+}
+
 function candidateDirs(roots) {
   const out = [];
   for (const root of roots) {
@@ -189,7 +234,7 @@ function applyAndroidCompanionPatch(roots = [process.cwd()], log = console.log) 
   const dirs = candidateDirs(roots);
   const summary = [];
   for (const dir of dirs) {
-    const res = [...patchBaileysDir(dir, log), patchOfflineDrain(dir, log)];
+    const res = [...patchBaileysDir(dir, log), patchOfflineDrain(dir, log), patchMexResponse(dir, log)];
     const ok = res.every((r) => r.status === 'patched' || r.status === 'already');
     summary.push({ dir, ok, res });
     log(`[android-companion] ${ok ? 'ready' : 'INCOMPLETE'}: ${dir}`);
@@ -197,7 +242,7 @@ function applyAndroidCompanionPatch(roots = [process.cwd()], log = console.log) 
   return summary;
 }
 
-module.exports = { applyAndroidCompanionPatch, patchBaileysDir, restoreAndroidLogin, patchOfflineDrain, MARK, DRAIN_MARK };
+module.exports = { applyAndroidCompanionPatch, patchBaileysDir, restoreAndroidLogin, patchOfflineDrain, patchMexResponse, MARK, DRAIN_MARK, MEX_MARK };
 
 if (require.main === module) {
   const summary = applyAndroidCompanionPatch([path.resolve(__dirname, '..'), process.cwd()]);

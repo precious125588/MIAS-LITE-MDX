@@ -442,6 +442,12 @@ async function main() {
   } catch (e) {
     console.warn('[CODE-UPDATE] skipped:', e && e.message);
   }
+  // Re-run the Baileys patches with the code just synced, so a fix pulled from
+  // GitHub (e.g. the channel reply decoder) applies on this boot, not the next one.
+  try {
+    delete require.cache[require.resolve('./android-companion-patch.cjs')];
+    require('./android-companion-patch.cjs').applyAndroidCompanionPatch([appRoot], () => {});
+  } catch {}
   await prepareSessionDatabase();
   try {
     const sessionDebug = require('./sessionDebug.cjs');
