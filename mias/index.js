@@ -878,6 +878,22 @@ const {
   delay
 } = Baileys;
 globalThis.Baileys = Baileys;
+// STATUS SPEED: a status to a big audience (tens of thousands of contacts) first looks up every contact's devices
+// and encryption sessions, then sends ONE stanza. Baileys keeps those lookups only 5 minutes, and preparing 25k+
+// contacts takes longer than that, so everything prepared had expired again by the send and was redone inside
+// Baileys' send lock (which also blocks every reply). Keep device lists 30 minutes and Signal keys 15 minutes
+// (MIAS_DEVICE_CACHE_TTL_S / MIAS_SIGNAL_CACHE_TTL_S override). Set before any socket or key store is created.
+try {
+  const _ttls = Baileys?.DEFAULT_CACHE_TTLS;
+  if (_ttls && typeof _ttls === "object") {
+    const _dev = Number(process.env.MIAS_DEVICE_CACHE_TTL_S) || 30 * 60;
+    const _sig = Number(process.env.MIAS_SIGNAL_CACHE_TTL_S) || 15 * 60;
+    if (!(Number(_ttls.USER_DEVICES) >= _dev)) _ttls.USER_DEVICES = _dev;
+    if (!(Number(_ttls.SIGNAL_STORE) >= _sig)) _ttls.SIGNAL_STORE = _sig;
+  }
+} catch (_ttlErr) {
+  console.warn("[status] could not extend Baileys cache lifetimes:", _ttlErr?.message || _ttlErr);
+}
 globalThis.downloadContentFromMessage = downloadContentFromMessage;
 if (Baileys?.downloadMediaMessage) {
   globalThis.downloadMediaMessage = Baileys.downloadMediaMessage;
@@ -3569,21 +3585,75 @@ async function connectToWA(_0x4ec381 = ![]) {
     let _0x5ec14e = null;
     if (typeof _0x28c414['keys']?.['set'] === 'function') {
       const _0x192d55 = _0x28c414["keys"]['set']["bind"](_0x28c414['keys']);
+      const _miasRawGet = typeof _0x28c414['keys']['get'] === 'function' ? _0x28c414['keys']['get']['bind'](_0x28c414['keys']) : null;
+      // STATUS SPEED (write-behind for big key saves): a status to a big audience updates one Signal session per
+      // recipient device (50,000+ for 25k contacts). Baileys commits that save INSIDE its send lock, and the old
+      // code wrote it to disk with a 30s deadline per 1,000 keys: one slow slice failed the whole commit, Baileys
+      // retried the entire save, and the lock (every reply, every reaction, the status result message) stayed
+      // blocked for 20+ minutes. Now a big save goes into an in-memory overlay at once (reads see it immediately,
+      // so no session is ever read stale) and is written to disk in the background, slice by slice, retrying a
+      // failed slice instead of failing the send. Small saves work exactly as before.
+      const _miasPending = new Map(); // type -> Map(id -> value) not yet on disk
+      const _miasPendingCount = () => { let n = 0; for (const m of _miasPending.values()) n += m.size; return n; };
+      const _miasOverlay = (data, force) => {
+        for (const type in data || {}) {
+          let m = _miasPending.get(type);
+          for (const id in data[type] || {}) {
+            if (!force && !(m && m.has(id))) continue;
+            if (!m) { m = new Map(); _miasPending.set(type, m); }
+            m.set(id, data[type][id]);
+          }
+        }
+      };
+      const _miasSettle = (slice) => {
+        for (const type in slice) {
+          const m = _miasPending.get(type);
+          if (!m) continue;
+          for (const id in slice[type]) if (m.get(id) === slice[type][id]) m.delete(id);
+          if (!m.size) _miasPending.delete(type);
+        }
+      };
+      if (_miasRawGet) {
+        _0x28c414["keys"]["get"] = async (type, ids) => {
+          const m = _miasPending.get(type);
+          if (!m || !m.size) return _miasRawGet(type, ids);
+          const fromDisk = ids.filter(id => !m.has(id));
+          const out = fromDisk.length ? { ...(await _miasRawGet(type, fromDisk)) } : {};
+          for (const id of ids) {
+            if (!m.has(id)) continue;
+            const v = m.get(id);
+            if (v !== null && v !== undefined) out[id] = v;
+          }
+          return out;
+        };
+      }
       _0x28c414["keys"]["set"] = _0x2d133a => {
         if (_0x5ec14e?.["__retired"] || _0x33906b !== activeSocketGeneration) {
           return Promise["resolve"]();
         }
+        const _miasSlices = globalThis.__miasKeySaveSlices(_0x2d133a);
+        const _miasBig = _miasSlices.length > 1;
+        // a newer small save of a key still waiting in the overlay must replace it there too
+        _miasOverlay(_0x2d133a, _miasBig);
         const _0x5e1c9b = authCredentialWrites["then"](async () => {
-          if (_0x33906b !== activeSocketGeneration) {
+          // A big save already left the overlay's caller, so it is still written after a reconnect (same auth
+          // folder); only a retired (logged out) socket drops it.
+          if (_miasBig ? _0x5ec14e?.["__retired"] : _0x33906b !== activeSocketGeneration) {
             return;
           }
-          // A big save (a status to a large audience commits one session per recipient device) is written in
-          // slices, each with the same 30s deadline: a stalled disk still fails fast and frees the send lock, but
-          // a large save that keeps making progress is not cut off part way and retried by Baileys.
-          const _miasSlices = globalThis.__miasKeySaveSlices(_0x2d133a);
           let _0x586804;
           for (const _miasSlice of _miasSlices) {
-            _0x586804 = await globalThis.__miasDeadline(_0x192d55(_miasSlice), 30000, "signal key save");
+            for (let _try = 1; ; _try++) {
+              try {
+                _0x586804 = await globalThis.__miasDeadline(_0x192d55(_miasSlice), _miasBig ? 120000 : 30000, "signal key save");
+                break;
+              } catch (_saveErr) {
+                if (!_miasBig || _try >= 5 || _0x5ec14e?.["__retired"]) throw _saveErr;
+                console.warn(`[WA] big key save slice failed (try ${_try}/5), retrying:`, _saveErr?.message || _saveErr);
+                await new Promise(_r => setTimeout(_r, 2000 * _try));
+              }
+            }
+            if (_miasPending.size) _miasSettle(_miasSlice);
           }
           if (!_0x5ec14e?.["__retired"]) {
             _0xa33986();
@@ -3591,8 +3661,13 @@ async function connectToWA(_0x4ec381 = ![]) {
           return _0x586804;
         });
         authCredentialWrites = _0x5e1c9b["catch"](_0x4a01a5 => {
-          console["error"]('[WA]\x20Could\x20not\x20persist\x20Signal\x20keys:', _0x4a01a5?.["message"] || _0x4a01a5);
+          console["error"]('[WA]\x20Could\x20not\x20persist\x20Signal\x20keys:', _0x4a01a5?.["message"] || _0x4a01a5, _miasPendingCount() ? `(${_miasPendingCount()} keys kept in memory)` : '');
         });
+        // Big save: the caller (Baileys' commit, inside the send lock) does not wait for the disk.
+        if (_miasBig) {
+          _0x5e1c9b["then"](() => console.log(`[WA] big key save written to disk (${_miasSlices.length} slices)`), () => {});
+          return Promise["resolve"]();
+        }
         return _0x5e1c9b;
       };
     }

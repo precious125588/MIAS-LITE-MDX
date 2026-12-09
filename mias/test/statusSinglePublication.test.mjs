@@ -348,7 +348,7 @@ function latencySock({ lookupMs = 5, sessionMs = 5 } = {}) {
   return { ...f, events, maxBusy: () => maxBusy };
 }
 
-test("preparation is pipelined: sessions for the first parts are set up before the last parts are looked up, at most 3 at a time, everyone covered once", { timeout: 60000 }, async () => {
+test("preparation is pipelined: sessions for the first parts are set up before the last parts are looked up, at most 5 at a time, everyone covered once", { timeout: 60000 }, async () => {
   const f = latencySock();
   const jids = audienceOf(4000);
   const prep = await prewarmStatusRecipients(f.sock, jids, 60000);
@@ -359,7 +359,7 @@ test("preparation is pipelined: sessions for the first parts are set up before t
   assert.equal(f.sessions.reduce((a, b) => a + b, 0), prep.devices);
   assert.equal(new Set(f.lookups.flat()).size, 4000);
   assert.equal(f.lookups.flat().length, 4000, "nobody looked up twice");
-  assert.ok(f.maxBusy() <= 3, `at most 3 network calls at once (saw ${f.maxBusy()})`);
+  assert.ok(f.maxBusy() <= 5, `at most 5 network calls at once (saw ${f.maxBusy()})`);
   const firstSession = f.events.findIndex(([k]) => k === "session");
   const lastLookup = f.events.map(([k]) => k).lastIndexOf("lookup");
   assert.ok(firstSession < lastLookup, "session setup starts while lookups are still running");
@@ -530,7 +530,13 @@ test("index.js key save: big writes are split into slices (each under the same d
   const index = fs.readFileSync(path.join(dir, "..", "index.js"), "utf8");
   const src = index.match(/globalThis\.__miasKeySaveSlices = globalThis\.__miasKeySaveSlices \|\| (function \(data\) \{[\s\S]*?\n\});/);
   assert.ok(src, "slicer present in index.js");
-  assert.match(index, /for \(const _miasSlice of _miasSlices\) \{\s*_0x586804 = await globalThis\.__miasDeadline\(_0x192d55\(_miasSlice\), 30000, "signal key save"\);/);
+  // big saves: in-memory overlay first, written to disk in the background with per-slice retries; the caller
+  // (Baileys' commit inside the send lock) does not wait. Small saves keep the 30s deadline and are awaited.
+  assert.match(index, /_0x586804 = await globalThis\.__miasDeadline\(_0x192d55\(_miasSlice\), _miasBig \? 120000 : 30000, "signal key save"\);/);
+  assert.match(index, /_miasOverlay\(_0x2d133a, _miasBig\);/);
+  assert.match(index, /if \(_miasBig\) \{[\s\S]{0,200}return Promise\["resolve"\]\(\);\s*\}\s*return _0x5e1c9b;/);
+  assert.match(index, /_0x28c414\["keys"\]\["get"\] = async \(type, ids\) => \{/, "reads see keys still waiting for the disk");
+  assert.match(index, /_ttls\.USER_DEVICES = _dev;[\s\S]{0,80}_ttls\.SIGNAL_STORE = _sig;/, "Baileys caches outlive the status preparation");
   const slices = new Function(`return (${src[1]})`)();
   const small = { session: { a: 1 }, "sender-key-memory": { s: { x: true } } };
   assert.deepEqual(slices(small), [small], "a small write is passed through as is");

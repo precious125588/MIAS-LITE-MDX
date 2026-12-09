@@ -1190,7 +1190,8 @@ export function describeStatusError(error) {
 }
 
 const STATUS_PREWARM_CHUNK = 150;
-const STATUS_PREWARM_PARALLEL = 3;
+// 5 parts at a time: a 25k-contact audience is ready in a few minutes instead of running past the cache lifetime.
+const STATUS_PREWARM_PARALLEL = 5;
 // The preparation must finish while what it prepared is still cached by Baileys: device lists live
 // DEFAULT_CACHE_TTLS.USER_DEVICES and the in-memory Signal key cache DEFAULT_CACHE_TTLS.SIGNAL_STORE (both read
 // from the installed Baileys at runtime). What expires before the send is read again inside the send lock.
