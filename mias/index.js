@@ -8322,9 +8322,11 @@ function __withQuotedUrl(_0x2158a6, _0x50ab8f = [], _0x26c2f5 = null, _allLinks 
   const _0x5ccef5 = _0x26c2f5 ? _0x276115["find"](_0xd42339 => _0x26c2f5["test"](_0xd42339)) : _0x276115[0x0];
   return _0x5ccef5 ? [_0x5ccef5, ..._0x3bc456] : [];
 }
+// Who SENT this message. Never the author of the message being replied to: contextInfo.participant is the
+// quoted author, so in a DM reply to the owner's status it made that person look like the owner
+// (they could run .reshare and other owner commands just by replying to your status).
 function getMessageParticipant(_0x449493) {
-  const _0x52fe07 = getContextInfo(_0x449493);
-  return resolveLid(_0x449493?.['key']?.["participant"] || _0x449493?.["participant"] || _0x52fe07?.["participant"] || '');
+  return resolveLid(_0x449493?.['key']?.["participant"] || _0x449493?.["participant"] || '');
 }
 // "+234 810 114 9491" is split into several args; join the leading number-only parts.
 function _joinPhoneArgs(args = []) {
