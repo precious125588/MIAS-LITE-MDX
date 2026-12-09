@@ -16,7 +16,7 @@ import {
   statusSendWait, statusPrewarmBudget, NOISE_FRAME_MAX_BYTES, describeStatusError,
   prewarmStatusRecipients, statusCacheTtlMs, repairDeviceListCache,
   prepareStatusMedia, sweepStaleStatusTemp, _resetStatusTempSweepForTests, STATUS_TEMP_ROOT,
-  splitStatusDelivery, describeStatusDelivery,
+  splitStatusDelivery, describeStatusDelivery, statusPartSize,
 } from "../lib/eplugins/messageApi.js";
 import * as miasState from "../lib/eplugins/miasState.js";
 
@@ -27,7 +27,7 @@ process.env.STATUS_PRIVACY_FILE = path.join(tmp, "privacy.json");
 process.env.STATUS_PRIVACY_EVENT_WAIT_MS = "100";
 process.env.STATUS_SCHEDULE_FILE = path.join(tmp, "status-schedules.json");
 // This file checks the publication engine of ONE delivery part (audience, preparation, frame check, acks, media).
-// Delivery of big audiences in several parts of the same status is covered in statusDeliveryParts.test.mjs.
+// Delivery of big audiences in several parts of the same status is covered at the end of this file.
 process.env.MIAS_STATUS_PART_SIZE = "1000000";
 process.env.MIAS_STATUS_PART_GAP_MS = "0";
 process.env.MIAS_STATUS_PART_RETRY_MS = "0";
@@ -699,8 +699,8 @@ test('"My contacts except": each mapped candidate is mapped to its LID once (not
   assert.equal(a.jids.at(-1), "555:4@lid".replace(":4", ""));
 });
 
-// ---- Big audiences: one status, one message id, delivered in parts of 1,000 people ----
-// (parts are tested with partSize 1000; the default is 1,000 people when MIAS_STATUS_PART_SIZE is not set)
+// ---- Big audiences: one status, one message id, delivered in parts of 10,000 people ----
+// (most parts tests use partSize 1000 to stay fast; the default is 10,000 people when MIAS_STATUS_PART_SIZE is not set)
 
 const OWNER = "123@s.whatsapp.net";
 
@@ -789,19 +789,47 @@ test("small audience: one send, no background parts", async () => {
   assert.equal(r.background, null);
 });
 
-test("WhatsApp refuses a repeat delivery under the same id: that part and the rest go under one fresh id", async () => {
+test("WhatsApp refuses a part: no new id, no re-post, the rest is stopped and reported", async () => {
   const f = partsSock({ ackFor: (i) => (i === 0 ? "409" : "ok") });
   const fin = deferred();
-  const r = await publishStatus(f.sock, { text: "fallback" }, { statusJidList: audienceOf(3000), partSize: 1000, onComplete: fin.resolve });
+  const r = await publishStatus(f.sock, { text: "no fallback" }, { statusJidList: audienceOf(4000), partSize: 1000, onComplete: fin.resolve });
   const summary = await fin.p;
-  assert.equal(f.relays.length, 3, "part 2 re-sent once under a new id, then part 3");
+  assert.equal(f.relays.length, 1, "nothing is sent after the refusal");
   assert.equal(f.relays[0].opts.messageId, r.id);
-  assert.notEqual(f.relays[1].opts.messageId, r.id);
-  assert.equal(f.relays[1].opts.messageId, f.relays[2].opts.messageId);
-  assert.deepEqual(f.relays[1].opts.statusJidList, f.relays[0].opts.statusJidList);
-  assert.equal(summary.failed, 0);
-  assert.equal(summary.delivered, 3000);
-  assert.equal(summary.sameId, false);
+  assert.equal(f.sends.length, 1, "still exactly one status post");
+  assert.equal(summary.delivered, 1000);
+  assert.equal(summary.failed, 3000);
+  assert.match(summary.reason, /refused it \(error 409\)/);
+  assert.match(describeStatusDelivery(summary), /It was not re-posted/);
+});
+
+test("default part size is 10,000 people; 50,000 contacts go out as 5 parts of ONE status under ONE id", { timeout: 120000 }, async () => {
+  const saved = process.env.MIAS_STATUS_PART_SIZE;
+  delete process.env.MIAS_STATUS_PART_SIZE;
+  try {
+    assert.equal(statusPartSize(), 10000);
+    const f = partsSock();
+    const jids = [...audienceOf(50000), OWNER];
+    const fin = deferred();
+    const r = await publishStatus(f.sock, { text: "default size" }, { statusJidList: jids, onComplete: fin.resolve });
+    const summary = await fin.p;
+    assert.equal(f.sends.length, 1, "one status post");
+    assert.equal(f.sends[0].opts.statusJidList.length, 10001);
+    assert.equal(f.relays.length, 4);
+    assert.ok(f.relays.every((x) => x.opts.messageId === r.id), "every part under the one status id");
+    const all = [...f.sends[0].opts.statusJidList, ...f.relays.flatMap((x) => x.opts.statusJidList)];
+    assert.equal(new Set(all).size, jids.length, "everyone exactly once");
+    assert.equal(summary.parts, 5);
+    assert.equal(summary.failed, 0);
+  } finally {
+    process.env.MIAS_STATUS_PART_SIZE = saved;
+  }
+});
+
+test("no code path can send a part under a different id", () => {
+  const api = fs.readFileSync(new URL("../lib/eplugins/messageApi.js", import.meta.url), "utf8");
+  assert.doesNotMatch(api, /freshStatusMessageId/);
+  assert.match(api, /const idNow = messageId;/);
 });
 
 test("a part that fails before sending is tried once more; a second failure skips only that part", async () => {

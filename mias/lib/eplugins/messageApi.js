@@ -1465,12 +1465,14 @@ export async function prewarmStatusRecipients(sock, jids, budgetMs = statusPrewa
 // 16 MB per frame (~50,000 devices), and encrypting for every device at once keeps every recipient's Signal
 // session in memory until the send is over, which ran the bot out of memory ("Ineffective mark-compacts near
 // heap limit") on small hosts. So the audience is delivered in parts of MIAS_STATUS_PART_SIZE people (default
-// 1,000), all with the SAME message id and the same uploaded media: it is still one status (one entry on your
+// 10,000), all with the SAME message id and the same uploaded media: it is still one status (one entry on your
 // phone, one view list), WhatsApp just receives it in several deliveries, exactly like its own retry resends.
+// The id is locked: no part is ever sent under another id, so the status can never show up twice. If WhatsApp
+// refuses a delivery, the remaining parts are stopped (not re-posted) and the owner is told who was not reached.
 // Each person is in exactly one part, your own devices are in the first part, and memory is freed between
 // parts, so memory use stays flat whatever the audience size. The command confirms after the first part;
 // the rest follow in the background and you get one final message.
-const STATUS_PART_SIZE = 1000;
+const STATUS_PART_SIZE = 10000;
 const STATUS_PART_GAP_MS = 1500;
 const STATUS_PART_SEND_MAX_MS = 5 * 60 * 1000;
 const STATUS_PART_ACK_MS = 60000;
@@ -1522,14 +1524,6 @@ async function waitForKeyWrites(sock, maxMs = STATUS_KEY_WRITE_WAIT_MS) {
   await Promise.race([Promise.resolve(idle).catch(() => {}), new Promise((r) => { t = setTimeout(r, maxMs); })]).finally(() => clearTimeout(t));
 }
 
-async function freshStatusMessageId(sock) {
-  try {
-    const b = await import("@whiskeysockets/baileys");
-    if (typeof b?.generateMessageIDV2 === "function") return b.generateMessageIDV2(sock?.user?.id);
-  } catch {}
-  return "3EB0" + randomBytes(9).toString("hex").toUpperCase();
-}
-
 const statusSocketGone = (sock) => sock?.__retired === true || sock?.ws?.isClosed === true || sock?.ws?.isClosing === true;
 
 /** One line for the owner about a finished multi-part delivery. */
@@ -1562,8 +1556,10 @@ async function deliverStatusParts(sock, { message, messageId, parts, total, firs
   };
   try { ws?.on?.("CB:ack,class:message", onAck); } catch {}
   const t0 = Date.now();
-  const summary = { total, delivered: firstCount, failed: 0, unconfirmed: 0, parts: parts.length + 1, ms: 0, reason: "", sameId: true };
-  let idNow = messageId;
+  const summary = { total, delivered: firstCount, failed: 0, unconfirmed: 0, parts: parts.length + 1, ms: 0, reason: "" };
+  // Locked to the posted status id: every part goes out under this one id, never a new one (no second post).
+  const idNow = messageId;
+  let stop = false;
   let dangling = null;
   try {
     for (let i = 0; i < parts.length; i++) {
@@ -1617,20 +1613,21 @@ async function deliverStatusParts(sock, { message, messageId, parts, total, firs
         }
         const ack = await ackP;
         if (ack?.error) {
-          if (summary.sameId && attempt === 1) {
-            // WhatsApp would not take a second delivery under the same id: deliver the rest under fresh ids
-            // (still one status per person; only your phone's view list may miss these viewers).
-            summary.sameId = false;
-            idNow = await freshStatusMessageId(sock);
-            console.warn(`[status] WhatsApp refused part ${i + 2} under the same id (error ${ack.error}); delivering the rest under a new id`);
-            continue;
-          }
+          // Never re-posted under another id (that would be a second status). Stop here: this part and the
+          // rest are reported as not reached.
+          console.warn(`[status] WhatsApp refused part ${i + 2} (error ${ack.error}); stopping so the status is never posted twice`);
           summary.failed += part.length;
           summary.reason = summary.reason || `WhatsApp refused it (error ${ack.error})`;
+          stop = true;
           break;
         }
         if (!ack) summary.unconfirmed += part.length;
         summary.delivered += part.length;
+        break;
+      }
+      if (stop) {
+        const left = parts.slice(i + 1).reduce((n, p) => n + p.length, 0);
+        summary.failed += left;
         break;
       }
       console.log(`[status] part ${i + 2}/${parts.length + 1} done: ${summary.delivered}/${total} people, heap ${Math.round((process.memoryUsage?.().heapUsed || 0) / 1048576)} MB`);
