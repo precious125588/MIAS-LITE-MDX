@@ -1424,6 +1424,14 @@ function attachSocket(sock) {
           continue;
         }
 
+        // Private mode: strangers get no greeting/bot reply.
+        try {
+          if (typeof globalThis.__miasPrivateBlocks === 'function' &&
+              globalThis.__miasPrivateBlocks(msg, isBot ? 'bot' : 'hi')) {
+            continue;
+          }
+        } catch { continue; }
+
         await handleBotAudio(sock, msg, null, { greet: isHi && !isBot });
       }
     } catch {}
