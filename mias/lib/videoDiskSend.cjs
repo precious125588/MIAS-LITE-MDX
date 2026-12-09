@@ -125,6 +125,13 @@ function installVideoDiskSend(sock, { dir = null } = {}) {
   const rawSend = sock.sendMessage.bind(sock);
 
   sock.sendMessage = async function sendFromDisk(jid, content, options) {
+    // __miasNoMediaCache: send this media as a fresh upload only (no CDN-key reuse, no forward fallback).
+    // Used by .paste so a saved item always goes out as a new, non-forwarded message.
+    const noMediaCache = options?.__miasNoMediaCache === true;
+    if (noMediaCache) {
+      options = { ...options };
+      delete options.__miasNoMediaCache;
+    }
     if (!content || typeof content !== "object" || Buffer.isBuffer(content)) {
       return rawSend(jid, content, options);
     }
@@ -178,7 +185,7 @@ function installVideoDiskSend(sock, { dir = null } = {}) {
       // Channels take plain (unencrypted) uploads: media saved from a normal chat cannot be
       // reused there, and a channel upload must never be reused in a normal chat.
       const isChannel = typeof jid === "string" && jid.endsWith("@newsletter");
-      if (mediaKey && !isChannel) {
+      if (mediaKey && !isChannel && !noMediaCache) {
         try {
           const mediaCache = require("./mediaDeliveryCache.cjs");
           const source = content[mediaKey];
@@ -260,13 +267,13 @@ function installVideoDiskSend(sock, { dir = null } = {}) {
       if (error?.code === "ENOENT" && /-enc'?$|-enc\b/.test(String(error?.message || "")) && !options?.__miasTmpRetry) {
         try { fs.mkdirSync(os.tmpdir(), { recursive: true }); } catch {}
         console.warn(`[disk-send] temp folder was missing; recreated ${os.tmpdir()} and retrying`);
-        return sock.sendMessage(jid, content, { ...(options || {}), __miasTmpRetry: true });
+        return sock.sendMessage(jid, content, { ...(options || {}), ...(noMediaCache ? { __miasNoMediaCache: true } : {}), __miasTmpRetry: true });
       }
       if (CLOSED_RE.test(String(error?.message || error)) && !options?.__miasLiveRetry) {
         const live = await liveSocketFor(sock);
         if (live) {
           console.warn(`[disk-send] socket was closed; resending on the live connection`);
-          return live.sendMessage(jid, content, { ...(options || {}), __miasLiveRetry: true });
+          return live.sendMessage(jid, content, { ...(options || {}), ...(noMediaCache ? { __miasNoMediaCache: true } : {}), __miasLiveRetry: true });
         }
       }
       console.error(`[disk-send] send error: ${error?.message || error}`);

@@ -13408,7 +13408,7 @@ const MENU_CATEGORIES = [{
 }, {
   'name': "WHATSAPP",
   'emoji': '📱',
-  'cmds': ["scstatus", "setstatus", "reshare", "createchannel", "setchannelpp", "fulldpchannel", "unsend", "forward", "block", 'unblock', "blockall", "channelstatus", "clear", "pinchat", 'unpinchat', "mute", "unmute", "unmutechat", "cleanlast", "pin", "unpin", "star", "unstar", "archive", "unarchive", "del", "channel", "channelinfo", "channelreact", 'channelreactlink', "channelstats", "channelupdate", "chinfo", "chnInfo", "chnreact", 'creact', "creactchannel", 'cupdate', "reactchannel"]
+  'cmds': ["scstatus", "setstatus", "reshare", "createchannel", "setchannelpp", "fulldpchannel", "unsend", "forward", "copy", "paste", "block", 'unblock', "blockall", "channelstatus", "clear", "pinchat", 'unpinchat', "mute", "unmute", "unmutechat", "cleanlast", "pin", "unpin", "star", "unstar", "archive", "unarchive", "del", "channel", "channelinfo", "channelreact", 'channelreactlink', "channelstats", "channelupdate", "chinfo", "chnInfo", "chnreact", 'creact', "creactchannel", 'cupdate', "reactchannel"]
 }];
 MENU_CATEGORIES["splice"](0x0, MENU_CATEGORIES['length'], ...MENU_CATEGORIES['filter'](({
   name: _0x41380e
@@ -15072,10 +15072,22 @@ const {
   sendChatMediaOrText,
   unwrapQuotedMessage
 } = require("../lib/chatCommand.cjs");
+const __fwdIsOwner = _m => {
+  try {
+    if (_m?.key?.fromMe === true) return true;
+    const _s = getSender(_m);
+    return !!_s && isOwner(_s) === true;
+  } catch {
+    return false;
+  }
+};
+globalThis.__miasFwdIsOwner = __fwdIsOwner;
 cmd(["forward", "fwd"], {
   'desc': "Forward quoted or marked messages — .forward <number | JID | channel link/ID>",
   'category': "WHATSAPP"
 }, async (_0x4bb398, _0xc42502, _0x2477b2) => {
+  // Owner only (not sudo, not granted users). Anyone else gets no reply and no reaction.
+  if (!__fwdIsOwner(_0xc42502)) return;
   try {
     const _0x474b4e = typeof _cleanNum === "function" ? _cleanNum(getSender(_0xc42502)) : '';
     const _0x105287 = _0xc42502["key"]["remoteJid"];
@@ -15209,6 +15221,147 @@ cmd(["forward", "fwd"], {
     await react(_0x4bb398, _0xc42502, '❌')["catch"](() => {});
     const _fErr = String(_0x2ff4f5?.message || _0x2ff4f5).replace(/\r?\n.*/s, '').slice(0, 80);
     return sendReply(_0x4bb398, _0xc42502, '❌ Forward error:\n' + _fErr);
+  }
+});
+// ── .copy / .paste: the owner's personal clipboard, saved on disk (see lib/clipboard.cjs) ──
+// Owner only (the paired number or OWNER_NUMBER/OWNER_JID; not sudo). Everyone else gets no reply.
+const __cbLib = require("../lib/clipboard.cjs");
+const __cbDir = _0xf9fd94.join(DB_DIR, "clipboard");
+const __cb = __cbLib.createClipboard({
+  dir: __cbDir,
+  download: (_media, _type) => downloadContentFromMessage(_media, _type),
+  fallbackDownload: (_media, _type) => typeof globalThis.__miasRobustDownload === "function" ? globalThis.__miasRobustDownload(null, _media, _type) : null
+});
+// On Railway only a mounted volume survives a redeploy; panels and VPS disks keep the folder anyway.
+const __cbPersistent = (() => {
+  try {
+    if (!(process.env.RAILWAY_ENVIRONMENT || process.env.RAILWAY_PROJECT_ID || process.env.RAILWAY_SERVICE_ID)) return true;
+    const _sp = require("../sessionPaths.js");
+    if (!_sp?.isVolumeMounted?.()) return false;
+    const _root = _0xf9fd94.resolve(String(process.env.RAILWAY_VOLUME_MOUNT_PATH || "").trim() || "/app/nexstore");
+    const _d = _0xf9fd94.resolve(__cbDir);
+    return _d === _root || _d.startsWith(_root + _0xf9fd94.sep);
+  } catch {
+    return true;
+  }
+})();
+setImmediate(() => {
+  __cb.loadAll().then(_n => {
+    console.log("[clipboard] restored " + _n + " saved item(s) from " + __cbDir);
+    if (!__cbPersistent) console.warn("[clipboard] storage is not on a Railway volume; saved copies will be lost on redeploy. Mount a volume at /app/nexstore.");
+  }).catch(_e => console.error("[clipboard] restore failed:", _e?.message || _e));
+});
+const __cbIsOwner = _msg => {
+  try {
+    if (_msg?.key?.fromMe === true) return true;
+    const _s = getSender(_msg);
+    return !!_s && isOwner(_s) === true;
+  } catch {
+    return false;
+  }
+};
+// One clipboard per owner identity. PN and LID forms of the owner both map to the configured owner
+// number, so the same person always gets the same clipboard.
+const __cbOwnerKey = (_sock, _msg) => {
+  const _owner = String(CONFIG["OWNER_NUMBER"] || '').replace(/[^0-9]/g, '');
+  if (_msg?.key?.fromMe === true) {
+    const _bot = _cleanNum(_botJid || _sock?.user?.id || '');
+    return _bot || _owner;
+  }
+  if (_owner) return _owner;
+  return _cleanNum(resolveLid(getSender(_msg)) || '') || '';
+};
+const __cbP = () => CONFIG["PREFIX"] || '';
+const __cbUsage = () => "Copy: reply to a message | Paste: " + __cbP() + "paste | Clear: " + __cbP() + "copy clear 1 | Wipe: " + __cbP() + "copy wipe";
+const __cbReact = async (_sock, _msg, _e) => { try { await react(_sock, _msg, _e); } catch {} };
+const __cbUserError = (_e, _fallback) => _e instanceof __cbLib.ClipboardError ? _e.userMessage : _fallback;
+cmd(["copy"], {
+  'desc': "Save a replied message to your clipboard — .copy",
+  'category': "WHATSAPP",
+  'ownerOnly': !![]
+}, async (_sock, _msg, _args) => {
+  if (!__cbIsOwner(_msg)) return;
+  const _a = (_args || []).map(_x => String(_x).trim()).filter(Boolean);
+  const _sub = String(_a[0] || '').toLowerCase();
+  const _key = __cbOwnerKey(_sock, _msg);
+  if (!_key) {
+    await __cbReact(_sock, _msg, '❌');
+    return sendReply(_sock, _msg, "❌ Could not identify you.");
+  }
+  if (_sub === "wipe") {
+    await __cbReact(_sock, _msg, '🌀');
+    try {
+      const { count } = await __cb.wipe(_key);
+      await __cbReact(_sock, _msg, '✅');
+      return sendReply(_sock, _msg, count ? "✅ Wiped " + count + " saved item" + (count === 1 ? '' : 's') + '.' : "✅ Clipboard was already empty.");
+    } catch (_e) {
+      console.error("[copy wipe]", _e?.message || _e);
+      await __cbReact(_sock, _msg, '❌');
+      return sendReply(_sock, _msg, __cbUserError(_e, "❌ Could not wipe saved copies."));
+    }
+  }
+  if (_sub === "clear") {
+    const _slot = __cbLib.parseSlot(_a[1]);
+    if (_slot === null) {
+      await __cbReact(_sock, _msg, '❌');
+      return sendReply(_sock, _msg, "❌ Invalid slot. " + __cbUsage());
+    }
+    await __cbReact(_sock, _msg, '🌀');
+    try {
+      await __cb.clear(_key, _slot);
+      await __cbReact(_sock, _msg, '✅');
+      return sendReply(_sock, _msg, "✅ Cleared " + __cbP() + __cb.slotLabel(_slot).slice(1) + '.');
+    } catch (_e) {
+      console.error("[copy clear]", _e?.message || _e);
+      await __cbReact(_sock, _msg, '❌');
+      return sendReply(_sock, _msg, __cbUserError(_e, "❌ Could not clear that item."));
+    }
+  }
+  if (_sub) {
+    await __cbReact(_sock, _msg, '❌');
+    return sendReply(_sock, _msg, __cbUsage());
+  }
+  const _quoted = getContextInfo(_msg)?.["quotedMessage"];
+  if (!_quoted) {
+    await __cbReact(_sock, _msg, '❌');
+    return sendReply(_sock, _msg, __cbUsage());
+  }
+  await __cbReact(_sock, _msg, '🌀');
+  try {
+    const { slot } = await __cb.copy(_key, _quoted);
+    await __cbReact(_sock, _msg, '✅');
+    const _how = __cbP() + __cb.slotLabel(slot).slice(1);
+    return sendReply(_sock, _msg, "Copied successfully. Use " + _how + " to deliver" + (slot === 0 ? '.' : " this item.") + (__cbPersistent ? '' : "\n⚠️ Storage isn't on a volume; copies are lost on redeploy."));
+  } catch (_e) {
+    console.error("[copy]", _e?.code || '', _e?.message || _e);
+    await __cbReact(_sock, _msg, '❌');
+    return sendReply(_sock, _msg, __cbUserError(_e, "❌ Copy failed."));
+  }
+});
+cmd(["paste"], {
+  'desc': "Send a saved clipboard item here — .paste / .paste 1",
+  'category': "WHATSAPP",
+  'ownerOnly': !![]
+}, async (_sock, _msg, _args) => {
+  if (!__cbIsOwner(_msg)) return;
+  const _a = (_args || []).map(_x => String(_x).trim()).filter(Boolean);
+  const _slot = __cbLib.parseSlot(_a[0]);
+  const _key = __cbOwnerKey(_sock, _msg);
+  if (_slot === null || _a.length > 1 || !_key) {
+    await __cbReact(_sock, _msg, '❌');
+    return sendReply(_sock, _msg, !_key ? "❌ Could not identify you." : "❌ Invalid slot. " + __cbUsage());
+  }
+  const _chat = _msg["key"]["remoteJid"];
+  await __cbReact(_sock, _msg, '⌛');
+  try {
+    // A fresh message: no quote, no forward, no added text. Media is uploaded from the saved file.
+    await __cb.paste(_key, _slot, _payload => _sock.sendMessage(_chat, _payload, { '__miasNoMediaCache': !![] }));
+    await __cbReact(_sock, _msg, '✅');
+    setTimeout(() => { __cbReact(_sock, _msg, '').catch?.(() => {}); }, 1500)["unref"]?.();
+  } catch (_e) {
+    console.error("[paste]", _e?.code || '', _e?.message || _e);
+    await __cbReact(_sock, _msg, '❌');
+    await sendReply(_sock, _msg, __cbUserError(_e, "❌ Paste failed."));
   }
 });
 cmd(["wasted", 'drunk', "gtawasted"], {
@@ -66424,6 +66577,11 @@ globalThis["__miasForwardMark"] = async (_0x1f36fb, _0x3c0b4c, _0x331543) => {
     const _0x26dd7d = String(_0x331543 || '')["trim"]();
     const _0x3c23d0 = _0x26dd7d["match"](/^[.!#/]?(\d{1,2})$/);
     if (!_0x3c23d0) {
+      return ![];
+    }
+    // Marking messages for multi-forward (reply 1, 2, 3 ...) is for the owner only. For anyone else,
+    // sudo included, it does nothing: no reaction, no reply.
+    if (!(typeof globalThis.__miasFwdIsOwner === "function" && globalThis.__miasFwdIsOwner(_0x3c0b4c))) {
       return ![];
     }
     const _0x4dfead = _0x3c0b4c["message"]?.["extendedTextMessage"]?.["contextInfo"];
