@@ -156,12 +156,15 @@ test(".post runs the .setstatus plugin for text, quoted text, image, video and a
     return { statuses, replies };
   };
 
+  // every status carries Allow sharing (canBeReshared), the way the phone app posts it
+  const plain = (list) => list.map(({ contextInfo, ...rest }) => rest);
   let r = await run(".post hello world");
-  assert.deepEqual(r.statuses, [{ text: "hello world" }]);
-  assert.ok(r.replies.some((t) => /^_✅ Status updated · 1 contact \(My contacts\)\._\n_🎉 All sent to contacts: 1\/1\._$/.test(t)), "two-line reply ending with all sent");
+  assert.deepEqual(plain(r.statuses), [{ text: "hello world" }]);
+  assert.equal(r.statuses[0].contextInfo?.featureEligibilities?.canBeReshared, true);
+  assert.ok(r.replies.some((t) => /^_✅ Status updated · 1 contact \(My contacts\) · sharing on\._\n_🎉 All sent to contacts: 1\/1\._$/.test(t)), "two-line reply ending with all sent");
 
   r = await run(".post", { conversation: "quoted words" });
-  assert.deepEqual(r.statuses, [{ text: "quoted words" }]);
+  assert.deepEqual(plain(r.statuses), [{ text: "quoted words" }]);
 
   r = await run(".post nice pic", { imageMessage: { mimetype: "image/jpeg" } });
   assert.equal(r.statuses.length, 1);
@@ -193,7 +196,7 @@ test(".post runs the .setstatus plugin for text, quoted text, image, video and a
     await commands.get("setstatus").handler(sock, { key: { remoteJid: "123@s.whatsapp.net", id: "M2", fromMe: true }, message: { conversation: ".setstatus hi" } });
     return statuses;
   })();
-  assert.deepEqual(direct, [{ text: "hi" }]);
+  assert.deepEqual(plain(direct), [{ text: "hi" }]);
 });
 
 // ── Status audience, server-ack confirmation, .scstatus and its scheduler ──
@@ -346,7 +349,7 @@ test(".scstatus posts now with an audience, never retries without it, and report
   assert.equal(f.statusSends[0].opts.statusJidList.includes("321@lid"), false);
   assert.equal(f.statusSends[0].opts.statusJidList.includes("444@s.whatsapp.net"), false);
   assert.deepEqual(h.reactions, ["🌀", "✅"]);
-  assert.ok(f.replies.some((t) => /^_✅ Status updated · \d+ contacts? \(My contacts\)\._\n_🎉 All sent to contacts: /.test(t)), "two-line live reply ending with all sent");
+  assert.ok(f.replies.some((t) => /^_✅ Status updated · \d+ contacts? \(My contacts\) · sharing on\._\n_🎉 All sent to contacts: /.test(t)), "two-line live reply ending with all sent");
 
   h = loadScstatusHandler();
   f = fakeStatusSock();

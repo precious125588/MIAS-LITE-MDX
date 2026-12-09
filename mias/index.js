@@ -4234,6 +4234,25 @@ async function connectToWA(_0x4ec381 = ![]) {
         _unRememberContacts(_hs.contacts);
       }
     });
+    // Allow sharing (status reshare) is not synced to linked devices: it is read from every status your phone
+    // posts (canBeReshared), kept on disk, and put on every status the bot posts (.setstatus/.scstatus/.reshare).
+    _0x5ec14e['ev']['on']("messages.upsert", (_mu = {}) => {
+      const _list = Array.isArray(_mu?.messages) ? _mu.messages : [];
+      if (!_list.some((_m) => _m?.key?.remoteJid === "status@broadcast" && _m?.key?.fromMe === true)) return;
+      import("./lib/eplugins/messageApi.js").then((m) => { for (const _m of _list) m.learnStatusSharingFromMessage(_0x5ec14e, _m, _mu?.type); }).catch(() => {});
+    });
+    _0x5ec14e['ev']['on']("messaging-history.set", (_hs = {}) => {
+      const _list = Array.isArray(_hs?.messages) ? _hs.messages.filter((_m) => _m?.key?.remoteJid === "status@broadcast" && _m?.key?.fromMe === true) : [];
+      if (!_list.length) return;
+      import("./lib/eplugins/messageApi.js").then((m) => { for (const _m of _list) m.learnStatusSharingFromMessage(_0x5ec14e, _m, "history"); }).catch(() => {});
+    });
+    // A status post cut off by a crash or restart (e.g. the memory limit) gets ❌ and a clear message once back online.
+    _0x5ec14e['ev']['on']("connection.update", (_cu = {}) => {
+      if (_cu?.connection !== "open") return;
+      setTimeout(() => {
+        import("./lib/eplugins/messageApi.js").then((m) => m.reportInterruptedStatusPosts(_0x5ec14e)).catch((e) => console.error("[status] interrupted-post report failed:", e?.message || e));
+      }, 8000).unref?.();
+    });
     // Your WhatsApp status privacy (synced from your phone) is kept on disk, so .setstatus/.scstatus follow it.
     _0x5ec14e['ev']['on']("settings.update", (_su = {}) => {
       if (_su?.["setting"] !== "statusPrivacy") return;
@@ -15291,9 +15310,9 @@ cmd(["copy"], {
   if (_sub === "wipe") {
     await __cbReact(_sock, _msg, '🌀');
     try {
-      const { count } = await __cb.wipe(_key);
+      await __cb.wipe(_key);
       await __cbReact(_sock, _msg, '✅');
-      return sendReply(_sock, _msg, count ? "✅ Wiped " + count + " saved item" + (count === 1 ? '' : 's') + '.' : "✅ Clipboard was already empty.");
+      return;
     } catch (_e) {
       console.error("[copy wipe]", _e?.message || _e);
       await __cbReact(_sock, _msg, '❌');
@@ -15310,7 +15329,7 @@ cmd(["copy"], {
     try {
       await __cb.clear(_key, _slot);
       await __cbReact(_sock, _msg, '✅');
-      return sendReply(_sock, _msg, "✅ Cleared " + __cbP() + __cb.slotLabel(_slot).slice(1) + '.');
+      return;
     } catch (_e) {
       console.error("[copy clear]", _e?.message || _e);
       await __cbReact(_sock, _msg, '❌');
@@ -15319,19 +15338,19 @@ cmd(["copy"], {
   }
   if (_sub) {
     await __cbReact(_sock, _msg, '❌');
-    return sendReply(_sock, _msg, __cbUsage());
+    return sendReply(_sock, _msg, "❌ Unknown option \"" + _sub + "\". " + __cbUsage());
   }
   const _quoted = getContextInfo(_msg)?.["quotedMessage"];
   if (!_quoted) {
     await __cbReact(_sock, _msg, '❌');
-    return sendReply(_sock, _msg, __cbUsage());
+    return sendReply(_sock, _msg, "❌ Reply to the message you want to copy. " + __cbUsage());
   }
   await __cbReact(_sock, _msg, '🌀');
   try {
-    const { slot } = await __cb.copy(_key, _quoted);
+    // Success is the ✅ reaction only (no text). Errors still get ❌ and a message saying what went wrong.
+    await __cb.copy(_key, _quoted);
     await __cbReact(_sock, _msg, '✅');
-    const _how = __cbP() + __cb.slotLabel(slot).slice(1);
-    return sendReply(_sock, _msg, "Copied successfully. Use " + _how + " to deliver" + (slot === 0 ? '.' : " this item.") + (__cbPersistent ? '' : "\n⚠️ Storage isn't on a volume; copies are lost on redeploy."));
+    return;
   } catch (_e) {
     console.error("[copy]", _e?.code || '', _e?.message || _e);
     await __cbReact(_sock, _msg, '❌');
@@ -40324,19 +40343,12 @@ const __miasStatusPostHandler = (_cmdName, _opts = {}) => async (_sock, _msg, _a
     tempStatusFile = tmp;
     const _hasFile = () => { try { return _fs.statSync(tmp).size > 0; } catch { return false; } };
     try {
-      if (typeof mediaMsg.download === 'function') {
-        let b = await mediaMsg.download();
-        if (b && b.length > 0) {
-          _fs.writeFileSync(tmp, b);
-          b = null;
-          return tmp;
-        }
-      }
+      // Streamed only: the whole video is never collected in memory (a big one used to push the bot over its limit).
       if (typeof downloadContentFromMessage === 'function') {
         await _withTimeout((async () => {
           const stream = await downloadContentFromMessage(mediaMsg, type);
           await require('stream').promises.pipeline(stream, _fs.createWriteStream(tmp));
-        })(), 30000, 'Media download');
+        })(), 120000, 'Media download');
         if (_hasFile()) return tmp;
       }
     } catch (e) {
@@ -40400,6 +40412,9 @@ const __miasStatusPostHandler = (_cmdName, _opts = {}) => async (_sock, _msg, _a
   let _statusResult = null;
   // One reply, edited live as each batch of contacts gets the status, ending with "All sent to contacts".
   let _statusLive = null;
+  // Written to disk while the post runs: if the bot is killed (memory limit) or restarts mid-post, it reports
+  // ❌ with the reason as soon as it is back online, instead of leaving 🌀 forever.
+  let _pendingId = null;
   const _postStatus = async (payload) => {
     const audience = await statusApi.buildStatusAudience(_sock);
     _statusAudience = audience;
@@ -40413,6 +40428,7 @@ const __miasStatusPostHandler = (_cmdName, _opts = {}) => async (_sock, _msg, _a
       statusSetting: audience.statusSetting,
       onProgress: _statusLive.progress,
       onComplete: _statusLive.complete,
+      onMemory: (m) => statusApi.noteStatusPostMemory(_pendingId, m.pct),
       onSlow: () => _say(`_Still posting your status to ${audience.recipients} ${audience.recipients === 1 ? 'person' : 'people'} (your status privacy: ${audience.privacyLabel}). Please wait._`).catch(() => {}),
       onLate: async (r) => {
         if (r.ok) {
@@ -40428,6 +40444,11 @@ const __miasStatusPostHandler = (_cmdName, _opts = {}) => async (_sock, _msg, _a
   };
 
   try {
+    if (imgMsg || vidMsg || audMsg || textContent) {
+      _pendingId = statusApi.markStatusPostPending({ chat: jid, key: _msg?.key, reportJid: _reportJid, cmd: _cmdName });
+      // Near the memory limit already: stop here with ❌ and say so, before downloading anything.
+      await statusApi.checkStatusMemory(_sock);
+    }
     if (imgMsg) {
       const file = await _readStatusMedia(imgMsg, 'image', 'jpg');
       await _postStatus({ image: file, caption: input || imgMsg.caption || '' });
@@ -40460,6 +40481,7 @@ const __miasStatusPostHandler = (_cmdName, _opts = {}) => async (_sock, _msg, _a
     await _say((err?.stage === 'uncertain' || err?.stage === 'duplicate' ? '⚠️ ' : '❌ Failed to post status: ') + why);
     return;
   } finally {
+    statusApi.clearStatusPostPending(_pendingId);
     _cleanupStatusTemp();
   }
 

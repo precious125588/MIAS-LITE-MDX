@@ -7,7 +7,9 @@
  */
 import { createHash, randomBytes, createDecipheriv, hkdfSync } from "node:crypto";
 import fs from "node:fs/promises";
-import { readFileSync, existsSync } from "node:fs";
+import { readFileSync, existsSync, writeFileSync, mkdirSync, renameSync, createWriteStream } from "node:fs";
+import v8 from "node:v8";
+import { pipeline } from "node:stream/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -483,6 +485,268 @@ async function getServerStatusPrivacy(sock) {
   return { type: chosen.type, list: [...new Set(chosen.list)], source: "server" };
 }
 
+// ── "Allow sharing" (status reshare) ──
+// WhatsApp's Status privacy > "Allow sharing" lets the people who see your status reshare it. The official apps
+// put it on EVERY status post as contextInfo.featureEligibilities.canBeReshared; Baileys never adds it, so every
+// status the bot posted came out unshareable even with Allow sharing turned on.
+// The setting itself is not synced to linked devices (no app-state action or privacy category holds it), so it is
+// read from the statuses your phone posts: each one says canBeReshared, and the newest one wins. It is kept on
+// disk and looked up again right before every post (.setstatus, .scstatus, .reshare and scheduled posts).
+// Until your phone has posted a status the bot could see, WhatsApp's default (on) is used.
+// MIAS_STATUS_ALLOW_SHARING=on|off forces it either way.
+const statusSharingFile = () => process.env.STATUS_SHARING_FILE || path.join(process.cwd(), "nexstore", "status_sharing.json");
+const statusSharing = new Map();
+let statusSharingLoaded = false;
+
+function loadStatusSharing() {
+  if (statusSharingLoaded) return;
+  statusSharingLoaded = true;
+  try {
+    const raw = JSON.parse(readTextFile(statusSharingFile()) || "{}");
+    for (const [key, v] of Object.entries(raw || {})) {
+      if (typeof v?.allow === "boolean") statusSharing.set(key, { allow: v.allow, at: Number(v.at) || 0, source: String(v.source || "phone") });
+    }
+  } catch {}
+}
+
+function saveStatusSharing() {
+  try {
+    const file = statusSharingFile();
+    mkdirSync(path.dirname(file), { recursive: true });
+    const tmp = `${file}.${process.pid}.tmp`;
+    writeFileSync(tmp, JSON.stringify(Object.fromEntries(statusSharing)));
+    renameSync(tmp, file);
+  } catch (error) {
+    console.error("[status] could not save your Allow sharing setting:", error?.message || error);
+  }
+}
+
+/** Keeps the Allow sharing setting a status of yours showed. Older statuses never overwrite a newer one. */
+export function rememberStatusSharing(sock, allow, at = Date.now(), source = "phone") {
+  if (typeof allow !== "boolean") return false;
+  loadStatusSharing();
+  const key = selfKeyOf(sock);
+  const prev = statusSharing.get(key);
+  if (prev && prev.at > at) return false;
+  statusSharing.set(key, { allow, at, source });
+  saveStatusSharing();
+  if (!prev || prev.allow !== allow) console.log(`[status] Allow sharing is ${allow ? "ON" : "OFF"} (read from a status your ${source} posted)`);
+  return true;
+}
+
+/** Content kinds of a real status post (not a reaction, revoke, key share or edit). */
+const STATUS_POST_KEYS = ["imageMessage", "videoMessage", "audioMessage", "extendedTextMessage", "conversation", "ptvMessage"];
+
+/**
+ * Reads Allow sharing from a status your phone posted (messages.upsert "notify", status@broadcast, fromMe).
+ * Statuses this bot posts arrive as "append" and are skipped, so the bot never learns from itself.
+ * Returns the setting it read, or null.
+ */
+export function learnStatusSharingFromMessage(sock, msg, upsertType = "notify") {
+  try {
+    if (!msg?.key || msg.key.remoteJid !== STATUS_JID || msg.key.fromMe !== true) return null;
+    if (upsertType !== "notify" && upsertType !== "history") return null;
+    const content = contentOf(msg.message);
+    const kind = content && STATUS_POST_KEYS.find((k) => content[k]);
+    if (!kind) return null;
+    const ci = kind === "conversation" ? null : content[kind]?.contextInfo;
+    const allow = ci?.featureEligibilities?.canBeReshared === true;
+    const ts = Number(msg.messageTimestamp?.low ?? msg.messageTimestamp) || 0;
+    rememberStatusSharing(sock, allow, ts ? ts * 1000 : Date.now(), "phone");
+    return allow;
+  } catch {
+    return null;
+  }
+}
+
+/** Allow sharing for the next post: { allow, source, at }. Read fresh (from disk) every time. */
+export function getStatusSharing(sock) {
+  const forced = String(process.env.MIAS_STATUS_ALLOW_SHARING ?? "").trim().toLowerCase();
+  if (/^(1|true|on|yes)$/.test(forced)) return { allow: true, source: "forced", at: 0 };
+  if (/^(0|false|off|no)$/.test(forced)) return { allow: false, source: "forced", at: 0 };
+  statusSharingLoaded = false;
+  statusSharing.clear();
+  loadStatusSharing();
+  const v = statusSharing.get(selfKeyOf(sock));
+  if (v) return { allow: v.allow, source: v.source || "phone", at: v.at };
+  return { allow: true, source: "default", at: 0 };
+}
+
+/** Puts the Allow sharing flag on a built status message (proto object), the way the phone app does. */
+export function applyStatusSharing(message, allow) {
+  const content = contentOf(message);
+  if (!content) return message;
+  const kind = Object.keys(content).find((k) => k !== "messageContextInfo" && content[k] && typeof content[k] === "object");
+  if (!kind) return message;
+  const inner = content[kind];
+  inner.contextInfo = { ...(inner.contextInfo || {}), featureEligibilities: { ...(inner.contextInfo?.featureEligibilities || {}), canBeReshared: !!allow } };
+  return message;
+}
+
+// ── Memory guard for status posts ──
+// A big status (large video, thousands of contacts) can push the bot past its memory limit. The host then kills
+// the process with no error of its own, so the command used to stay on 🌀 forever. Now memory is checked before
+// the post and every second during it: near the limit the post stops with ❌ and a clear message, and a post cut
+// off by a crash/restart anyway is reported with ❌ as soon as the bot is back online.
+const STATUS_MEMORY_START_MAX = Number(process.env.MIAS_STATUS_MEMORY_START_MAX) || 0.85;
+const STATUS_MEMORY_ABORT_AT = Number(process.env.MIAS_STATUS_MEMORY_ABORT_AT) || 0.92;
+const mbOf = (n) => Math.round((Number(n) || 0) / 1048576);
+
+function hostMemoryLimitBytes() {
+  try { return createRequire(import.meta.url)("../hostMemory.cjs").getMemoryLimitBytes(); } catch { return os.totalmem(); }
+}
+
+/** { heapPct, rssPct, pct, heapUsedMb, heapLimitMb, rssMb, limitMb, which }. */
+export function statusMemorySnapshot() {
+  const h = v8.getHeapStatistics();
+  const rss = process.memoryUsage.rss ? process.memoryUsage.rss() : process.memoryUsage().rss;
+  const limit = hostMemoryLimitBytes();
+  const heapPct = h.heap_size_limit ? h.used_heap_size / h.heap_size_limit : 0;
+  const rssPct = limit ? rss / limit : 0;
+  return {
+    heapPct, rssPct, pct: Math.max(heapPct, rssPct),
+    heapUsedMb: mbOf(h.used_heap_size), heapLimitMb: mbOf(h.heap_size_limit),
+    rssMb: mbOf(rss), limitMb: mbOf(limit),
+    which: heapPct >= rssPct ? "heap" : "rss",
+  };
+}
+
+function memoryText(m) {
+  return m.which === "heap"
+    ? `${m.heapUsedMb} MB of its ${m.heapLimitMb} MB memory limit (${Math.round(m.heapPct * 100)}%)`
+    : `${m.rssMb} MB of the server's ${m.limitMb} MB memory limit (${Math.round(m.rssPct * 100)}%)`;
+}
+
+/** Refuses to start a post when memory is already near the limit (after freeing what can be freed). */
+export async function checkStatusMemory(sock) {
+  let m = statusMemorySnapshot();
+  if (m.pct < STATUS_MEMORY_START_MAX) return m;
+  if (activeStatusSends === 0) await flushStatusCaches(sock).catch(() => {});
+  try { if (typeof globalThis.gc === "function") globalThis.gc(); } catch {}
+  m = statusMemorySnapshot();
+  if (m.pct < STATUS_MEMORY_START_MAX) return m;
+  console.warn(`[status] memory too high to start a status post: ${memoryText(m)}`);
+  throw new StatusPostError("memory", `the bot is already using ${memoryText(m)}, so posting now would crash it. Nothing was posted. Wait a minute and try again, or post a smaller file.`, { memory: m });
+}
+
+/**
+ * Watches memory while a post runs. promise rejects (StatusPostError "memory") when it reaches the abort level;
+ * onSample(pct) gets every reading. stop() ends the watch.
+ */
+export function watchStatusMemory({ intervalMs = 1000, onSample = null } = {}) {
+  let timer = null;
+  let peak = 0;
+  let reject;
+  const promise = new Promise((_, rej) => { reject = rej; });
+  promise.catch(() => {});
+  timer = setInterval(() => {
+    let m;
+    try { m = statusMemorySnapshot(); } catch { return; }
+    peak = Math.max(peak, m.pct);
+    try { onSample?.(m); } catch {}
+    if (m.pct >= STATUS_MEMORY_ABORT_AT) {
+      clearInterval(timer);
+      timer = null;
+      console.error(`[status] memory limit reached during a status post: ${memoryText(m)}; stopping`);
+      reject(new StatusPostError("memory", `the bot hit its memory limit while posting (${memoryText(m)}), so the post was stopped before it could crash the bot. Check your status before trying again; a smaller file or a moment's wait usually helps.`, { memory: m }));
+    }
+  }, intervalMs);
+  if (typeof timer?.unref === "function") timer.unref();
+  return { promise, stop: () => { if (timer) clearInterval(timer); timer = null; }, get peak() { return peak; } };
+}
+
+// ── Status posts cut off by a crash or restart ──
+// Each running post is written to disk with the command message it answers. A post that finishes (either way)
+// is removed. One still listed when the bot connects again was cut off: it gets ❌ and a clear message.
+const statusPendingFile = () => process.env.STATUS_PENDING_FILE || path.join(process.cwd(), "nexstore", "status_pending.json");
+const STATUS_PENDING_MAX_AGE_MS = 6 * 60 * 60 * 1000;
+function readStatusPending() {
+  try { const v = JSON.parse(readTextFile(statusPendingFile()) || "{}"); return v && typeof v === "object" ? v : {}; } catch { return {}; }
+}
+function writeStatusPending(all) {
+  try {
+    const file = statusPendingFile();
+    mkdirSync(path.dirname(file), { recursive: true });
+    const tmp = `${file}.${process.pid}.tmp`;
+    writeFileSync(tmp, JSON.stringify(all));
+    renameSync(tmp, file);
+  } catch (error) {
+    console.error("[status] could not save the running post:", error?.message || error);
+  }
+}
+
+/** Records a running post. Returns its id, or null without a command message. */
+export function markStatusPostPending({ chat, key, reportJid = null, cmd = "setstatus" } = {}) {
+  if (!chat || !key?.id) return null;
+  const id = `${Date.now().toString(36)}-${randomBytes(3).toString("hex")}`;
+  const all = readStatusPending();
+  all[id] = { chat, key: { remoteJid: key.remoteJid || chat, id: key.id, fromMe: !!key.fromMe, ...(key.participant ? { participant: key.participant } : {}) }, reportJid: reportJid || chat, cmd, at: Date.now(), peak: 0, pid: process.pid };
+  writeStatusPending(all);
+  return id;
+}
+
+/** Saves the highest memory reading of a running post (written only when it rises by 5 points or more). */
+export function noteStatusPostMemory(id, pct) {
+  if (!id) return;
+  const all = readStatusPending();
+  if (!all[id] || pct < (all[id].peak || 0) + 0.05) return;
+  all[id].peak = pct;
+  writeStatusPending(all);
+}
+
+export function clearStatusPostPending(id) {
+  if (!id) return;
+  const all = readStatusPending();
+  if (!all[id]) return;
+  delete all[id];
+  writeStatusPending(all);
+}
+
+/** On connect: every post a crash or restart cut off gets ❌ and a message saying what happened. */
+export async function reportInterruptedStatusPosts(sock) {
+  const all = readStatusPending();
+  const ids = Object.keys(all).filter((id) => all[id]?.pid !== process.pid);
+  if (!ids.length) return 0;
+  const p = (() => { try { return process.env.PREFIX || "."; } catch { return "."; } })();
+  let reported = 0;
+  for (const id of ids) {
+    const e = all[id];
+    delete all[id];
+    if (!e?.chat || !e?.key?.id || Date.now() - (Number(e.at) || 0) > STATUS_PENDING_MAX_AGE_MS) continue;
+    const peak = Math.round((Number(e.peak) || 0) * 100);
+    const why = peak >= 75
+      ? `the bot ran out of memory (it had reached ${peak}% of its limit) and restarted before the post finished`
+      : "the bot restarted before the post finished";
+    try { await sock.sendMessage(e.chat, { react: { text: "❌", key: e.key } }); } catch {}
+    try { await sock.sendMessage(e.reportJid || e.chat, { text: `❌ ${p}${e.cmd} failed: ${why}. It will not be sent again automatically. Check your status before posting it again.` }); } catch {}
+    reported++;
+  }
+  writeStatusPending(Object.fromEntries(Object.entries(all).filter(([id]) => !ids.includes(id))));
+  if (reported) console.log(`[status] reported ${reported} status post(s) cut off by a restart`);
+  return reported;
+}
+
+/** Streams a quoted media message straight to a file in the status temp folder (no copy in memory). */
+export async function downloadStatusMediaToFile(baileys, sock, quoted, ext = "bin", timeoutMs = 120000) {
+  if (typeof baileys?.downloadMediaMessage !== "function") throw new Error("downloadMediaMessage is not available: the Baileys helpers were not provided.");
+  const dir = STATUS_TEMP_ROOT();
+  await fs.mkdir(dir, { recursive: true });
+  const file = path.join(dir, `status_${Date.now()}_${randomBytes(6).toString("hex")}.${ext}`);
+  try {
+    await withStatusTimeout((async () => {
+      const stream = await baileys.downloadMediaMessage(quoted, "stream", {}, { reuploadRequest: (m) => sock.updateMediaMessage(m) });
+      if (Buffer.isBuffer(stream)) await fs.writeFile(file, stream); // a helper that returned the bytes instead
+      else await pipeline(stream, createWriteStream(file));
+    })(), timeoutMs, "Media download");
+    const st = await fs.stat(file).catch(() => null);
+    if (!st?.size) throw new Error("the media file is empty");
+    return file;
+  } catch (error) {
+    await fs.rm(file, { force: true }).catch(() => {});
+    throw Object.assign(new Error(`Media download failed: ${error?.message || error}`), { stage: "download" });
+  }
+}
+
 // ── Saved (address book) contacts ──
 // "My contacts" means the people saved in the phone's address book. Baileys reports them with a
 // saved name (contact.name, from the app-state or history sync); people only known from chats or
@@ -887,6 +1151,7 @@ export async function buildStatusAudience(sock, extra = []) {
     privacyLabel: privacyLabelOf(privacy),
     privacySource: privacy.source,
     basis,
+    ...(() => { const sh = getStatusSharing(sock); return { allowSharing: sh.allow, sharingSource: sh.source }; })(),
   };
 }
 
@@ -949,9 +1214,14 @@ export function statusColorArgb(hex) {
  *  - video: plays as a video, never as a GIF.
  * Returns { content, options } for sock.sendMessage.
  */
-export function shapeStatusMessage(content, statusJidList, metaNode = null) {
+export function shapeStatusMessage(content, statusJidList, metaNode = null, allowSharing = null) {
   const out = { ...(content || {}) };
-  const options = { statusJidList };
+  // A status always goes out as a fresh upload of the original file: the media cache could resend it from old
+  // keys or as a forward, which drops Allow sharing and the video's size, length and preview.
+  const options = { statusJidList, __miasNoMediaCache: true };
+  if (typeof allowSharing === "boolean") {
+    out.contextInfo = { ...(out.contextInfo || {}), featureEligibilities: { ...(out.contextInfo?.featureEligibilities || {}), canBeReshared: allowSharing } };
+  }
   if (metaNode) options.additionalNodes = [metaNode];
   const color = out.backgroundColor;
   const font = out.font;
@@ -1246,7 +1516,9 @@ export async function prepareStatusMedia(content, opts = {}) {
       // A video link is saved first, so it gets the same checks as a downloaded video.
       const res = await fetch(String(src.url));
       if (!res.ok) throw new StatusPostError("upload", `could not download the video (HTTP ${res.status}).`);
-      await fs.writeFile(input, Buffer.from(await res.arrayBuffer()));
+      // Streamed to disk: a big video is never held in memory in one piece.
+      const { Readable } = await import("node:stream");
+      await pipeline(Readable.fromWeb(res.body), createWriteStream(input));
     }
     else return { content, cleanup }; // a remote URL: Baileys fetches it itself
     const out = { ...content };
@@ -1321,6 +1593,7 @@ export function describeStatusError(error) {
     case "upload": return `Media upload to WhatsApp failed: ${msg}`;
     case "send": return `WhatsApp send failed: ${msg}`;
     case "too-large": return `The status is too big to send as one WhatsApp status: ${msg}`;
+    case "memory": return `Out of memory: ${msg}`;
     case "rejected": return msg;
     case "uncertain": return msg;
     case "duplicate": return msg;
@@ -1703,7 +1976,8 @@ export function describeStatusLive(audience, state = {}, opts = {}) {
   const sent = Math.min(contacts, Math.max(0, (Number(state.delivered) || 0) - own));
   const privacy = statusPrivacyText(audience);
   const title = opts.title || "Status updated";
-  const line1 = `_✅ ${title} · ${fmtCount(contacts)} ${contacts === 1 ? "contact" : "contacts"}${privacy ? ` (${privacy})` : ""}._`;
+  const sharing = typeof audience?.allowSharing === "boolean" ? ` · sharing ${audience.allowSharing ? "on" : "off"}` : "";
+  const line1 = `_✅ ${title} · ${fmtCount(contacts)} ${contacts === 1 ? "contact" : "contacts"}${privacy ? ` (${privacy})` : ""}${sharing}._`;
   const parts = Math.max(1, Number(state.parts) || 1);
   if (state.done) {
     const failed = Math.min(contacts, Number(state.failed) || 0);
@@ -2138,7 +2412,25 @@ function scheduleStatusRelease(sock, why) {
   if (typeof t?.unref === "function") t.unref();
 }
 
+/**
+ * publishStatus with Allow sharing and the memory guard: Allow sharing is looked up right before the post, memory
+ * is checked before it starts and every second while it runs. Near the memory limit it throws StatusPostError
+ * "memory" (the caller reacts ❌ with that message) instead of letting the host kill the bot mid-post.
+ */
 export async function publishStatus(sock, content, opts = {}) {
+  await checkStatusMemory(sock);
+  const sharing = typeof opts.allowSharing === "boolean" ? { allow: opts.allowSharing, source: "caller" } : getStatusSharing(sock);
+  console.log(`[status] Allow sharing: ${sharing.allow ? "on" : "off"} (${sharing.source})`);
+  const watch = watchStatusMemory({ onSample: (m) => { try { opts.onMemory?.(m); } catch {} } });
+  try {
+    const result = await Promise.race([publishStatusOnce(sock, content, { ...opts, allowSharing: sharing.allow }), watch.promise]);
+    return result && typeof result === "object" ? { ...result, allowSharing: sharing.allow } : result;
+  } finally {
+    watch.stop();
+  }
+}
+
+async function publishStatusOnce(sock, content, opts = {}) {
   const { jids: statusJidList, duplicates } = uniqueStatusRecipients(opts.statusJidList);
   if (!statusJidList.length) throw new StatusPostError("audience", "the status has no recipients. Nothing was posted.");
   if (duplicates) console.log(`[status] ${duplicates} repeated recipient ${duplicates === 1 ? "entry" : "entries"} listed once`);
@@ -2290,7 +2582,7 @@ export async function publishStatus(sock, content, opts = {}) {
     let sendPromise;
     const sendStartedAt = Date.now();
     try {
-      const shaped = shapeStatusMessage(prepared.content, firstPart, metaNode);
+      const shaped = shapeStatusMessage(prepared.content, firstPart, metaNode, typeof opts.allowSharing === "boolean" ? opts.allowSharing : null);
       sendPromise = Promise.resolve().then(() => sock.sendMessage(STATUS_JID, shaped.content, shaped.options));
       let sendTimer;
       sent = await Promise.race([
@@ -2676,21 +2968,28 @@ export function createMessage({ sock, msg, session, text, host = {}, textFilter 
 
   /** Levanter setStatus(quotedMessage, jids, 'contact' | 'list'). Returns the number of recipients. */
   async function setStatus(quotedMsg, jids, type = "contact") {
-    if (Buffer.isBuffer(quotedMsg) || typeof quotedMsg === "string") {
-      const opts = (jids && typeof jids === "object" && !Array.isArray(jids)) ? jids : {};
+    const fileOpts = (jids && typeof jids === "object" && !Array.isArray(jids)) ? jids : {};
+    if (Buffer.isBuffer(quotedMsg) || typeof quotedMsg === "string" || (quotedMsg == null && fileOpts.file)) {
+      const opts = fileOpts;
       const statusType = opts.type || (typeof quotedMsg === "string" ? "text" : "image");
       const caption = opts.caption || "";
+      // opts.file: the media is already on disk (streamed there by reply_message.downloadToStatusFile), so no
+      // copy of it is ever held in memory.
+      const media = opts.file ? { url: opts.file } : quotedMsg;
       let content;
-      if (statusType === "text" || typeof quotedMsg === "string") {
+      if (opts.file && statusType === "text") throw new Error("a text status has no file.");
+      if (!opts.file && (statusType === "text" || typeof quotedMsg === "string")) {
         content = { text: typeof quotedMsg === "string" ? quotedMsg : quotedMsg.toString("utf8") };
       } else if (statusType === "video") {
-        content = { video: quotedMsg, caption };
+        content = { video: media, caption, ...(opts.mimetype ? { mimetype: opts.mimetype } : {}) };
       } else if (statusType === "audio") {
-        content = { audio: quotedMsg, mimetype: opts.mimetype || "audio/ogg; codecs=opus" };
+        content = { audio: media, mimetype: opts.mimetype || "audio/ogg; codecs=opus" };
       } else {
-        content = { image: quotedMsg, caption };
+        content = { image: media, caption };
       }
+      const pendingId = markStatusPostPending({ chat: jid, key: msg?.key, cmd: opts.cmd || "setstatus" });
       try {
+        await checkStatusMemory(sock);
         const audience = await buildStatusAudience(sock);
         const notify = (t) => sock.sendMessage(jid, { text: t }, { quoted: msg }).catch(() => {});
         // One reply, edited live batch by batch (the command calls live.posted(sent) to show it).
@@ -2706,12 +3005,16 @@ export function createMessage({ sock, msg, session, text, host = {}, textFilter 
           onComplete: live ? live.complete : undefined,
           onSlow: jid ? () => notify(`_Still posting your status to ${audience.recipients} ${audience.recipients === 1 ? "person" : "people"} (your status privacy: ${audience.privacyLabel}). Please wait._`) : undefined,
           onLate: jid ? (r) => (r.ok ? live.posted(r.value) : notify(`${r.error?.stage === "uncertain" ? "⚠️" : "❌"} ${describeStatusError(r.error)}`)) : undefined,
+          onMemory: (m) => noteStatusPostMemory(pendingId, m.pct),
         });
         return { ...sent, audience, live };
       } catch (error) {
         note();
         if (error instanceof StatusPostError) throw Object.assign(new Error(describeStatusError(error)), { stage: error.stage });
         throw error;
+      } finally {
+        clearStatusPostPending(pendingId);
+        if (opts.file) await fs.rm(opts.file, { force: true }).catch(() => {});
       }
     }
     const self = me();
@@ -2732,6 +3035,7 @@ export function createMessage({ sock, msg, session, text, host = {}, textFilter 
       ? baileys.generateWAMessageFromContent("status@broadcast", protoCopy(baileys, inner), { userJid: sock.user.id })
       : null;
     if (!built) throw new Error("setStatus is not available: the Baileys helpers were not provided.");
+    applyStatusSharing(built.message, getStatusSharing(sock).allow);
     installStatusFrameGuard(sock);
     const legacyMeta = statusMetaNode(lastStatusSetting || "contacts");
     await sock.relayMessage("status@broadcast", built.message, {
@@ -2819,6 +3123,10 @@ export function createMessage({ sock, msg, session, text, host = {}, textFilter 
             return baileys.downloadMediaMessage(quoted, "buffer", {}, {
               reuploadRequest: (m) => sock.updateMediaMessage(m),
             });
+          },
+          // Streams the quoted media straight to the status temp folder and resolves to the file (no Buffer).
+          async downloadToStatusFile(ext = "bin") {
+            return downloadStatusMediaToFile(baileys, sock, quoted, ext);
           },
           // Levanter's reply_message.downloadAndSaveMediaMessage(name): saves the quoted media to
           // <bot>/temp/<name>.<ext> (ext from its mimetype) and resolves to that path.

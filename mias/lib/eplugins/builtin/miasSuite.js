@@ -140,6 +140,19 @@ const replyStatusDone = async (message, sent) => {
   if (sent && sent.live && typeof sent.live.posted === 'function') return await sent.live.posted(sent)
   return await message.send(statusDoneText(sent))
 }
+// Posts replied-to media as a status. The media is streamed to a file and posted from there, so a big video is
+// never held in memory (that is what pushed the bot over its memory limit). The file is the original, untouched.
+const STATUS_EXT = { video: 'mp4', image: 'jpg', audio: 'ogg' }
+async function postReplyMedia(message, reply, type, caption, cmd) {
+  if (typeof reply.downloadToStatusFile === 'function') {
+    const file = await reply.downloadToStatusFile(STATUS_EXT[type] || 'bin')
+    return message.setStatus(null, { type, caption, mimetype: reply.mimetype, file, cmd })
+  }
+  const buf = await (typeof reply.download === 'function' ? reply.download() : reply.downloadMediaMessage())
+  if (!buf || !buf.length) throw new Error('the media file is empty')
+  return message.setStatus(buf, { type, caption, mimetype: reply.mimetype, cmd })
+}
+
 // .post is a hidden alias of .setstatus (registered in index.js), so both run this handler.
 bot(
   {
@@ -155,10 +168,8 @@ bot(
     let sent
     try {
       if (reply && (reply.image || reply.video || reply.audio)) {
-        const buf = await reply.download()
-        if (!buf || !buf.length) throw new Error('the media file is empty')
         const type = reply.video ? 'video' : reply.audio ? 'audio' : 'image'
-        sent = await message.setStatus(buf, { type, caption: caption || reply.text || '', mimetype: reply.mimetype })
+        sent = await postReplyMedia(message, reply, type, caption || reply.text || '', 'setstatus')
       } else {
         const text = caption || (reply && reply.text) || ''
         if (!text) return await message.send('_Nothing to post. Reply to an image, video, audio or text, or provide text._')
@@ -208,9 +219,8 @@ bot(
         let sent
         try {
           if (isMedia) {
-            const buf = await (typeof r.download === 'function' ? r.download() : r.downloadMediaMessage())
             const type = r.video ? 'video' : r.audio ? 'audio' : 'image'
-            sent = await message.setStatus(buf, { type, caption: r.text || '', mimetype: r.mimetype })
+            sent = await postReplyMedia(message, r, type, r.text || '', 'scstatus')
           } else {
             if (!r.text) return await message.send('_Nothing to post. Reply to an image, video, audio or text._')
             sent = await message.setStatus(r.text, { type: 'text' })
