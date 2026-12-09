@@ -11148,6 +11148,10 @@ function __extractViewOncePayload(_0x2e0d0d, _0x136a09 = 0x0) {
       if (__VO_MEDIA_KEYS["some"](_0x1fda75 => _0x3bc76c[_0x1fda75])) {
         return _0x3bc76c;
       }
+      // TEXT VIEW-ONCE: a text inside the view-once envelope.
+      if (typeof _0x3bc76c["conversation"] === 'string' && _0x3bc76c["conversation"] || typeof _0x3bc76c["extendedTextMessage"]?.["text"] === 'string' && _0x3bc76c["extendedTextMessage"]["text"]) {
+        return _0x3bc76c;
+      }
       const _0x5014a2 = __extractViewOncePayload(_0x3bc76c, _0x136a09 + 0x1);
       if (_0x5014a2) {
         return _0x5014a2;
@@ -11169,6 +11173,12 @@ function __extractViewOncePayload(_0x2e0d0d, _0x136a09 = 0x0) {
         [_0x16a9cd]: _0x2e0d0d[_0x16a9cd]
       };
     }
+  }
+  // TEXT VIEW-ONCE: a text flagged view-once.
+  if (_0x2e0d0d["extendedTextMessage"]?.["viewOnce"] === !![] && _0x2e0d0d["extendedTextMessage"]["text"]) {
+    return {
+      'extendedTextMessage': _0x2e0d0d["extendedTextMessage"]
+    };
   }
   return null;
 }
@@ -11312,12 +11322,17 @@ async function handleViewOnce(_0x5b7e75, _0x3fdc92, _0x5d36c6 = null) {
         };
       }
     }
+    // TEXT VIEW-ONCE: no media, but a view-once text to reveal.
+    let _voTextOnly = null;
     if (!_media || !_media.content) {
+      _voTextOnly = _voLib.resolveViewOnceText(_voSource, true) || (_voKey.id ? _voLib.lookupStoredViewOnceText(_voKey.id, _0xc7badd) : null);
+    }
+    if ((!_media || !_media.content) && !_voTextOnly) {
       return;
     }
     // A linked device often gets the view-once without its key: ask the phone to resend
     // it and wait for the copy, exactly like .vv does.
-    if (!_voLib.hasUsableMedia(_media.content)) {
+    if (!_voTextOnly && !_voLib.hasUsableMedia(_media.content)) {
       const _resent = await _voLib.waitForResentViewOnce(_0x5b7e75, _voKey, 12000).catch(() => null);
       if (_resent && _resent.content) {
         _media = { ..._media, ..._resent, content: { ..._media.content, ..._resent.content } };
@@ -11361,9 +11376,29 @@ async function handleViewOnce(_0x5b7e75, _0x3fdc92, _0x5d36c6 = null) {
       pushNameCache["set"](_0x2924df, _0x38dd65);
     }
     const _0x43d36a = _0xc7badd["endsWith"]("@g.us") ? "Group" : _0xc7badd === "status@broadcast" ? 'Status' : "Private Chat";
-    const _0x48a770 = _media.caption || _media.content?.caption || '';
+    const _0x48a770 = _voTextOnly ? '' : _media.caption || _media.content?.caption || '';
     const _0x57da13 = "*Anti-ViewOnce Captured*\n\n*Sender:* @" + (_0x2924df || 'unknown') + ' (' + _0x1dffe1 + ")\n\n*Chat:* " + _0x43d36a + (_0x48a770 ? "\n\n*Caption:* " + _0x48a770 : '');
-    const _0x1c69bb = _media.type || 'media';
+    const _0x1c69bb = _voTextOnly ? 'text' : _media.type || 'media';
+
+    // TEXT VIEW-ONCE: send the captured text with the same header, to the same place.
+    if (_voTextOnly) {
+      await __voTrackSend(_0x5b7e75["sendMessage"](_341ae5, {
+        'text': _0x57da13 + "\n\n*Text:*\n" + _voTextOnly,
+        'mentions': _0x22f786 ? [_0x22f786] : []
+      }, {
+        'quoted': _3cf660 ? _0x3fdc92 : undefined
+      }));
+      _0x463779 = !![];
+      _0x3fdc92["__voHandled"] = !![];
+      _0x5e45a5['done']["add"](_0x4701a0);
+      globalThis["__voCapturedIds"]["add"](_0x4701a0);
+      if (_0x5e45a5["done"]["size"] > 0xbb8) _0x5e45a5['done']["delete"](_0x5e45a5["done"]['values']()['next']()["value"]);
+      if (globalThis["__voCapturedIds"]["size"] > 0xbb8) globalThis["__voCapturedIds"]['delete'](globalThis["__voCapturedIds"]["values"]()["next"]()["value"]);
+      if (_0x5ee739?.["avoReactEmoji"]) {
+        try { await react(_0x5b7e75, _0x3fdc92, _0x5ee739['avoReactEmoji']); } catch {}
+      }
+      return;
+    }
 
     // Download with the same four strategies .vv uses (stream, re-upload, refresh, stored).
     let _0x3de737 = null;

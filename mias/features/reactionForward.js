@@ -573,6 +573,10 @@ export function installReactionForwarder(sock, options = {}) {
         if (!knownViewOnce) {
           try { knownViewOnce = Boolean(vv.lookupStoredViewOnceMedia?.(targetKey.id, targetKey.remoteJid)?.fromArrival); } catch {}
         }
+        // TEXT VIEW-ONCE: a view-once text (flagged text, or one saved when it arrived).
+        if (!knownViewOnce) {
+          try { knownViewOnce = Boolean(vv.resolveViewOnceText?.(cached.message) || vv.lookupStoredViewOnceText?.(targetKey.id, targetKey.remoteJid)); } catch {}
+        }
         if (!knownViewOnce) return; // known normal message → ignore silently
         quoted = isViewOnce(cached.message) ? cached.message : { viewOnceMessageV2: { message: cached.message } };
       }
