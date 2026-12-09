@@ -12231,9 +12231,9 @@ const __GROUP_ADMIN_CHAT_CMDS = new Set(["pin", "unpin", "del"]);
 // matter what its own ownerOnly flag says. Exceptions: PIN, UNPIN and DEL also work for
 // group admins, but only inside a group. Sudo users count as owner; a command granted to
 // someone with the grant feature still works for them.
-const __WA_OWNER_CMDS = new Set(["archive", "unarchive", "block", "unblock", "blocklist", "blocked", "channelstatus", "cstatus", "cleanlast", "clearlast", "clear", "clearchat", "del", "forward", "fwd", "ison", "mute", "mutechat", "unmute", "unmutechat", "pin", "pinmsg", "unpin", "unpinmsg", "pinchat", "unpinchat", "scstatus", "schedulestatus", "setstatus", "post", "reshare", "repost", "restatus", "sharestatus", "rstatus", "star", "starmsg", "unstar", "unstarmsg"]);
+const __WA_OWNER_CMDS = new Set(["createchannel", "cch", "createch", "setchannelpp", "setchpp", "scpp", "fulldpchannel", "fulldpch", "fdc", "archive", "unarchive", "block", "unblock", "blocklist", "blocked", "channelstatus", "cstatus", "cleanlast", "clearlast", "clear", "clearchat", "del", "forward", "fwd", "ison", "mute", "mutechat", "unmute", "unmutechat", "pin", "pinmsg", "unpin", "unpinmsg", "pinchat", "unpinchat", "scstatus", "schedulestatus", "setstatus", "post", "reshare", "repost", "restatus", "sharestatus", "rstatus", "star", "starmsg", "unstar", "unstarmsg"]);
 const __WA_GROUP_ADMIN_ALIASES = { "pin": "pin", "pinmsg": "pin", "unpin": "unpin", "unpinmsg": "unpin", "del": "del" };
-const __WA_MENU_ROOTS = ["archive", "unarchive", "block", "unblock", "blocklist", "channelstatus", "cleanlast", "clear", "del", "forward", "ison", "mute", "unmute", "pin", "unpin", "pinchat", "unpinchat", "scstatus", "setstatus", "reshare", "star", "unstar"];
+const __WA_MENU_ROOTS = ["createchannel", "setchannelpp", "fulldpchannel", "archive", "unarchive", "block", "unblock", "blocklist", "channelstatus", "cleanlast", "clear", "del", "forward", "ison", "mute", "unmute", "pin", "unpin", "pinchat", "unpinchat", "scstatus", "setstatus", "reshare", "star", "unstar"];
 // Returns null (not a WHATSAPP menu command), 'owner' or 'group-admin'.
 function __miasWaCmdPolicy(_name, _entry) {
   const _names = [];
@@ -13334,7 +13334,7 @@ const MENU_CATEGORIES = [{
 }, {
   'name': 'SETTINGS',
   'emoji': '⚙️',
-  'cmds': ["getprivacy", 'setprivacy', "setpp", "setpfp", "setbotpic", "botpic", "setbio", 'setabout', 'setname', 'setbotname', "fulldp", "setting", "settings", "config2"]
+  'cmds': ["privacy", "disappear", "getprivacy", 'setprivacy', "setpp", "setpfp", "setbotpic", "botpic", "setbio", 'setabout', 'setname', 'setbotname', "fulldp", "setting", "settings", "config2"]
 }, {
   'name': "STALK",
   'emoji': "🕵️",
@@ -13358,7 +13358,7 @@ const MENU_CATEGORIES = [{
 }, {
   'name': "WHATSAPP",
   'emoji': '📱',
-  'cmds': ["scstatus", "setstatus", "reshare", "unsend", "forward", "block", 'unblock', "blockall", "channelstatus", "clear", "pinchat", 'unpinchat', "mute", "unmute", "unmutechat", "cleanlast", "pin", "unpin", "star", "unstar", "archive", "unarchive", "del", "channel", "channelinfo", "channelreact", 'channelreactlink', "channelstats", "channelupdate", "chinfo", "chnInfo", "chnreact", 'creact', "creactchannel", 'cupdate', "reactchannel"]
+  'cmds': ["scstatus", "setstatus", "reshare", "createchannel", "setchannelpp", "fulldpchannel", "unsend", "forward", "block", 'unblock', "blockall", "channelstatus", "clear", "pinchat", 'unpinchat', "mute", "unmute", "unmutechat", "cleanlast", "pin", "unpin", "star", "unstar", "archive", "unarchive", "del", "channel", "channelinfo", "channelreact", 'channelreactlink', "channelstats", "channelupdate", "chinfo", "chnInfo", "chnreact", 'creact', "creactchannel", 'cupdate', "reactchannel"]
 }];
 MENU_CATEGORIES["splice"](0x0, MENU_CATEGORIES['length'], ...MENU_CATEGORIES['filter'](({
   name: _0x41380e
@@ -51152,6 +51152,320 @@ if (typeof __miasApplyDynamicOwnerName === 'function') {
     _ge['__gcWrapped'] = !![];
     commands["set"](_gcn, _ge);
   }
+  // ── Owner-only: channels, privacy and disappearing messages ─────────────────────────────
+  // .createchannel (cch, createch)   .setchannelpp (setchpp, scpp)   .fulldpchannel (fulldpch, fdc)
+  // .privacy                         .disappear
+  // Strictly the bot owner (the paired number or OWNER_NUMBER/OWNER_JID); reactions 🌀 working, ✅ done, ❌ failed.
+  const __ocP = () => CONFIG["PREFIX"];
+  const __ocIsOwner = (_msg) => {
+    try {
+      if (_msg?.["key"]?.["fromMe"] === true) return true;
+      const _s = getSender(_msg);
+      return !!_s && isOwner(_s) === true;
+    } catch {
+      return false;
+    }
+  };
+  const __ocReact = async (_sock, _msg, _e) => { try { await react(_sock, _msg, _e); } catch {} };
+  const __ocFail = async (_sock, _msg, _t) => { await __ocReact(_sock, _msg, '❌'); await sendReply(_sock, _msg, _t); };
+  const __ocOk = async (_sock, _msg, _t) => { await __ocReact(_sock, _msg, '✅'); await sendReply(_sock, _msg, _t); };
+  const __ocOwnerGate = async (_sock, _msg) => {
+    if (__ocIsOwner(_msg)) return true;
+    await __ocFail(_sock, _msg, "🔒 *Owner only.* Only the bot owner can use this command.");
+    return false;
+  };
+  const __ocErr = (_e) => {
+    const _m = String(_e?.["message"] || _e || "unknown error");
+    if (/not-authorized|forbidden|\b401\b|\b403\b/i.test(_m)) return "WhatsApp refused it (not allowed for this account).";
+    if (/timed? ?out|\b408\b/i.test(_m)) return "WhatsApp did not answer in time, try again.";
+    if (/rate|\b429\b/i.test(_m)) return "WhatsApp is rate-limiting the bot, wait a few minutes and try again.";
+    return _m.slice(0, 200);
+  };
+  const __ocTimeout = (_p, _ms, _label) => {
+    let _t;
+    return Promise.race([Promise.resolve().then(() => _p), new Promise((_, _rej) => {
+      _t = setTimeout(() => _rej(new Error(_label + " timed out after " + Math.round(_ms / 1000) + " seconds")), _ms);
+      _t["unref"]?.();
+    })]).finally(() => clearTimeout(_t));
+  };
+
+  // ── Channels ──
+  const __ocChannelLink = /(?:https?:\/\/)?(?:www\.)?whatsapp\.com\/channel\/([A-Za-z0-9_-]+)/i;
+  const __ocIsChannelRef = (_a) => __ocChannelLink.test(String(_a || '')) || /^\d{6,}@newsletter$/i.test(String(_a || '').trim());
+  const __ocChannelName = (_meta) => _meta?.["name"] || _meta?.["thread_metadata"]?.["name"]?.["text"] || _meta?.["threadMetadata"]?.["name"]?.["text"] || '';
+  const __ocRoleOf = (_n) => String(_n?.["viewer_metadata"]?.["role"] || _n?.["viewerMetadata"]?.["role"] || _n?.["role"] || '').toUpperCase();
+  // The channel to change: a link / invite code / ...@newsletter in the args, else the channel made with
+  // .createchannel since the bot started, else the only channel this account owns.
+  const __ocResolveChannel = async (_sock, _args) => {
+    const _raw = (_args || []).find(__ocIsChannelRef);
+    if (_raw) {
+      const _s = String(_raw).trim();
+      if (/@newsletter$/i.test(_s)) {
+        let _meta = null;
+        try { _meta = await __ocTimeout(_sock["newsletterMetadata"]("jid", _s), 20000, "Channel lookup"); } catch {}
+        return { jid: _s, name: __ocChannelName(_meta) };
+      }
+      const _code = (__ocChannelLink.exec(_s) || [])[1];
+      let _meta;
+      try {
+        _meta = await __ocTimeout(_sock["newsletterMetadata"]("invite", _code), 20000, "Channel lookup");
+      } catch (_e) {
+        throw new Error("Could not open that channel link (" + __ocErr(_e) + ").");
+      }
+      if (!_meta?.["id"]) throw new Error("That channel link is invalid or the channel no longer exists.");
+      return { jid: _meta["id"], name: __ocChannelName(_meta) };
+    }
+    const _last = globalThis["__miasLastCreatedChannel"];
+    if (_last?.["jid"]) return _last;
+    let _list = null;
+    try { _list = await __ocTimeout(_sock["newsletterSubscribed"](), 20000, "Channel list"); } catch {}
+    const _arr = Array.isArray(_list) ? _list : Array.isArray(_list?.["newsletters"]) ? _list["newsletters"] : Array.isArray(_list?.["result"]) ? _list["result"] : [];
+    const _owned = _arr.filter((_n) => __ocRoleOf(_n) === "OWNER" && _n?.["id"]);
+    if (_owned.length === 1) return { jid: _owned[0]["id"], name: __ocChannelName(_owned[0]) };
+    if (_owned.length > 1) throw new Error("You own " + _owned.length + " channels, add the channel link so I know which one.");
+    return null;
+  };
+  // The image: a replied/sent image or a direct image link (channel links are never fetched as images).
+  const __ocImage = async (_sock, _msg, _args) => {
+    const _imgArgs = (_args || []).filter((_a) => !__ocIsChannelRef(_a));
+    return _0x534917(_sock, _msg, _imgArgs);
+  };
+
+  const __ocCreateChannel = async (_sock, _msg, _args) => {
+    if (!(await __ocOwnerGate(_sock, _msg))) return;
+    const _input = (_args || []).join(' ').trim();
+    const _usage = "Usage: *" + __ocP() + "createchannel <name> | <description (optional)>*";
+    const _cut = _input.indexOf('|');
+    const _name = (_cut >= 0 ? _input.slice(0, _cut) : _input).trim();
+    const _desc = _cut >= 0 ? _input.slice(_cut + 1).trim() : '';
+    if (!_name) return __ocFail(_sock, _msg, _usage);
+    if (_name.length > 100) return __ocFail(_sock, _msg, "❌ Channel name is too long (max 100 characters).");
+    if (typeof _sock?.["newsletterCreate"] !== "function") return __ocFail(_sock, _msg, "❌ This WhatsApp library cannot create channels.");
+    await __ocReact(_sock, _msg, '🌀');
+    try {
+      const _ch = await __ocTimeout(_sock["newsletterCreate"](_name, _desc || null), 30000, "Channel creation");
+      if (!_ch?.["id"]) throw new Error("WhatsApp did not return the new channel.");
+      globalThis["__miasLastCreatedChannel"] = { jid: _ch["id"], name: _ch["name"] || _name };
+      const _link = _ch["invite"] ? " — https://whatsapp.com/channel/" + _ch["invite"] : '';
+      await __ocOk(_sock, _msg, "✅ Channel *" + (_ch["name"] || _name) + "* created" + _link);
+    } catch (_e) {
+      console["error"]("[createchannel]", _e?.["message"] || _e);
+      await __ocFail(_sock, _msg, "❌ Could not create the channel: " + __ocErr(_e));
+    }
+  };
+
+  const __ocChannelPic = (_full) => async (_sock, _msg, _args) => {
+    if (!(await __ocOwnerGate(_sock, _msg))) return;
+    const _cmd = _full ? "fulldpchannel" : "setchannelpp";
+    const _usage = "Usage: reply to an image with *" + __ocP() + _cmd + " <channel link>* (link optional if you own one channel)";
+    await __ocReact(_sock, _msg, '🌀');
+    let _img;
+    try {
+      _img = await __ocImage(_sock, _msg, _args);
+    } catch (_e) {
+      return __ocFail(_sock, _msg, "❌ Could not get the image: " + __ocErr(_e));
+    }
+    if (!Buffer.isBuffer(_img) || _img.length === 0) return __ocFail(_sock, _msg, _usage);
+    let _ch;
+    try {
+      _ch = await __ocResolveChannel(_sock, _args);
+    } catch (_e) {
+      return __ocFail(_sock, _msg, "❌ " + __ocErr(_e));
+    }
+    if (!_ch) return __ocFail(_sock, _msg, _usage);
+    try {
+      if (_full) {
+        // Same logic as .fulldp: the whole image, no crop, no borders, fitted inside 720×720.
+        const _buf = await __miasFullDpBuffer(_img);
+        if (!Buffer.isBuffer(_buf) || _buf.length === 0) throw new Error("Could not prepare the full picture.");
+        await __ocTimeout(_sock["newsletterUpdate"](_ch.jid, { 'picture': _buf.toString("base64") }), 30000, "Channel picture upload");
+      } else {
+        await __ocTimeout(_sock["newsletterUpdatePicture"](_ch.jid, _img), 30000, "Channel picture upload");
+      }
+      const _nm = _ch.name ? " *" + _ch.name + "*" : '';
+      await __ocOk(_sock, _msg, _full ? "✅ Full channel DP updated" + _nm : "✅ Channel picture updated" + _nm);
+    } catch (_e) {
+      console["error"]("[" + _cmd + "]", _e?.["message"] || _e);
+      await __ocFail(_sock, _msg, "❌ Could not update the channel picture: " + __ocErr(_e) + " (the bot must own or admin the channel)");
+    }
+  };
+
+  // ── Privacy ──
+  const __ocPrivacy = {
+    lastseen: { cat: "last", fn: "updateLastSeenPrivacy", label: "Last seen", values: { everyone: "all", contacts: "contacts", except: "contact_blacklist", nobody: "none" } },
+    online: { cat: "online", fn: "updateOnlinePrivacy", label: "Online", values: { everyone: "all", same: "match_last_seen" } },
+    pp: { cat: "profile", fn: "updateProfilePicturePrivacy", label: "Profile photo", values: { everyone: "all", contacts: "contacts", except: "contact_blacklist", nobody: "none" } },
+    about: { cat: "status", fn: "updateStatusPrivacy", label: "About", values: { everyone: "all", contacts: "contacts", except: "contact_blacklist", nobody: "none" } },
+    read: { cat: "readreceipts", fn: "updateReadReceiptsPrivacy", label: "Read receipts", values: { on: "all", off: "none" } },
+    groups: { cat: "groupadd", fn: "updateGroupsAddPrivacy", label: "Groups (who can add)", values: { everyone: "all", contacts: "contacts", except: "contact_blacklist" } },
+    calls: { cat: "calladd", fn: "updateCallPrivacy", label: "Calls", values: { everyone: "all", known: "known" } },
+  };
+  const __ocPrivacyAlias = { lastseen: "lastseen", last: "lastseen", ls: "lastseen", seen: "lastseen", online: "online", pp: "pp", dp: "pp", pfp: "pp", profile: "pp", photo: "pp", about: "about", bio: "about", read: "read", readreceipts: "read", receipts: "read", bluetick: "read", blueticks: "read", groups: "groups", group: "groups", groupadd: "groups", calls: "calls", call: "calls" };
+  const __ocValueAlias = { all: "everyone", everybody: "everyone", everyone: "everyone", contact: "contacts", contacts: "contacts", mycontacts: "contacts", except: "except", none: "nobody", nobody: "nobody", noone: "nobody", same: "same", matchlastseen: "same", known: "known", on: "on", off: "off" };
+  const __ocValueLabel = { all: "Everyone", contacts: "My contacts", contact_blacklist: "My contacts except…", none: "Nobody", match_last_seen: "Same as last seen", known: "Known contacts" };
+  const __ocPrivacyUsage = () => {
+    const p = __ocP();
+    return "🔐 *Privacy* — change who sees your info:\n"
+      + "*" + p + "privacy lastseen* everyone | contacts | except | nobody\n"
+      + "*" + p + "privacy online* everyone | same (same as last seen)\n"
+      + "*" + p + "privacy pp* / *about* everyone | contacts | except | nobody\n"
+      + "*" + p + "privacy read* on | off (blue ticks)\n"
+      + "*" + p + "privacy groups* everyone | contacts | except (who can add you)\n"
+      + "*" + p + "privacy calls* everyone | known\n"
+      + "_Example: " + p + "privacy lastseen nobody · " + p + "privacy alone shows your current settings_";
+  };
+  const __ocPrivacyCmd = async (_sock, _msg, _args) => {
+    if (!(await __ocOwnerGate(_sock, _msg))) return;
+    const _a = (_args || []).map((_x) => String(_x).toLowerCase().replace(/[\s_-]+/g, '')).filter(Boolean);
+    if (!_a.length) {
+      await __ocReact(_sock, _msg, '🌀');
+      let _cur = null;
+      try { _cur = await __ocTimeout(_sock["fetchPrivacySettings"](true), 20000, "Privacy read"); } catch (_e) {
+        return __ocFail(_sock, _msg, "❌ Could not read your privacy settings: " + __ocErr(_e) + "\n\n" + __ocPrivacyUsage());
+      }
+      const _lines = Object.values(__ocPrivacy).map((_s) => "• " + _s.label + ": *" + (_s.cat === "readreceipts" ? (_cur?.[_s.cat] === "all" ? "On" : _cur?.[_s.cat] === "none" ? "Off" : "unknown") : (__ocValueLabel[_cur?.[_s.cat]] || _cur?.[_s.cat] || "unknown")) + "*");
+      return __ocOk(_sock, _msg, "🔐 *Your privacy now*\n" + _lines.join("\n") + "\n\n" + __ocPrivacyUsage());
+    }
+    const _key = __ocPrivacyAlias[_a[0]];
+    if (!_key) return __ocFail(_sock, _msg, "❌ Unknown privacy setting \"" + _args[0] + "\".\n\n" + __ocPrivacyUsage());
+    const _set = __ocPrivacy[_key];
+    const _choices = Object.keys(_set.values).join(" | ");
+    if (!_a[1]) return __ocFail(_sock, _msg, "❌ Say what to set it to: *" + __ocP() + "privacy " + _key + "* " + _choices);
+    const _vk = __ocValueAlias[_a[1]] || _a[1];
+    const _value = _set.values[_vk];
+    if (!_value) return __ocFail(_sock, _msg, "❌ \"" + _args[1] + "\" is not valid for " + _set.label + ". Use: " + _choices);
+    if (typeof _sock?.[_set.fn] !== "function") return __ocFail(_sock, _msg, "❌ This WhatsApp library cannot change " + _set.label + ".");
+    await __ocReact(_sock, _msg, '🌀');
+    try {
+      await __ocTimeout(_sock[_set.fn](_value), 20000, "Privacy update");
+      try { await _sock["fetchPrivacySettings"]?.(true); } catch {}
+      const _shown = _set.cat === "readreceipts" ? (_value === "all" ? "On" : "Off") : __ocValueLabel[_value] || _value;
+      await __ocOk(_sock, _msg, "✅ " + _set.label + " privacy set to *" + _shown + "*");
+    } catch (_e) {
+      console["error"]("[privacy]", _e?.["message"] || _e);
+      const _hint = _value === "contact_blacklist" ? " (pick the excluded contacts once on your phone, then try again)" : '';
+      await __ocFail(_sock, _msg, "❌ Could not change " + _set.label + " privacy: " + __ocErr(_e) + _hint);
+    }
+  };
+
+  // ── Disappearing messages ──
+  const __ocDurations = { off: 0, '0': 0, '24h': 86400, '1d': 86400, '7d': 604800, '1w': 604800, '90d': 7776000, '3m': 7776000 };
+  const __ocDurLabel = (_s) => _s === 0 ? "off" : _s === 86400 ? "24 hours" : _s === 604800 ? "7 days" : "90 days";
+  const __ocDisappearUsage = () => {
+    const p = __ocP();
+    return "*" + p + "disappear <off|24h|7d|90d>* — in someone's DM (or a group) sets that chat's disappearing messages\n"
+      + "*" + p + "disappear all <off|24h|7d|90d>* — sets it for every saved contact's DM and as the default for all new chats\n"
+      + "_Example: " + p + "disappear 7d · " + p + "disappear all off_";
+  };
+  const __ocSetChatTimer = async (_sock, _jid, _secs) => {
+    if (String(_jid).endsWith("@g.us") && typeof _sock["groupToggleEphemeral"] === "function") {
+      try {
+        await __ocTimeout(_sock["groupToggleEphemeral"](_jid, _secs), 20000, "Disappearing messages update");
+        return;
+      } catch (_ge) {
+        if (/not-authorized|forbidden|\b401\b|\b403\b/i.test(String(_ge?.["message"] || _ge))) throw new Error("only group admins can change this here, make the bot an admin.");
+        throw _ge;
+      }
+    }
+    await __ocTimeout(_sock["sendMessage"](_jid, { 'disappearingMessagesInChat': _secs }), 20000, "Disappearing messages update");
+  };
+  let __ocDisappearAllRunning = false;
+  const __ocDisappearCmd = async (_sock, _msg, _args) => {
+    if (!(await __ocOwnerGate(_sock, _msg))) return;
+    const _a = (_args || []).map((_x) => String(_x).toLowerCase().trim()).filter(Boolean);
+    const _all = _a[0] === "all";
+    const _dk = _all ? _a[1] : _a[0];
+    if (!_dk || !(_dk in __ocDurations) || _a.length > (_all ? 2 : 1)) return __ocFail(_sock, _msg, __ocDisappearUsage());
+    const _secs = __ocDurations[_dk];
+    const _jid = _msg?.["key"]?.["remoteJid"] || '';
+    if (!_all) {
+      if (!_jid || _jid === "status@broadcast" || _jid.endsWith("@newsletter")) return __ocFail(_sock, _msg, "❌ Use it inside the DM or group you want to change, or use *" + __ocP() + "disappear all <time>*.");
+      await __ocReact(_sock, _msg, '🌀');
+      try {
+        await __ocSetChatTimer(_sock, _jid, _secs);
+        return __ocOk(_sock, _msg, _secs ? "✅ Disappearing messages set to *" + __ocDurLabel(_secs) + "* in this chat" : "✅ Disappearing messages turned *off* in this chat");
+      } catch (_e) {
+        console["error"]("[disappear]", _e?.["message"] || _e);
+        return __ocFail(_sock, _msg, "❌ Could not change disappearing messages: " + __ocErr(_e));
+      }
+    }
+    if (__ocDisappearAllRunning) return __ocFail(_sock, _msg, "❌ A *disappear all* is already running, wait for it to finish.");
+    __ocDisappearAllRunning = true;
+    await __ocReact(_sock, _msg, '🌀');
+    try {
+      // 1. Default timer for every new chat (WhatsApp's own "Default message timer").
+      let _defaultOk = false;
+      let _defaultErr = '';
+      if (typeof _sock["updateDefaultDisappearingMode"] === "function") {
+        try { await __ocTimeout(_sock["updateDefaultDisappearingMode"](_secs), 20000, "Default timer update"); _defaultOk = true; } catch (_e) { _defaultErr = __ocErr(_e); }
+      } else _defaultErr = "not supported by this WhatsApp library";
+      // 2. Every saved contact's DM (one phone-number chat per contact, never the bot's own number).
+      const _api = await import("./lib/eplugins/messageApi.js");
+      if (_api.addressBookIsStale(_sock)) {
+        try { await _api.syncFullAddressBook(_sock); } catch {}
+      }
+      const _selfNum = String(_sock?.["user"]?.["id"] || '').split('@')[0].split(':')[0];
+      const _targets = new Set();
+      for (const _j of _api.savedContactsOf(_sock)) {
+        let _pn = String(_j || '');
+        if (_pn.endsWith("@lid")) {
+          try { const _r = toStandardJid(resolveLid(_pn)); if (String(_r || '').endsWith("@s.whatsapp.net")) _pn = _r; } catch {}
+        }
+        if (!_pn.endsWith("@s.whatsapp.net") && !_pn.endsWith("@lid")) continue;
+        if (_pn.split('@')[0].split(':')[0] === _selfNum) continue;
+        _targets.add(_pn.replace(/:\d+(?=@)/, ''));
+      }
+      // A contact known both as @lid and phone number counts once (phone number kept).
+      const _pnNums = new Set([..._targets].filter((_t) => _t.endsWith("@s.whatsapp.net")).map((_t) => _t.split('@')[0]));
+      const _list = [..._targets].filter((_t) => !(_t.endsWith("@lid") && (() => { try { return _pnNums.has(String(toStandardJid(resolveLid(_t)) || '').split('@')[0]); } catch { return false; } })()));
+      if (!_defaultOk && !_list.length) {
+        return __ocFail(_sock, _msg, "❌ Could not change disappearing messages: default timer failed (" + _defaultErr + ") and no saved contacts were found.");
+      }
+      let _done = 0;
+      let _failed = 0;
+      let _lastErr = '';
+      for (const _t of _list) {
+        try { await __ocSetChatTimer(_sock, _t, _secs); _done++; } catch (_e) { _failed++; _lastErr = __ocErr(_e); }
+        await new Promise((_r) => setTimeout(_r, 600));
+      }
+      const _what = _secs ? "set to *" + __ocDurLabel(_secs) + "*" : "turned *off*";
+      const _defTxt = _defaultOk ? "default for new chats" : "default for new chats failed (" + _defaultErr + ")";
+      const _txt = "Disappearing messages " + _what + ": " + _done + "/" + _list.length + " contacts, " + _defTxt + (_failed ? " — " + _failed + " failed (" + _lastErr + ")" : '');
+      if (_done === 0 && !_defaultOk) return __ocFail(_sock, _msg, "❌ " + _txt);
+      return (_failed || !_defaultOk) ? __ocFail(_sock, _msg, "⚠️ " + _txt) : __ocOk(_sock, _msg, "✅ " + _txt);
+    } catch (_e) {
+      console["error"]("[disappear all]", _e?.["message"] || _e);
+      return __ocFail(_sock, _msg, "❌ Could not change disappearing messages for all: " + __ocErr(_e));
+    } finally {
+      __ocDisappearAllRunning = false;
+    }
+  };
+
+  cmd(["createchannel", "cch", "createch"], {
+    'desc': "Create a WhatsApp channel — " + __ocP() + "createchannel <name> | <description>",
+    'category': "WHATSAPP",
+    'ownerOnly': true
+  }, __ocCreateChannel);
+  cmd(["setchannelpp", "setchpp", "scpp"], {
+    'desc': "Set a channel picture — reply to an image: " + __ocP() + "setchannelpp <channel link>",
+    'category': "WHATSAPP",
+    'ownerOnly': true
+  }, __ocChannelPic(false));
+  cmd(["fulldpchannel", "fulldpch", "fdc"], {
+    'desc': "Set a full channel picture (no crop, like fulldp) — reply to an image: " + __ocP() + "fulldpchannel <channel link>",
+    'category': "WHATSAPP",
+    'ownerOnly': true
+  }, __ocChannelPic(true));
+  cmd(["privacy"], {
+    'desc': "See or change last seen, online, profile photo, about, read receipts, groups and calls privacy",
+    'category': "SETTINGS",
+    'ownerOnly': true
+  }, __ocPrivacyCmd);
+  cmd(["disappear"], {
+    'desc': "Disappearing messages for this chat or all contacts — " + __ocP() + "disappear [all] <off|24h|7d|90d>",
+    'category': "SETTINGS",
+    'ownerOnly': true
+  }, __ocDisappearCmd);
   for (const _0x83cb39 of ['setpp', 'setpfp', "setbotpic", 'botpic']) {
     const _0x3d5cf9 = commands["get"](_0x83cb39) || {
       'desc': "Set bot profile pic",
