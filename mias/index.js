@@ -982,6 +982,16 @@ if (typeof makeWASocket === "function") {
   } = __preciousRequire('./lib/videoDiskSend.cjs');
   makeWASocket = _0x371fc9 => __installVideoDiskSend(__baileysMakeWASocket(_0x371fc9));
 }
+// Channel commands: read WhatsApp's channel replies (JSON or binary) without relying on a
+// node_modules patch. See lib/channelMex.cjs.
+const __miasEnsureChannelMex = (_s) => {
+  try { return __preciousRequire('../lib/channelMex.cjs').ensureChannelMex(_s); } catch (_e) { return _s; }
+};
+globalThis.__miasEnsureChannelMex = __miasEnsureChannelMex;
+if (typeof makeWASocket === "function") {
+  const __mexMakeWASocket = makeWASocket;
+  makeWASocket = _0xmexcfg => __miasEnsureChannelMex(__mexMakeWASocket(_0xmexcfg));
+}
 const getBaileysDevice = typeof Baileys["getDevice"] === "function" ? Baileys["getDevice"] : null;
 const isNewsletterJid = _0xfa431e => {
   if (typeof Baileys['isJidNewsletter'] === "function") {
@@ -15070,6 +15080,7 @@ cmd(["forward", "fwd"], {
         }
       }
     } else if (_0x40912b["endsWith"]("@newsletter")) {
+      __miasEnsureChannelMex(_0x4bb398);
       const _chMeta = _destinationMeta || (typeof _0x4bb398["newsletterMetadata"] === 'function' ? await _0x4bb398["newsletterMetadata"]('jid', _0x40912b).catch(() => null) : null);
       // WhatsApp reports the role in lower case ("admin", "owner"); the old upper-case check
       // told channel admins they were not in the channel.
@@ -36678,6 +36689,7 @@ try {
         const _joinTarget = joinTargetParser.parseJoinTarget(_0x34a19b);
         if (_joinTarget.kind === 'channel') {
           let _chMeta = null;
+          __miasEnsureChannelMex(_0x26c589);
           try { _chMeta = await _0x26c589["newsletterMetadata"]('invite', _joinTarget.code); } catch {}
           const _chJid = _chMeta?.id || _chMeta?.jid;
           if (!_chJid) {
@@ -51170,6 +51182,7 @@ if (typeof __miasApplyDynamicOwnerName === 'function') {
   const __ocFail = async (_sock, _msg, _t) => { await __ocReact(_sock, _msg, '❌'); await sendReply(_sock, _msg, _t); };
   const __ocOk = async (_sock, _msg, _t) => { await __ocReact(_sock, _msg, '✅'); await sendReply(_sock, _msg, _t); };
   const __ocOwnerGate = async (_sock, _msg) => {
+    __miasEnsureChannelMex(_sock);
     if (__ocIsOwner(_msg)) return true;
     await __ocFail(_sock, _msg, "🔒 *Owner only.* Only the bot owner can use this command.");
     return false;
@@ -62672,9 +62685,11 @@ try {
   }
   async function _0xb2231f(_0x253021, _0x3a162f) {
     try {
+      __miasEnsureChannelMex(_0x253021);
       return await _0x253021["newsletterMetadata"]('invite', _0x3a162f["code"]);
     } catch {}
     try {
+      __miasEnsureChannelMex(_0x253021);
       return await _0x253021["newsletterMetadata"]("jid", _0x3a162f["jid"]);
     } catch {}
     return null;
@@ -62824,6 +62839,7 @@ try {
         _explicitTargetProvided = true;
         _text = _text.replace(_link[0], '').trim();
         let _meta = await _0xb2231f(sock, {'code': _link[1], 'jid': _link[1] + "@newsletter"});
+        __miasEnsureChannelMex(sock);
         if (!_meta && typeof sock["newsletterSubscribed"] === 'function') {
           try {
             const _sub = await sock["newsletterSubscribed"]();
