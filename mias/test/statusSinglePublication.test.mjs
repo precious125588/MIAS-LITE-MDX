@@ -14,7 +14,7 @@ import {
   buildStatusAudience, publishStatus, StatusPostError, _resetAddressBooksForTests,
   estimateStatusStanzaBytes, checkStatusFrameBudget, installStatusFrameGuard, uniqueStatusRecipients,
   statusSendWait, statusPrewarmBudget, NOISE_FRAME_MAX_BYTES, describeStatusError,
-  prewarmStatusRecipients, statusCacheTtlMs,
+  prewarmStatusRecipients, statusCacheTtlMs, repairDeviceListCache,
   prepareStatusMedia, sweepStaleStatusTemp, _resetStatusTempSweepForTests, STATUS_TEMP_ROOT,
 } from "../lib/eplugins/messageApi.js";
 import * as miasState from "../lib/eplugins/miasState.js";
@@ -553,4 +553,139 @@ test("no application-level status batching remains in the code", () => {
     assert.equal(index.includes(name), false, `index.js still has ${name}`);
   }
   assert.equal((api.match(/sock\.sendMessage\(STATUS_JID/g) || []).length, 1, "one status send call in publishStatus");
+});
+
+// ---- Baileys device-list cache, batched session reads, one PN->LID mapping pass ----
+
+test("Baileys device-list cache: the fork writes { key, value }, its own cache reads `val`; once repaired, entries are stored and read back", async () => {
+  const sendSrc = fs.readFileSync(new URL(import.meta.resolve("@whiskeysockets/baileys/lib/Socket/messages-send.js")), "utf8");
+  assert.match(sendSrc, /userDevicesCache\.mset\(Object\.entries\(deviceMap\)\.map\(\(\[key, value\]\) => \(\{ key, value \}\)\)\)/, "the installed fork's write shape");
+  assert.match(sendSrc, /mgetDevices\?\.\[user\]/, "the fork reads devices back by user from mget");
+  const { createCache } = await import("@whiskeysockets/baileys/lib/Addon/index.js");
+  const devices = [{ user: "1", device: 0, jid: "1@lid" }, { user: "1", device: 2, jid: "1:2@lid" }];
+  // root cause: the fork's default cache, written the way the fork writes it, keeps nothing
+  const broken = createCache({ ttl: 300 });
+  await broken.mset([{ key: "1", value: devices }]);
+  assert.equal((await broken.mget(["1"]))?.["1"], undefined, "unrepaired: nothing is stored");
+  // repaired: same write, read back the way the fork reads it
+  const sock = { userDevicesCache: createCache({ ttl: 300 }) };
+  assert.equal(repairDeviceListCache(sock), true);
+  const msetAfterRepair = sock.userDevicesCache.mset;
+  assert.equal(repairDeviceListCache(sock), true, "idempotent");
+  assert.equal(sock.userDevicesCache.mset, msetAfterRepair, "not wrapped twice");
+  await sock.userDevicesCache.mset([{ key: "1", value: devices }, { key: "2", value: [] }]);
+  assert.deepEqual((await sock.userDevicesCache.mget(["1", "3"]))["1"], devices);
+  assert.deepEqual(await sock.userDevicesCache.get("1"), devices);
+  // a cache that reads `value` (node-cache style) keeps working
+  const stored = new Map();
+  const other = { userDevicesCache: { mset: (entries) => { for (const e of entries) stored.set(e.key, e.value); return true; } } };
+  repairDeviceListCache(other);
+  await other.userDevicesCache.mset([{ key: "9", value: devices }]);
+  assert.deepEqual(stored.get("9"), devices);
+  assert.equal(repairDeviceListCache({}), false, "a socket without the cache is left alone");
+});
+
+test("repeat post: device lists cached by the first post are reused, no second device lookup for anyone", { timeout: 60000 }, async () => {
+  const { createCache } = await import("@whiskeysockets/baileys/lib/Addon/index.js");
+  const f = fakeSock();
+  const cache = createCache({ ttl: 300 });
+  let looked = 0;
+  // getUSyncDevices as the fork does it: read the cache by user, look up the rest, write back { key, value }
+  f.sock.userDevicesCache = cache;
+  f.sock.getUSyncDevices = async (jids, useCache) => {
+    const users = jids.map((j) => j.split("@")[0]);
+    const hit = useCache ? (await cache.mget(users)) || {} : {};
+    const out = [];
+    const map = {};
+    for (const j of jids) {
+      const user = j.split("@")[0];
+      if (hit[user]) { out.push(...hit[user]); continue; }
+      looked++;
+      map[user] = Array.from({ length: devicesOf(j) }, (_, d) => ({ user, device: d, jid: j.replace("@", d ? `:${d}@` : "@") }));
+      out.push(...map[user]);
+    }
+    await cache.mset(Object.entries(map).map(([key, value]) => ({ key, value })));
+    return out;
+  };
+  const jids = audienceOf(2000);
+  const first = await prewarmStatusRecipients(f.sock, jids, 60000);
+  assert.equal(looked, 2000, "first post looks everyone up once");
+  const second = await prewarmStatusRecipients(f.sock, jids, 60000);
+  assert.equal(looked, 2000, "second post: every device list comes from the cache");
+  assert.equal(second.devices, first.devices);
+  assert.equal(second.resolvedUsers, 2000);
+});
+
+test("session check reads each part's stored sessions in one batch (LID address where mapped), then checks the same devices as before", { timeout: 60000 }, async () => {
+  const lidPairs = {};
+  for (let i = 0; i < 300; i += 3) lidPairs[pn(i)] = lid(i);
+  const f = fakeSock({ lidPairs });
+  const gets = [];
+  // Baileys' address format: "<user>" for phone numbers, "<user>_1" for LIDs, ".<device>"
+  f.sock.signalRepository.jidToSignalProtocolAddress = (jid) => {
+    const [left, server] = jid.split("@");
+    const [user, device = "0"] = left.split(":");
+    return `${user}${server === "lid" ? "_1" : ""}.${device}`;
+  };
+  // device-level LID lookup, like the fork (keeps the device)
+  f.sock.signalRepository.lidMapping.getLIDsForPNs = async (pns) => pns.map((p) => {
+    const [left] = p.split("@");
+    const [user, device] = left.split(":");
+    const l = lidPairs[`${user}@s.whatsapp.net`];
+    return l ? { pn: p, lid: l.replace("@", device ? `:${device}@` : "@") } : null;
+  }).filter(Boolean);
+  const readSoFar = new Set();
+  let checkedBeforeRead = 0;
+  f.sock.authState = { keys: { get: async (type, ids) => { gets.push({ type, ids }); for (const id of ids) readSoFar.add(id); return {}; } } };
+  const checked = [];
+  const addrOf = async (j) => {
+    const pairs = await f.sock.signalRepository.lidMapping.getLIDsForPNs([j]);
+    return f.sock.signalRepository.jidToSignalProtocolAddress(pairs[0]?.lid || j);
+  };
+  f.sock.assertSessions = async (jids) => {
+    checked.push(...jids);
+    for (const j of jids) if (!readSoFar.has(await addrOf(j))) checkedBeforeRead++;
+    return true;
+  };
+  const jids = audienceOf(300);
+  const prep = await prewarmStatusRecipients(f.sock, jids, 60000);
+  const devicesExpected = jids.reduce((n, j) => n + devicesOf(j), 0);
+  assert.equal(prep.devices, devicesExpected);
+  assert.equal(checked.length, devicesExpected, "every device checked once");
+  assert.equal(new Set(checked).size, devicesExpected);
+  assert.ok(gets.every((g) => g.type === "session"));
+  assert.equal(gets.reduce((n, g) => n + g.ids.length, 0), devicesExpected, "one stored-session read per device, batched");
+  assert.ok(gets.length <= Math.ceil(devicesExpected / 150) + 2, `batched reads (${gets.length} reads)`);
+  assert.equal(checkedBeforeRead, 0, "every device's stored session is read (in its part's batch) before it is checked");
+  const ids = new Set(gets.flatMap((g) => g.ids));
+  assert.ok(ids.has(`${lid(0).split("@")[0]}_1.0`), "mapped phone number read under its LID address");
+  assert.ok(ids.has(`${lid(0).split("@")[0]}_1.1`), "device kept on the LID address");
+  assert.ok(ids.has(`${pn(1).split("@")[0]}.0`), "unmapped phone number read under its own address");
+  // a failing read never blocks the session check
+  f.sock.authState.keys.get = async () => { throw new Error("disk"); };
+  f.sock.assertSessions = async (jids) => { checked.push(...jids); return true; };
+  checked.length = 0;
+  await prewarmStatusRecipients(f.sock, jids, 60000);
+  assert.equal(checked.length, devicesExpected);
+});
+
+test('"My contacts except": each mapped candidate is mapped to its LID once (not again for the final audience), same audience', async () => {
+  const contacts = savedContacts(1200);
+  const lidPairs = {};
+  for (let i = 0; i < 1200; i += 2) lidPairs[pn(i)] = lid(i);
+  const f = fakeSock({ privacy: [{ type: "blacklist", isDefault: true, users: [lid(4), pn(7)] }], contacts, lidPairs });
+  f.sock.user = { id: "123:4@s.whatsapp.net", lid: "555:4@lid" };
+  const asked = new Map();
+  const real = f.sock.signalRepository.lidMapping.getLIDsForPNs;
+  f.sock.signalRepository.lidMapping.getLIDsForPNs = async (pns) => { for (const p of pns) asked.set(p, (asked.get(p) || 0) + 1); return real(pns); };
+  const a = await buildStatusAudience(f.sock);
+  assert.equal(a.excluded, 2);
+  for (const j of [pn(4), lid(4), pn(7)]) assert.equal(a.jids.includes(j), false, j);
+  for (let i = 0; i < 1200; i += 2) if (i !== 4) assert.equal(asked.get(pn(i)), 1, `mapped contact ${i} looked up once`);
+  // everyone else is kept: mapped people by LID, unmapped by number, self last
+  const expected = [];
+  for (let i = 0; i < 1200; i++) if (i !== 4 && i !== 7) expected.push(lidPairs[pn(i)] || pn(i));
+  assert.deepEqual(new Set(a.jids.slice(0, -1)), new Set(expected));
+  assert.equal(a.recipients, 1198);
+  assert.equal(a.jids.at(-1), "555:4@lid".replace(":4", ""));
 });

@@ -793,13 +793,14 @@ export async function buildStatusAudience(sock, extra = []) {
 
   // "My contacts except...": drop everyone on the except list, whichever form (PN or LID) either side uses.
   let excludedCount = 0;
+  let candLids = null;
   if (privacy.type === "blacklist" && privacy.list.length) {
     const excluded = new Set(privacy.list);
     const listLids = await lidMapFor(sock, privacy.list);
     const listPns = await pnMapFor(sock, privacy.list);
     for (const v of listLids.values()) excluded.add(v);
     for (const v of listPns.values()) excluded.add(v);
-    const candLids = await lidMapFor(sock, [...candidates]);
+    candLids = await lidMapFor(sock, [...candidates]);
     // one person can be listed by phone number and by LID: count people, not IDs
     const excludedPeople = new Set();
     for (const j of [...candidates]) {
@@ -812,7 +813,16 @@ export async function buildStatusAudience(sock, extra = []) {
   }
 
   // Same person listed as PN and as LID: keep one entry. On a LID account, address everyone by LID where known.
-  const lidMap = await lidMapFor(sock, [...candidates, ...(self ? [self] : [])]);
+  // The except-list step above already mapped every candidate: reuse those pairs and look up only the ones
+  // it could not map (and the bot's own number), so a large audience is not mapped twice.
+  const lidMap = new Map();
+  const toMap = [];
+  for (const j of candidates) {
+    if (candLids?.has(j)) lidMap.set(j, candLids.get(j));
+    else toMap.push(j);
+  }
+  if (self) toMap.push(self);
+  for (const [k, v] of await lidMapFor(sock, toMap)) lidMap.set(k, v);
   const useLid = !!selfLid;
   const set = new Set();
   let mappedDupes = 0;
@@ -1342,6 +1352,56 @@ export function statusLateAckWindow(recipients) {
 }
 
 /**
+ * Baileys (this fork) saves each looked-up device list with userDevicesCache.mset([{ key, value }]), but its
+ * default cache (@itsliaaa/starforge) reads the entry's value from `val`, so nothing was ever stored: every
+ * send looked up every recipient's devices again, the second time inside the send lock. This passes each
+ * entry's value under both names, so the default cache stores it and a cache that reads `value` still works.
+ * Applied once per connection (idempotent); returns true when the cache is (already) repaired.
+ */
+export function repairDeviceListCache(sock) {
+  const cache = sock?.userDevicesCache;
+  if (!cache || typeof cache.mset !== "function") return false;
+  if (cache.__miasMsetShape) return true;
+  const original = cache.mset;
+  cache.mset = function msetWithVal(entries, ...rest) {
+    const fixed = Array.isArray(entries)
+      ? entries.map((e) => (e && typeof e === "object" && !("val" in e) && "value" in e ? { ...e, val: e.value } : e))
+      : entries;
+    return original.call(this, fixed, ...rest);
+  };
+  Object.defineProperty(cache, "__miasMsetShape", { value: true, enumerable: false });
+  return true;
+}
+
+/**
+ * Reads the stored encryption sessions of these devices in one batch, so the session check that follows finds
+ * them in Baileys' key cache instead of reading them from disk one device at a time. Only reads: sessions that
+ * do not exist are still set up by assertSessions exactly as before. Never throws.
+ */
+async function preloadStatusSessions(sock, deviceJids) {
+  const keys = sock?.authState?.keys;
+  const repo = sock?.signalRepository;
+  if (!deviceJids.length || typeof keys?.get !== "function" || typeof repo?.jidToSignalProtocolAddress !== "function") return 0;
+  try {
+    // Sessions of phone-number devices are stored under their LID when the mapping is known (as Baileys does).
+    const lidOf = new Map();
+    const pnDevices = deviceJids.filter((j) => j.endsWith("@s.whatsapp.net") || j.endsWith("@hosted"));
+    if (pnDevices.length && typeof repo.lidMapping?.getLIDsForPNs === "function") {
+      for (const pair of (await repo.lidMapping.getLIDsForPNs(pnDevices)) || []) if (pair?.pn && pair?.lid) lidOf.set(pair.pn, pair.lid);
+    }
+    const addresses = new Set();
+    for (const j of deviceJids) {
+      try { addresses.add(String(repo.jidToSignalProtocolAddress(lidOf.get(j) || j))); } catch {}
+    }
+    if (addresses.size) await keys.get("session", [...addresses]);
+    return addresses.size;
+  } catch (e) {
+    console.warn("[status] session preload skipped:", e?.message || e);
+    return 0;
+  }
+}
+
+/**
  * Look up every recipient's devices and set up missing encryption sessions BEFORE the status is sent.
  * Baileys otherwise does all of this inside sendMessage while holding the key-store lock that every reply and
  * reaction also needs. The audience is prepared in parts of 150 people, 3 parts at a time; each part's sessions
@@ -1357,6 +1417,7 @@ export async function prewarmStatusRecipients(sock, jids, budgetMs = statusPrewa
   const list = Array.isArray(jids) ? jids : [];
   const out = { devices: 0, resolvedUsers: 0, unresolvedUsers: list.length, sessionsChecked: 0, ms: 0, skipped: false };
   if (typeof sock?.getUSyncDevices !== "function") { out.skipped = true; return out; }
+  repairDeviceListCache(sock);
   const canAssert = typeof sock.assertSessions === "function";
   const parts = [];
   for (let i = 0; i < list.length; i += STATUS_PREWARM_CHUNK) parts.push(list.slice(i, i + STATUS_PREWARM_CHUNK));
@@ -1376,6 +1437,7 @@ export async function prewarmStatusRecipients(sock, jids, budgetMs = statusPrewa
     if (!canAssert) return;
     for (let i = 0; i < deviceJids.length && left() > 0; i += STATUS_PREWARM_CHUNK) {
       const chunk = deviceJids.slice(i, i + STATUS_PREWARM_CHUNK);
+      await preloadStatusSessions(sock, chunk);
       await withStatusTimeout(Promise.resolve(sock.assertSessions(chunk, false)), Math.max(1, Math.min(30000, left())), "session setup").catch((e) => {
         console.warn("[status] session setup skipped:", e?.message || e);
       });

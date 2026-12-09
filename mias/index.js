@@ -1496,6 +1496,9 @@ makeWASocket = function __wrappedMakeWASocket(_0x277d1d) {
   try {
     require("./precious-anime-edits.cjs")["attachSocket"](_0x3636e4);
   } catch (_0x315dac) {}
+  // Baileys' device-list cache never stored anything (entry-shape mismatch, see repairDeviceListCache), so every
+  // send looked up every recipient's devices again. Repaired on each connection before it is used.
+  import("./lib/eplugins/messageApi.js").then(_m => _m.repairDeviceListCache(_0x3636e4)).catch(_e => console.warn("[MIAS] device cache repair skipped:", _e?.message || _e));
   return _0x3636e4;
 };
 process['on']('unhandledRejection', _0x573463 => console["error"]("[CRASH:unhandledRejection]", _0x573463));
