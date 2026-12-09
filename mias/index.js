@@ -36152,7 +36152,8 @@ cmd(['save'], {
         }
       }
     }
-    const _quotedCtx = _0x57559d["message"]?.["extendedTextMessage"]?.["contextInfo"] ||
+    const _quotedCtx = (typeof getContextInfo === "function" ? getContextInfo(_0x57559d) : null) ||
+      _0x57559d["message"]?.["extendedTextMessage"]?.["contextInfo"] ||
       _0x57559d["message"]?.["imageMessage"]?.["contextInfo"] ||
       _0x57559d["message"]?.["videoMessage"]?.["contextInfo"] ||
       _0x57559d["message"]?.["audioMessage"]?.["contextInfo"] ||
@@ -36198,7 +36199,17 @@ cmd(['save'], {
       } catch {}
       return;
     }
-    const _0x393a0c = (typeof __quotedTextOf === "function" ? __quotedTextOf(_0x57559d) : '') || '';
+    // A group status reply quotes { groupStatusMessageV2: { message: {...} } }: read the text from inside it.
+    const _saveInner = (() => {
+      let _m = _quotedMsg;
+      for (let _d = 0; _d < 8 && _m && typeof _m === "object"; _d++) {
+        const _n = _m.groupStatusMessageV2?.message || _m.groupStatusMessage?.message || _m.statusAddYours?.message || _m.associatedChildMessage?.message || _m.statusMentionMessage?.message || _m.futureProofMessage?.message || _m.ephemeralMessage?.message || _m.viewOnceMessage?.message || _m.viewOnceMessageV2?.message || _m.viewOnceMessageV2Extension?.message || _m.documentWithCaptionMessage?.message || _m.deviceSentMessage?.message || _m.editedMessage?.message;
+        if (!_n) break;
+        _m = _n;
+      }
+      return _m || null;
+    })();
+    const _0x393a0c = (_saveInner ? __miasMessageContent["extractTextFromMessage"](_saveInner) : '') || (typeof __quotedTextOf === "function" ? __quotedTextOf(_0x57559d) : '') || '';
     if (_0x393a0c) {
       await _0x37fad1['sendMessage'](_0x307151, {
         'text': '\u2705\x20*Saved:*\x0a\x0a' + _0x393a0c
@@ -36211,6 +36222,10 @@ cmd(['save'], {
     try {
       await react(_0x37fad1, _0x57559d, '\u274c');
     } catch {}
+    if (_quotedMsg) {
+      await sendReply(_0x37fad1, _0x57559d, "❌ Couldn't get anything from that post. It may have expired or its media is no longer on WhatsApp's servers.");
+      return;
+    }
     await sendReply(_0x37fad1, _0x57559d, "Reply to a photo, video, audio, sticker or status with *" + CONFIG["PREFIX"] + "save* to save it to your DM.");
   } catch (_0xf4569d) {
     try {
@@ -62100,7 +62115,8 @@ try {
         };
       }
     }
-    for (const _0xe52e81 of ['viewOnceMessage', "viewOnceMessageV2", 'viewOnceMessageV2Extension', 'ephemeralMessage', 'documentWithCaptionMessage', "editedMessage", "deviceSentMessage"]) {
+    // Group status posts (and other status envelopes) carry the real media one level down.
+    for (const _0xe52e81 of ['viewOnceMessage', "viewOnceMessageV2", 'viewOnceMessageV2Extension', 'ephemeralMessage', 'documentWithCaptionMessage', "editedMessage", "deviceSentMessage", "groupStatusMessageV2", "groupStatusMessage", "statusAddYours", "associatedChildMessage", "statusMentionMessage", "futureProofMessage"]) {
       if (_0x15f1a3[_0xe52e81]?.['message']) {
         const _0x1e5d55 = __findMediaInMsg(_0x15f1a3[_0xe52e81]['message'], _0x26b0de + 0x1);
         if (_0x1e5d55) {
@@ -64377,7 +64393,8 @@ try {
         };
       }
     }
-    for (const _0xe52e81 of ['viewOnceMessage', "viewOnceMessageV2", 'viewOnceMessageV2Extension', 'ephemeralMessage', 'documentWithCaptionMessage', "editedMessage", "deviceSentMessage"]) {
+    // Group status posts (and other status envelopes) carry the real media one level down.
+    for (const _0xe52e81 of ['viewOnceMessage', "viewOnceMessageV2", 'viewOnceMessageV2Extension', 'ephemeralMessage', 'documentWithCaptionMessage', "editedMessage", "deviceSentMessage", "groupStatusMessageV2", "groupStatusMessage", "statusAddYours", "associatedChildMessage", "statusMentionMessage", "futureProofMessage"]) {
       if (_0x15f1a3[_0xe52e81]?.['message']) {
         const _0x1e5d55 = __findMediaInMsg(_0x15f1a3[_0xe52e81]['message'], _0x26b0de + 0x1);
         if (_0x1e5d55) {
