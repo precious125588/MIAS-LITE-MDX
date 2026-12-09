@@ -384,3 +384,32 @@ test("status posts carry <meta status_setting> for the privacy used, and can be 
   assert.equal(api.statusMetaNode("contacts"), null);
   delete process.env.MIAS_STATUS_META;
 });
+
+// Video statuses: probe parsing decides convert vs keep, and the post carries seconds/size/preview.
+test("status videos: H.264/yuv420p/AAC MP4 is kept, HEVC/VP9/10-bit is converted, rotation swaps the size", async () => {
+  const api = await import("../lib/eplugins/messageApi.js");
+  const ok = api.parseVideoProbe(`Input #0, mov,mp4,m4a,3gp,3g2,mj2, from 'a.mp4':
+  Duration: 00:00:12.48, start: 0.000000, bitrate: 900 kb/s
+  Stream #0:0[0x1](und): Video: h264 (High) (avc1 / 0x31637661), yuv420p(tv, bt709, progressive), 720x1280 [SAR 1:1 DAR 9:16], 800 kb/s, 30 fps
+  Stream #0:1[0x2](und): Audio: aac (LC) (mp4a / 0x6134706D), 44100 Hz, stereo, fltp, 128 kb/s`);
+  assert.equal(ok.vcodec, "h264"); assert.equal(ok.pix, "yuv420p"); assert.equal(ok.width, 720); assert.equal(ok.height, 1280);
+  assert.equal(Math.round(ok.seconds), 12); assert.equal(api.isPhoneReadyVideo(ok), true);
+  const hevc = api.parseVideoProbe(`Input #0, mov,mp4,m4a,3gp,3g2,mj2, from 'b.mp4':
+  Duration: 00:00:05.00, start: 0.000000, bitrate: 900 kb/s
+  Stream #0:0[0x1](und): Video: hevc (Main 10) (hvc1 / 0x31637668), yuv420p10le(tv, progressive), 1080x1920, 30 fps
+      Side data:
+        displaymatrix: rotation of -90.00 degrees`);
+  assert.equal(api.isPhoneReadyVideo(hevc), false);
+  assert.equal(hevc.rotation, 270);
+  const webm = api.parseVideoProbe(`Input #0, matroska,webm, from 'c.webm':
+  Duration: 00:00:05.00, start: 0.000000
+  Stream #0:0: Video: vp9 (Profile 0), yuv420p(tv), 720x1280, 30 fps`);
+  assert.equal(api.isPhoneReadyVideo(webm), false);
+  // prepareStatusMedia puts the details on the post
+  const p = await api.prepareStatusMedia({ video: Buffer.from("x".repeat(64)), caption: "c" }, {
+    prepareVideo: async (input) => ({ file: input, seconds: 9, width: 720, height: 1280, jpegThumbnail: Buffer.from([0xff, 0xd8, 1]), converted: false }),
+  });
+  assert.equal(p.content.seconds, 9); assert.equal(p.content.width, 720); assert.equal(p.content.height, 1280);
+  assert.equal(p.content.mimetype, "video/mp4"); assert.ok(Buffer.isBuffer(p.content.jpegThumbnail)); assert.equal(p.content.caption, "c");
+  await p.cleanup();
+});

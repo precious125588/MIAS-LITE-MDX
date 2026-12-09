@@ -1108,6 +1108,122 @@ export function waveformFromPcm(pcm, bars = WAVEFORM_BARS) {
   return out;
 }
 
+// ── Status videos: the shape WhatsApp's own app posts ──
+// Baileys uploads a status video exactly as it was given and fills in almost nothing: no length (seconds),
+// no width/height, and a preview frame only when a system "ffmpeg" happens to be on PATH. Text statuses carry
+// none of that, which is why only video statuses showed the red bar and "Couldn't play this video" on your
+// own phone. Before a video status is uploaded it is now:
+//   • checked with ffmpeg: H.264 video in yuv420p (+ AAC sound) in MP4 is what every WhatsApp phone plays;
+//     anything else (HEVC/H.265, VP9, AV1, 10-bit, MKV/WebM, odd sizes) is converted to it;
+//   • rewritten with the index (moov) at the front (+faststart), so phones can stream it while it downloads;
+//   • sent with its real seconds, width, height and a JPEG preview frame, like a status posted from the app.
+// When ffmpeg is missing or fails, the original file is posted as before (never worse than it was).
+const STATUS_VIDEO_MAX_SIDE = 1280;
+
+/** What ffmpeg says about a video file (parsed from "ffmpeg -i"). */
+export function parseVideoProbe(text) {
+  const t = String(text || "");
+  const dur = /Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)/.exec(t);
+  const seconds = dur ? Number(dur[1]) * 3600 + Number(dur[2]) * 60 + Number(dur[3]) : 0;
+  const container = (/Input #0,\s*([^,\n]+(?:,[^,\n]+)*?), from/.exec(t) || [])[1] || "";
+  const vLine = (/Stream #0:\d+[^\n]*?: Video: ([^\n]+)/.exec(t) || [])[1] || "";
+  const aLine = (/Stream #0:\d+[^\n]*?: Audio: ([^\n]+)/.exec(t) || [])[1] || "";
+  const vcodec = (vLine.match(/^(\w+)/) || [])[1] || "";
+  const size = /(?:^|[\s,])(\d{2,5})x(\d{2,5})(?:[\s,\[]|$)/.exec(vLine);
+  const pix = (vLine.match(/\b(yuvj?\d{3}p\w*|nv12|rgb\w*|gbrp\w*|gray\w*)\b/) || [])[1] || "";
+  const rot = /rotation of (-?\d+(?:\.\d+)?) degrees/.exec(t) || /rotate\s*:\s*(-?\d+)/.exec(t);
+  const rotation = rot ? ((Math.round(Number(rot[1])) % 360) + 360) % 360 : 0;
+  return {
+    seconds,
+    container,
+    hasVideo: !!vLine && !/attached pic/.test(vLine),
+    vcodec,
+    pix,
+    width: size ? Number(size[1]) : 0,
+    height: size ? Number(size[2]) : 0,
+    rotation,
+    hasAudio: !!aLine,
+    acodec: (aLine.match(/^(\w+)/) || [])[1] || "",
+  };
+}
+
+/** True when phones play the video as it is (only a +faststart remux is needed). */
+export function isPhoneReadyVideo(info) {
+  return !!info && info.hasVideo && info.vcodec === "h264" && /^yuvj?420p$/.test(info.pix)
+    && /mp4|mov/.test(info.container) && (!info.hasAudio || info.acodec === "aac")
+    && info.width > 0 && info.height > 0 && info.width % 2 === 0 && info.height % 2 === 0
+    && Math.max(info.width, info.height) <= 1920;
+}
+
+/**
+ * Makes a video ready for a WhatsApp status (see above). Returns
+ * { file, seconds, width, height, jpegThumbnail, converted } or null when ffmpeg cannot read it / is missing.
+ */
+export async function prepareStatusVideo(input, dir, { runner, bins } = {}) {
+  const ff = await import("../ffmpegRunner.js");
+  const probeRun = runner || ff.runProcess;
+  const run = runner || ff.runChecked;
+  for (const bin of bins || (await ffmpegCandidates())) {
+    let info;
+    try {
+      const res = await probeRun(bin, ["-hide_banner", "-nostdin", "-i", input], { timeoutMs: 30000 });
+      info = parseVideoProbe(res?.out);
+    } catch (error) {
+      if (/ENOENT|EACCES|ENOEXEC/.test(String(error?.code || error?.message || error))) continue; // this ffmpeg cannot start
+      return null;
+    }
+    if (!info.hasVideo) return null; // not a video ffmpeg can read: post the file as it is
+    const out = path.join(dir, "status-video.mp4");
+    const ready = isPhoneReadyVideo(info);
+    const scale = `scale=trunc(iw*min(1\\,${STATUS_VIDEO_MAX_SIDE}/max(iw\\,ih))/2)*2:trunc(ih*min(1\\,${STATUS_VIDEO_MAX_SIDE}/max(iw\\,ih))/2)*2`;
+    const attempts = ready
+      ? [["-map", "0:v:0", "-map", "0:a:0?", "-c", "copy"]]
+      : [];
+    attempts.push([
+      "-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn",
+      "-vf", scale, "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
+      "-profile:v", "high", "-level", "4.1", "-pix_fmt", "yuv420p",
+      "-c:a", "aac", "-b:a", "128k", "-ac", "2", "-ar", "44100",
+    ]);
+    let converted = false;
+    for (const codecArgs of attempts) {
+      try {
+        await fs.rm(out, { force: true }).catch(() => {});
+        await run(bin, ["-y", "-hide_banner", "-nostdin", "-i", input, ...codecArgs, "-movflags", "+faststart", "-f", "mp4", out],
+          { timeoutMs: Math.max(180000, Math.round((info.seconds || 60) * 8000)), captureStdout: false });
+        const check = parseVideoProbe((await probeRun(bin, ["-hide_banner", "-nostdin", "-i", out], { timeoutMs: 30000 }))?.out);
+        if (!check.hasVideo || (info.seconds > 3 && check.seconds < info.seconds * 0.8)) throw new Error("the converted video is incomplete");
+        converted = codecArgs.includes("libx264");
+        info = { ...info, ...check, rotation: converted ? 0 : (check.rotation || info.rotation) };
+        break;
+      } catch (error) {
+        console.warn(`[status] video ${codecArgs.includes("libx264") ? "conversion" : "remux"} failed: ${String(error?.message || error).slice(0, 200)}`);
+        await fs.rm(out, { force: true }).catch(() => {});
+      }
+    }
+    const file = existsSync(out) ? out : input;
+    let jpegThumbnail;
+    try {
+      const thumb = path.join(dir, "status-thumb.jpg");
+      const at = info.seconds > 2 ? 1 : 0;
+      await run(bin, ["-y", "-hide_banner", "-nostdin", "-ss", String(at), "-i", file, "-frames:v", "1",
+        "-vf", "scale=trunc(min(1\\,200/max(iw\\,ih))*iw/2)*2:-2", "-q:v", "6", "-f", "image2", thumb], { timeoutMs: 30000, captureStdout: false });
+      const buf = await fs.readFile(thumb);
+      if (buf.length > 100 && buf[0] === 0xff && buf[1] === 0xd8) jpegThumbnail = buf;
+    } catch {}
+    const sideways = info.rotation === 90 || info.rotation === 270;
+    return {
+      file,
+      converted,
+      seconds: info.seconds > 0 ? Math.max(1, Math.round(info.seconds)) : 0,
+      width: sideways ? info.height : info.width,
+      height: sideways ? info.width : info.height,
+      jpegThumbnail,
+    };
+  }
+  return null;
+}
+
 /**
  * Reads the exact length and the waveform of a voice note with ffmpeg, so WhatsApp shows the bars and the
  * right time on the status (without them it draws a flat dotted line). Returns { seconds, waveform } or null.
@@ -1152,8 +1268,29 @@ export async function prepareStatusMedia(content, opts = {}) {
       // Already a status temp file: moved into this post's folder (no second copy), so it is deleted with it.
       await fs.rename(localFile, input).catch(async () => { await fs.copyFile(localFile, input); await fs.rm(localFile, { force: true }).catch(() => {}); });
     } else if (localFile) await fs.copyFile(localFile, input);
+    else if (key === "video" && /^https?:/i.test(String(src?.url || ""))) {
+      // A video link is saved first, so it gets the same checks as a downloaded video.
+      const res = await fetch(String(src.url));
+      if (!res.ok) throw new StatusPostError("upload", `could not download the video (HTTP ${res.status}).`);
+      await fs.writeFile(input, Buffer.from(await res.arrayBuffer()));
+    }
     else return { content, cleanup }; // a remote URL: Baileys fetches it itself
     const out = { ...content };
+    if (key === "video" && opts.video !== false) {
+      const v = await (opts.prepareVideo || prepareStatusVideo)(input, dir).catch((error) => {
+        console.warn("[status] could not check the video, posting it as it is:", error?.message || error);
+        return null;
+      });
+      out.video = { url: v?.file || input };
+      if (v) {
+        out.mimetype = "video/mp4";
+        if (v.seconds) out.seconds = v.seconds;
+        if (v.width && v.height) { out.width = v.width; out.height = v.height; }
+        if (v.jpegThumbnail) out.jpegThumbnail = v.jpegThumbnail;
+        console.log(`[status] video ready: ${v.converted ? "converted to H.264/AAC" : "kept as is"}, ${v.seconds || "?"}s, ${v.width || "?"}x${v.height || "?"}, preview ${v.jpegThumbnail ? "yes" : "no"}`);
+      }
+      return { content: out, cleanup };
+    }
     if (key !== "audio") {
       out[key] = { url: input };
       return { content: out, cleanup };
