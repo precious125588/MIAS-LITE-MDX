@@ -699,15 +699,22 @@ export async function runScheduledStatus(id) {
     const api = await import("./messageApi.js");
     // Read the status privacy at posting time, so a change made after scheduling is respected.
     const audience = await api.buildStatusAudience(sock);
-    const shared = api.describeStatusAudience(audience);
-    await api.publishStatus(sock, content, {
+    // One two-line reply, edited live batch by batch, ending with "All sent to contacts".
+    const live = entry.chat ? api.createStatusLiveReport({
+      audience,
+      title: `Scheduled status (${entry.time}) posted`,
+      send: (t) => sock.sendMessage(entry.chat, { text: t }),
+      edit: (key, t) => sock.sendMessage(entry.chat, { text: t, edit: key }),
+    }) : null;
+    const result = await api.publishStatus(sock, content, {
       statusJidList: audience.jids,
-      onComplete: (summary) => notifyStatusChat(entry, sock, `Scheduled status (${entry.time}): ${api.describeStatusDelivery(summary)}`),
+      onProgress: live ? live.progress : undefined,
+      onComplete: live ? live.complete : undefined,
       onLate: (r) => {
         const current = statusScheduleStore.get(id);
         if (r.ok) {
           if (current) { removeStatusSchedule(id); persistStatusSchedulesQuietly(); }
-          notifyStatusChat(entry, sock, `_Scheduled status (${entry.time}) posted successfully._${shared ? "\n" + shared : ""}`);
+          if (live) live.posted(r.value);
         } else if (current) {
           const unsure = r.error?.stage === "uncertain"; // sent once, confirmation lost: never re-sent
           current.status = unsure ? "unconfirmed" : "failed";
@@ -720,7 +727,7 @@ export async function runScheduledStatus(id) {
     });
     removeStatusSchedule(id);
     persistStatusSchedulesQuietly();
-    await notifyStatusChat(entry, sock, `_Scheduled status (${entry.time}) posted successfully._${shared ? "\n" + shared : ""}`);
+    if (live) await live.posted(result);
     return { ok: true };
   } catch (error) {
     let describe = String(error?.message || error);

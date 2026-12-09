@@ -158,7 +158,7 @@ test(".post runs the .setstatus plugin for text, quoted text, image, video and a
 
   let r = await run(".post hello world");
   assert.deepEqual(r.statuses, [{ text: "hello world" }]);
-  assert.ok(r.replies.some((t) => t.includes("Status updated successfully")));
+  assert.ok(r.replies.some((t) => /^_✅ Status updated · 1 contact \(My contacts\)\._\n_🎉 All sent to contacts: 1\/1\._$/.test(t)), "two-line reply ending with all sent");
 
   r = await run(".post", { conversation: "quoted words" });
   assert.deepEqual(r.statuses, [{ text: "quoted words" }]);
@@ -316,7 +316,7 @@ test(".setstatus reports an unconfirmed post as unconfirmed, not as done", async
     const f = fakeStatusSock({ ack: "none" });
     await commands.get("setstatus").handler(f.sock, { key: { remoteJid: "123@s.whatsapp.net", id: "M9", fromMe: true }, message: { conversation: ".setstatus unconfirmed one" } });
     assert.equal(f.statusSends.length, 1);
-    assert.equal(f.replies.some((t) => /Status updated successfully/.test(t)), false);
+    assert.equal(f.replies.some((t) => /Status updated|All sent to contacts/.test(t)), false);
     assert.ok(f.replies.some((t) => t.startsWith("⚠️") && /not confirmed/.test(t)));
 
     const g = fakeStatusSock({ contacts: {}, groups: {} });
@@ -342,7 +342,7 @@ test(".scstatus posts now with an audience, never retries without it, and report
   assert.equal(f.statusSends[0].opts.statusJidList.includes("321@lid"), false);
   assert.equal(f.statusSends[0].opts.statusJidList.includes("444@s.whatsapp.net"), false);
   assert.deepEqual(h.reactions, ["🌀", "✅"]);
-  assert.ok(h.replies.some((t) => t.startsWith("_Status updated successfully._") && /your status privacy: My contacts/.test(t)));
+  assert.ok(f.replies.some((t) => /^_✅ Status updated · \d+ contacts? \(My contacts\)\._\n_🎉 All sent to contacts: /.test(t)), "two-line live reply ending with all sent");
 
   h = loadScstatusHandler();
   f = fakeStatusSock();
@@ -444,7 +444,7 @@ test(".scstatus schedules keep their text or media on disk and post once at the 
   assert.equal(f.statusSends[1].content.image.toString(), "downloaded-media");
   assert.equal(f.statusSends[1].content.caption, "pic later");
   assert.ok(f.statusSends.every((s) => s.opts.statusJidList.length > 1));
-  assert.equal(f.replies.filter((t) => /Scheduled status .* posted successfully/.test(t)).length, 2);
+  assert.equal(f.replies.filter((t) => /Scheduled status .* posted · .*\n.*All sent to contacts/.test(t)).length, 2);
   assert.equal(JSON.parse(fs.readFileSync(process.env.STATUS_SCHEDULE_FILE, "utf8")).schedules.length, 0);
   assert.equal(fs.existsSync(path.join(dir, "status-schedule-media", imgEntry.mediaFile)), false);
   miasState._resetStatusSchedulesForTests();

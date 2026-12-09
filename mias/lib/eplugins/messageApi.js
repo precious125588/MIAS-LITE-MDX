@@ -1465,14 +1465,14 @@ export async function prewarmStatusRecipients(sock, jids, budgetMs = statusPrewa
 // 16 MB per frame (~50,000 devices), and encrypting for every device at once keeps every recipient's Signal
 // session in memory until the send is over, which ran the bot out of memory ("Ineffective mark-compacts near
 // heap limit") on small hosts. So the audience is delivered in parts of MIAS_STATUS_PART_SIZE people (default
-// 10,000), all with the SAME message id and the same uploaded media: it is still one status (one entry on your
+// 5,000), all with the SAME message id and the same uploaded media: it is still one status (one entry on your
 // phone, one view list), WhatsApp just receives it in several deliveries, exactly like its own retry resends.
 // The id is locked: no part is ever sent under another id, so the status can never show up twice. If WhatsApp
 // refuses a delivery, the remaining parts are stopped (not re-posted) and the owner is told who was not reached.
 // Each person is in exactly one part, your own devices are in the first part, and memory is freed between
 // parts, so memory use stays flat whatever the audience size. The command confirms after the first part;
-// the rest follow in the background and you get one final message.
-const STATUS_PART_SIZE = 10000;
+// the rest follow in the background; the command's reply is edited live after every part (see createStatusLiveReport).
+const STATUS_PART_SIZE = 5000;
 const STATUS_PART_GAP_MS = 1500;
 const STATUS_PART_SEND_MAX_MS = 5 * 60 * 1000;
 const STATUS_PART_ACK_MS = 60000;
@@ -1537,12 +1537,110 @@ export function describeStatusDelivery(summary) {
   return `⚠️ Status reached ${delivered} of ${total} people. ${failed} could not be reached${reason ? `: ${reason}` : ""}. It was not re-posted, so nobody gets it twice.`;
 }
 
+// ── Live two-line report for .setstatus / .scstatus ──
+// One reply, edited as each part goes out:
+//   _✅ Status updated · 27,906 contacts (My contacts except..., 1 excluded)._
+//   _📤 Sending batch by batch: 10,000/27,906 (batch 2 of 6 done)..._
+// and when the last part is done:
+//   _🎉 All sent to contacts: 27,906/27,906 in 6 batches._
+const fmtCount = (n) => Math.max(0, Math.round(Number(n) || 0)).toLocaleString("en-US");
+// WhatsApp only accepts edits for about 15 minutes after a message is sent; after that a fresh reply is sent.
+const STATUS_LIVE_EDIT_MAX_MS = 13 * 60 * 1000;
+
+function statusPrivacyText(audience) {
+  if (!audience) return "";
+  if (audience.privacy === "blacklist") return `My contacts except..., ${audience.excluded || 0} excluded`;
+  return audience.privacyLabel || STATUS_PRIVACY_LABELS[audience.privacy] || "My contacts";
+}
+
+/**
+ * The two-line status report. state counts include the owner's own devices (as publishStatus does);
+ * they are shown as contacts only.
+ *   state: { total, delivered, part, parts, done, failed, reason }
+ */
+export function describeStatusLive(audience, state = {}, opts = {}) {
+  const contacts = Number(audience?.recipients) || Math.max(0, Number(state.total) || 0);
+  const own = Math.max(0, (Number(state.total) || contacts) - contacts);
+  const sent = Math.min(contacts, Math.max(0, (Number(state.delivered) || 0) - own));
+  const privacy = statusPrivacyText(audience);
+  const title = opts.title || "Status updated";
+  const line1 = `_✅ ${title} · ${fmtCount(contacts)} ${contacts === 1 ? "contact" : "contacts"}${privacy ? ` (${privacy})` : ""}._`;
+  const parts = Math.max(1, Number(state.parts) || 1);
+  if (state.done) {
+    const failed = Math.min(contacts, Number(state.failed) || 0);
+    if (failed) {
+      const reached = Math.max(0, contacts - failed);
+      return `${line1}\n_⚠️ Sent to ${fmtCount(reached)}/${fmtCount(contacts)}. ${fmtCount(failed)} not reached${state.reason ? ` (${String(state.reason).slice(0, 100)})` : ""}; not re-posted._`;
+    }
+    return `${line1}\n_🎉 All sent to contacts: ${fmtCount(contacts)}/${fmtCount(contacts)}${parts > 1 ? ` in ${parts} batches` : ""}._`;
+  }
+  return `${line1}\n_📤 Sending batch by batch: ${fmtCount(sent)}/${fmtCount(contacts)} (batch ${Math.min(parts, Math.max(1, Number(state.part) || 1))} of ${parts} done)..._`;
+}
+
+/**
+ * One reply that follows a status post live. send(text) must resolve to the sent message (with .key);
+ * edit(key, text) edits it. Updates are queued in order, so a fast part can never be overwritten by an
+ * older one, and progress that arrives before the first reply is kept and shown in it.
+ *   live.posted(result)  the result of publishStatus (first part confirmed)
+ *   live.progress(p)     opts.onProgress
+ *   live.complete(s)     opts.onComplete
+ */
+export function createStatusLiveReport({ send, edit, audience = null, title } = {}) {
+  let state = null;
+  let key = null;
+  let sentAt = 0;
+  let lastText = "";
+  let chain = Promise.resolve();
+  const report = { audience };
+  const flush = async () => {
+    if (!state) return;
+    const text = describeStatusLive(report.audience, state, { title });
+    if (text === lastText) return;
+    try {
+      if (!key || typeof edit !== "function" || Date.now() - sentAt > STATUS_LIVE_EDIT_MAX_MS) {
+        const m = await send(text);
+        key = m?.key || null;
+        sentAt = Date.now();
+      } else {
+        await edit(key, text);
+      }
+      lastText = text;
+    } catch (error) {
+      console.warn("[status] could not update the status report:", error?.message || error);
+    }
+  };
+  const push = (next) => {
+    const prev = state || {};
+    state = {
+      ...prev,
+      ...next,
+      delivered: Math.max(Number(prev.delivered) || 0, Number(next.delivered) || 0),
+      part: Math.max(Number(prev.part) || 0, Number(next.part) || 0),
+      done: !!(prev.done || next.done),
+    };
+    if (prev.done && !next.done) state = { ...prev, ...state, failed: prev.failed, reason: prev.reason };
+    chain = chain.then(flush, flush);
+    return chain;
+  };
+  report.posted = (result) => {
+    const total = Number(result?.recipients) || 0;
+    const bg = result?.background;
+    const parts = Number(bg?.parts || result?.parts) || 1;
+    if (bg && bg.remaining) return push({ total, parts, delivered: total - bg.remaining, part: 1 });
+    return push({ total, parts, delivered: total, part: parts, done: true, failed: 0 });
+  };
+  report.progress = (p) => push({ total: p?.total, parts: p?.parts, delivered: p?.delivered, part: p?.part });
+  report.complete = (s) => push({ total: s?.total, parts: s?.parts, delivered: s?.delivered, part: s?.parts, done: true, failed: s?.failed || 0, reason: s?.reason || "" });
+  report.idle = () => chain;
+  return report;
+}
+
 /**
  * Background delivery of the remaining parts of one status (same message id, same media).
  * Sequential, one part at a time: key writes drained, caches emptied, part prepared, relayed, acked.
  * Never throws; reports through onComplete(summary).
  */
-async function deliverStatusParts(sock, { message, messageId, parts, total, firstCount, fp, onComplete }) {
+async function deliverStatusParts(sock, { message, messageId, parts, total, firstCount, fp, onComplete, onProgress }) {
   const inflight = (globalThis.__miasStatusInFlight = globalThis.__miasStatusInFlight || new Map());
   const key = `${fp}:parts`;
   inflight.set(key, Date.now());
@@ -1630,6 +1728,10 @@ async function deliverStatusParts(sock, { message, messageId, parts, total, firs
         summary.failed += left;
         break;
       }
+      if (typeof onProgress === "function") {
+        const p = { total, delivered: summary.delivered, unconfirmed: summary.unconfirmed, part: i + 2, parts: parts.length + 1 };
+        Promise.resolve().then(() => onProgress(p)).catch(() => {});
+      }
       console.log(`[status] part ${i + 2}/${parts.length + 1} done: ${summary.delivered}/${total} people, heap ${Math.round((process.memoryUsage?.().heapUsed || 0) / 1048576)} MB`);
     }
   } catch (error) {
@@ -1662,6 +1764,8 @@ const POST_SEND_KEY_SAVE_ERROR = /signal key save/i;
  *                       passed to WhatsApp unchanged (only exact duplicate JIDs are removed)
  *   opts.onSlow()       called once if the post is still running after opts.slowAfterMs
  *   opts.onLate(result) for an "uncertain" post: called if WhatsApp's ack arrives later
+ *   opts.onProgress(p)  big audiences: called after each background part ({ total, delivered, part, parts })
+ *   opts.onComplete(s)  big audiences: called once when every part is done (see describeStatusDelivery)
  */
 // ── Free the status memory once the post is over ──
 // A big status loads every recipient's device list and encryption session into Baileys' memory caches (50k+
@@ -1764,7 +1868,7 @@ export async function publishStatus(sock, content, opts = {}) {
         return { parts: parts.length, remaining };
       }
       console.log(`[status] first part confirmed (${firstPart.length} people); delivering the other ${remaining} in ${restParts.length} parts in the background`);
-      deliverStatusParts(sock, { message: sentMsg.message, messageId: sentMsg.key.id, parts: restParts, total: recipients, firstCount: firstPart.length, fp, onComplete: opts.onComplete });
+      deliverStatusParts(sock, { message: sentMsg.message, messageId: sentMsg.key.id, parts: restParts, total: recipients, firstCount: firstPart.length, fp, onComplete: opts.onComplete, onProgress: opts.onProgress });
       return { parts: parts.length, remaining };
     };
     const checkAck = (sentMsg, attrs) => {
@@ -2237,13 +2341,20 @@ export function createMessage({ sock, msg, session, text, host = {}, textFilter 
       try {
         const audience = await buildStatusAudience(sock);
         const notify = (t) => sock.sendMessage(jid, { text: t }, { quoted: msg }).catch(() => {});
+        // One reply, edited live batch by batch (the command calls live.posted(sent) to show it).
+        const live = jid ? createStatusLiveReport({
+          audience,
+          send: (t) => sock.sendMessage(jid, { text: t }, { quoted: msg }),
+          edit: (key, t) => sock.sendMessage(jid, { text: t, edit: key }),
+        }) : null;
         const sent = await publishStatus(sock, content, {
           statusJidList: audience.jids,
-          onComplete: jid ? (summary) => notify(describeStatusDelivery(summary)) : undefined,
+          onProgress: live ? live.progress : undefined,
+          onComplete: live ? live.complete : undefined,
           onSlow: jid ? () => notify(`_Still posting your status to ${audience.recipients} ${audience.recipients === 1 ? "person" : "people"} (your status privacy: ${audience.privacyLabel}). Please wait._`) : undefined,
-          onLate: jid ? (r) => notify(r.ok ? [`_Status updated successfully._`, describeStatusAudience(audience)].filter(Boolean).join("\n") : `${r.error?.stage === "uncertain" ? "⚠️" : "❌"} ${describeStatusError(r.error)}`) : undefined,
+          onLate: jid ? (r) => (r.ok ? live.posted(r.value) : notify(`${r.error?.stage === "uncertain" ? "⚠️" : "❌"} ${describeStatusError(r.error)}`)) : undefined,
         });
-        return { ...sent, audience };
+        return { ...sent, audience, live };
       } catch (error) {
         note();
         if (error instanceof StatusPostError) throw Object.assign(new Error(describeStatusError(error)), { stage: error.stage });

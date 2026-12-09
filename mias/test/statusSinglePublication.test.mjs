@@ -16,7 +16,7 @@ import {
   statusSendWait, statusPrewarmBudget, NOISE_FRAME_MAX_BYTES, describeStatusError,
   prewarmStatusRecipients, statusCacheTtlMs, repairDeviceListCache,
   prepareStatusMedia, sweepStaleStatusTemp, _resetStatusTempSweepForTests, STATUS_TEMP_ROOT,
-  splitStatusDelivery, describeStatusDelivery, statusPartSize,
+  splitStatusDelivery, describeStatusDelivery, statusPartSize, createStatusLiveReport, describeStatusLive,
 } from "../lib/eplugins/messageApi.js";
 import * as miasState from "../lib/eplugins/miasState.js";
 
@@ -699,8 +699,8 @@ test('"My contacts except": each mapped candidate is mapped to its LID once (not
   assert.equal(a.jids.at(-1), "555:4@lid".replace(":4", ""));
 });
 
-// ---- Big audiences: one status, one message id, delivered in parts of 10,000 people ----
-// (most parts tests use partSize 1000 to stay fast; the default is 10,000 people when MIAS_STATUS_PART_SIZE is not set)
+// ---- Big audiences: one status, one message id, delivered in parts of 5,000 people ----
+// (most parts tests use partSize 1000 to stay fast; the default is 5,000 people when MIAS_STATUS_PART_SIZE is not set)
 
 const OWNER = "123@s.whatsapp.net";
 
@@ -803,23 +803,23 @@ test("WhatsApp refuses a part: no new id, no re-post, the rest is stopped and re
   assert.match(describeStatusDelivery(summary), /It was not re-posted/);
 });
 
-test("default part size is 10,000 people; 50,000 contacts go out as 5 parts of ONE status under ONE id", { timeout: 120000 }, async () => {
+test("default part size is 5,000 people; 50,000 contacts go out as 10 parts of ONE status under ONE id", { timeout: 120000 }, async () => {
   const saved = process.env.MIAS_STATUS_PART_SIZE;
   delete process.env.MIAS_STATUS_PART_SIZE;
   try {
-    assert.equal(statusPartSize(), 10000);
+    assert.equal(statusPartSize(), 5000);
     const f = partsSock();
     const jids = [...audienceOf(50000), OWNER];
     const fin = deferred();
     const r = await publishStatus(f.sock, { text: "default size" }, { statusJidList: jids, onComplete: fin.resolve });
     const summary = await fin.p;
     assert.equal(f.sends.length, 1, "one status post");
-    assert.equal(f.sends[0].opts.statusJidList.length, 10001);
-    assert.equal(f.relays.length, 4);
+    assert.equal(f.sends[0].opts.statusJidList.length, 5001);
+    assert.equal(f.relays.length, 9);
     assert.ok(f.relays.every((x) => x.opts.messageId === r.id), "every part under the one status id");
     const all = [...f.sends[0].opts.statusJidList, ...f.relays.flatMap((x) => x.opts.statusJidList)];
     assert.equal(new Set(all).size, jids.length, "everyone exactly once");
-    assert.equal(summary.parts, 5);
+    assert.equal(summary.parts, 10);
     assert.equal(summary.failed, 0);
   } finally {
     process.env.MIAS_STATUS_PART_SIZE = saved;
@@ -867,4 +867,56 @@ test("the same status cannot be posted again while its parts are still going out
   await assert.rejects(publishStatus(f.sock, { text: "dup" }, { statusJidList: jids, partSize: 1000 }), (e) => e instanceof StatusPostError && e.stage === "duplicate");
   release();
   await fin.p;
+});
+
+
+// ---- Live two-line report: one reply, edited batch by batch, ending with "All sent to contacts" ----
+
+test("live report: 27,906 contacts in parts of 5,000 -> one reply, two lines, edited per batch, ends 'All sent to contacts'", { timeout: 120000 }, async () => {
+  const f = partsSock();
+  const audience = { recipients: 27906, privacy: "blacklist", excluded: 1, privacyLabel: "My contacts except..." };
+  const jids = [...audienceOf(27906), OWNER];
+  const out = [];
+  const live = createStatusLiveReport({
+    audience,
+    send: async (text) => { out.push({ kind: "send", text }); return { key: { id: "REPLY1" } }; },
+    edit: async (key, text) => { out.push({ kind: "edit", key: key.id, text }); },
+  });
+  const fin = deferred();
+  const r = await publishStatus(f.sock, { text: "live" }, {
+    statusJidList: jids, partSize: 5000,
+    onProgress: live.progress,
+    onComplete: (s) => { live.complete(s); fin.resolve(s); },
+  });
+  await live.posted(r);
+  await fin.p;
+  await live.idle();
+  assert.equal(out.filter((o) => o.kind === "send").length, 1, "exactly one reply message");
+  assert.ok(out.slice(1).every((o) => o.kind === "edit" && o.key === "REPLY1"), "every later update edits that reply");
+  assert.ok(out.every((o) => o.text.split("\n").length === 2), "always two lines");
+  assert.match(out[0].text, /^_✅ Status updated · 27,906 contacts \(My contacts except\.\.\., 1 excluded\)\._\n_📤 Sending batch by batch: 5,000\/27,906 \(batch 1 of 6 done\)\.\.\._$/);
+  const last = out[out.length - 1].text;
+  assert.match(last, /\n_🎉 All sent to contacts: 27,906\/27,906 in 6 batches\._$/);
+  const counts = out.map((o) => (o.text.match(/(\d[\d,]*)\/27,906/) || [])[1]).filter(Boolean).map((n) => Number(n.replace(/,/g, "")));
+  for (let i = 1; i < counts.length; i++) assert.ok(counts[i] >= counts[i - 1], "counts never go backwards");
+});
+
+test("live report: small audience is a single two-line reply that already says all sent", async () => {
+  const f = partsSock();
+  const out = [];
+  const live = createStatusLiveReport({ audience: { recipients: 400, privacy: "contacts", privacyLabel: "My contacts" }, send: async (t) => { out.push(t); return { key: { id: "R" } }; }, edit: async (k, t) => out.push(t) });
+  const r = await publishStatus(f.sock, { text: "small live" }, { statusJidList: [...audienceOf(400), OWNER], partSize: 5000, onProgress: live.progress, onComplete: live.complete });
+  await live.posted(r);
+  assert.deepEqual(out, ["_✅ Status updated · 400 contacts (My contacts)._\n_🎉 All sent to contacts: 400/400._"]);
+});
+
+test("live report: a refused batch ends with how many were not reached, and progress arriving first is not lost", async () => {
+  const out = [];
+  const live = createStatusLiveReport({ audience: { recipients: 4000, privacy: "contacts", privacyLabel: "My contacts" }, send: async (t) => { out.push(t); return { key: { id: "R" } }; }, edit: async (k, t) => out.push(t) });
+  live.progress({ total: 4001, delivered: 2001, part: 2, parts: 4 }); // background part finished before the command replied
+  await live.posted({ recipients: 4001, background: { parts: 4, remaining: 3000 } });
+  await live.complete({ total: 4001, delivered: 2001, failed: 2000, parts: 4, reason: "WhatsApp refused it (error 409)" });
+  assert.match(out[0], /2,000\/4,000 \(batch 2 of 4 done\)/);
+  assert.match(out[out.length - 1], /⚠️ Sent to 2,000\/4,000\. 2,000 not reached \(WhatsApp refused it \(error 409\)\); not re-posted\._$/);
+  assert.equal(describeStatusLive({ recipients: 1, privacy: "contacts" }, { total: 2, delivered: 2, done: true }).split("\n")[1], "_🎉 All sent to contacts: 1/1._");
 });

@@ -39960,19 +39960,26 @@ cmd(["scstatus", "schedulestatus"], {
   // used for the contact modes; people the bot merely saw in chats or groups never get your status.
   let _statusAudience = null;
   let _statusResult = null;
-  const _statusDone = () => ['_Status updated successfully._', _statusAudience ? statusApi.describeStatusAudience(_statusAudience) : '', _statusResult?.background ? `_Your phone and the first ${_statusAudience ? _statusAudience.recipients - _statusResult.background.remaining : ''} people have it now; the other ${_statusResult.background.remaining} get the same status in the background (${_statusResult.background.parts} parts). You'll get a message when everyone has it._` : ''].filter(Boolean).join('\n');
+  // One reply, edited live as each batch of contacts gets the status, ending with "All sent to contacts".
+  let _statusLive = null;
   const _postStatus = async (payload) => {
     const audience = await statusApi.buildStatusAudience(_sock);
     _statusAudience = audience;
+    _statusLive = statusApi.createStatusLiveReport({
+      audience,
+      send: (t) => _sock.sendMessage(jid, { text: t }, { quoted: _msg }),
+      edit: (key, t) => _sock.sendMessage(jid, { text: t, edit: key }),
+    });
     _statusResult = await statusApi.publishStatus(_sock, payload, {
       statusJidList: audience.jids,
-      onComplete: (summary) => sendReply(_sock, _msg, statusApi.describeStatusDelivery(summary)).catch(() => {}),
+      onProgress: _statusLive.progress,
+      onComplete: _statusLive.complete,
       onSlow: () => sendReply(_sock, _msg, `_Still posting your status to ${audience.recipients} ${audience.recipients === 1 ? 'person' : 'people'} (your status privacy: ${audience.privacyLabel}). Please wait._`).catch(() => {}),
       onLate: async (r) => {
         if (r.ok) {
           _statusResult = r.value;
           await react(_sock, _msg, '✅').catch(() => {});
-          await sendReply(_sock, _msg, _statusDone()).catch(() => {});
+          await _statusLive.posted(r.value);
         } else {
           await sendReply(_sock, _msg, (r.error?.stage === 'uncertain' ? '⚠️ ' : '❌ Failed to post status: ') + statusApi.describeStatusError(r.error)).catch(() => {});
         }
@@ -39986,25 +39993,25 @@ cmd(["scstatus", "schedulestatus"], {
       const file = await _readStatusMedia(imgMsg, 'image', 'jpg');
       await _postStatus({ image: file, caption: input || imgMsg.caption || '' });
       await react(_sock, _msg, '✅').catch(() => {});
-      await sendReply(_sock, _msg, _statusDone());
+      await _statusLive.posted(_statusResult);
       return;
     } else if (vidMsg) {
       const file = await _readStatusMedia(vidMsg, 'video', 'mp4');
       await _postStatus({ video: file, caption: input || vidMsg.caption || '', mimetype: vidMsg.mimetype || 'video/mp4', gifPlayback: false });
       await react(_sock, _msg, '✅').catch(() => {});
-      await sendReply(_sock, _msg, _statusDone());
+      await _statusLive.posted(_statusResult);
       return;
     } else if (audMsg) {
       const file = await _readStatusMedia(audMsg, 'audio', 'ogg');
       await _postStatus({ audio: file, mimetype: audMsg.mimetype || 'audio/ogg; codecs=opus' });
       await react(_sock, _msg, '✅').catch(() => {});
-      await sendReply(_sock, _msg, _statusDone());
+      await _statusLive.posted(_statusResult);
       return;
     } else if (textContent) {
       // no fixed colour: each text status gets the next background colour in turn
       await _postStatus({ text: textContent, font: 1 });
       await react(_sock, _msg, '✅').catch(() => {});
-      await sendReply(_sock, _msg, _statusDone());
+      await _statusLive.posted(_statusResult);
       return;
     }
   } catch (err) {

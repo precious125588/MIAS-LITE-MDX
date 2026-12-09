@@ -128,14 +128,17 @@ bot(
 // 7. Setstatus & Scstatus
 // Both post through message.setStatus, which sends only to the audience your WhatsApp status privacy allows
 // and resolves after WhatsApp's server ack.
+// Two lines, edited live batch by batch through sent.live (see createStatusLiveReport in messageApi.js).
 const statusDoneText = (sent) => {
   const a = sent && sent.audience
-  if (!a || !a.recipients) return '_Status updated successfully._'
-  const who = a.recipients + (a.recipients === 1 ? ' person' : ' people')
+  if (!a || !a.recipients) return '_✅ Status updated successfully._'
+  const n = a.recipients.toLocaleString('en-US')
   const privacy = a.privacy === 'blacklist' ? `My contacts except..., ${a.excluded || 0} excluded` : (a.privacyLabel || (a.privacy === 'whitelist' ? 'Only share with...' : 'My contacts'))
-  const bg = sent.background
-  const rest = bg && bg.remaining ? `\n_Your phone and the first ${a.recipients - bg.remaining} people have it now; the other ${bg.remaining} get the same status in the background (${bg.parts} parts). You'll get a message when everyone has it._` : ''
-  return `_Status updated successfully._\n_Shared with ${who} (your status privacy: ${privacy})._${rest}`
+  return `_✅ Status updated · ${n} ${a.recipients === 1 ? 'contact' : 'contacts'} (${privacy})._\n_🎉 All sent to contacts: ${n}/${n}._`
+}
+const replyStatusDone = async (message, sent) => {
+  if (sent && sent.live && typeof sent.live.posted === 'function') return await sent.live.posted(sent)
+  return await message.send(statusDoneText(sent))
 }
 // .post is a hidden alias of .setstatus (registered in index.js), so both run this handler.
 bot(
@@ -168,7 +171,7 @@ bot(
     }
     // setStatus resolves only after WhatsApp's server ack for the status message.
     if (!sent || typeof sent !== 'object' || !sent.key?.id) throw new Error('WhatsApp did not confirm the status upload. No status was posted.')
-    return await message.send(statusDoneText(sent))
+    return await replyStatusDone(message, sent)
   }
 )
 
@@ -216,7 +219,7 @@ bot(
           if (error?.stage === 'uncertain' || error?.stage === 'duplicate') return await message.send('⚠️ ' + error.message)
           throw error
         }
-        return await message.send(statusDoneText(sent))
+        return await replyStatusDone(message, sent)
       } else {
         let payload
         if (isMedia) {
@@ -241,7 +244,7 @@ bot(
         if (error?.stage === 'uncertain' || error?.stage === 'duplicate') return await message.send('⚠️ ' + error.message)
         throw error
       }
-      return await message.send(statusDoneText(sent));
+      return await replyStatusDone(message, sent);
     }
     return await message.send('Usage:\n.scstatus list\n.scstatus del <time>\n.scstatus <time> (reply to media/text)\n.scstatus (reply to media/text to set immediately)')
   }
