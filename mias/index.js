@@ -39731,41 +39731,45 @@ cmd(["scstatus", "schedulestatus"], {
     let t;
     return Promise.race([p, new Promise((_, rej) => { t = setTimeout(() => rej(new Error(label + ' timed out')), ms); })]).finally(() => clearTimeout(t));
   };
+  // The replied media goes straight to a file in the status temp folder (streamed, not collected in memory) and
+  // is posted from there; that file is deleted when the post is delivered or fails.
   const _downloadStatusToDisk = async (mediaMsg, type, ext = 'bin') => {
     if (!mediaMsg) return null;
+    const { STATUS_TEMP_ROOT } = await import('./lib/eplugins/messageApi.js');
+    const _fs = require('fs');
+    const dir = STATUS_TEMP_ROOT();
+    _fs.mkdirSync(dir, { recursive: true });
     const rnd = require('crypto').randomBytes(6).toString('hex');
-    const tmp = require('path').join(require('os').tmpdir(), `status_${Date.now()}_${rnd}.${ext}`);
+    const tmp = require('path').join(dir, `status_${Date.now()}_${rnd}.${ext}`);
     tempStatusFile = tmp;
+    const _hasFile = () => { try { return _fs.statSync(tmp).size > 0; } catch { return false; } };
     try {
       if (typeof mediaMsg.download === 'function') {
-        const b = await mediaMsg.download();
+        let b = await mediaMsg.download();
         if (b && b.length > 0) {
-          require('fs').writeFileSync(tmp, b);
+          _fs.writeFileSync(tmp, b);
+          b = null;
           return tmp;
         }
       }
       if (typeof downloadContentFromMessage === 'function') {
-        const b = await _withTimeout((async () => {
+        await _withTimeout((async () => {
           const stream = await downloadContentFromMessage(mediaMsg, type);
-          const chunks = [];
-          for await (const chunk of stream) chunks.push(chunk);
-          return Buffer.concat(chunks);
+          await require('stream').promises.pipeline(stream, _fs.createWriteStream(tmp));
         })(), 30000, 'Media download');
-        if (b && b.length > 0) {
-          require('fs').writeFileSync(tmp, b);
-          return tmp;
-        }
+        if (_hasFile()) return tmp;
       }
     } catch (e) {
       console.error('[scstatus] media download error:', e?.message || e);
     }
     return null;
   };
-  // Downloads the replied media; a failed download is reported as such, never as a WhatsApp failure.
+  // Downloads the replied media to disk and returns { url } for it; a failed download is reported as such,
+  // never as a WhatsApp failure.
   const _readStatusMedia = async (mediaMsg, type, ext) => {
     const tmp = await _downloadStatusToDisk(mediaMsg, type, ext);
     if (!tmp || !require('fs').existsSync(tmp)) throw Object.assign(new Error(`Media download failed: could not download the ${type}.`), { stage: 'download' });
-    return require('fs').readFileSync(tmp);
+    return { url: tmp };
   };
   const _cleanupStatusTemp = () => {
     if (tempStatusFile) {
@@ -39788,9 +39792,9 @@ cmd(["scstatus", "schedulestatus"], {
     }
     try {
       let payload;
-      if (imgMsg) payload = { type: 'image', buffer: await _readStatusMedia(imgMsg, 'image', 'jpg'), caption: imgMsg.caption || '' };
-      else if (vidMsg) payload = { type: 'video', buffer: await _readStatusMedia(vidMsg, 'video', 'mp4'), caption: vidMsg.caption || '', mimetype: vidMsg.mimetype || 'video/mp4' };
-      else if (audMsg) payload = { type: 'audio', buffer: await _readStatusMedia(audMsg, 'audio', 'ogg'), mimetype: audMsg.mimetype || 'audio/ogg; codecs=opus' };
+      if (imgMsg) payload = { type: 'image', file: (await _readStatusMedia(imgMsg, 'image', 'jpg')).url, caption: imgMsg.caption || '' };
+      else if (vidMsg) payload = { type: 'video', file: (await _readStatusMedia(vidMsg, 'video', 'mp4')).url, caption: vidMsg.caption || '', mimetype: vidMsg.mimetype || 'video/mp4' };
+      else if (audMsg) payload = { type: 'audio', file: (await _readStatusMedia(audMsg, 'audio', 'ogg')).url, mimetype: audMsg.mimetype || 'audio/ogg; codecs=opus' };
       else payload = { type: 'text', text: quotedText };
       await createStatusSchedule(input, quotedText, [], jid || '0', { sock: _sock, chat: jid, payload });
     } catch (err) {
@@ -39836,20 +39840,20 @@ cmd(["scstatus", "schedulestatus"], {
 
   try {
     if (imgMsg) {
-      const buffer = await _readStatusMedia(imgMsg, 'image', 'jpg');
-      await _postStatus({ image: buffer, caption: input || imgMsg.caption || '' });
+      const file = await _readStatusMedia(imgMsg, 'image', 'jpg');
+      await _postStatus({ image: file, caption: input || imgMsg.caption || '' });
       await react(_sock, _msg, '✅').catch(() => {});
       await sendReply(_sock, _msg, _statusDone());
       return;
     } else if (vidMsg) {
-      const buffer = await _readStatusMedia(vidMsg, 'video', 'mp4');
-      await _postStatus({ video: buffer, caption: input || vidMsg.caption || '', mimetype: vidMsg.mimetype || 'video/mp4', gifPlayback: false });
+      const file = await _readStatusMedia(vidMsg, 'video', 'mp4');
+      await _postStatus({ video: file, caption: input || vidMsg.caption || '', mimetype: vidMsg.mimetype || 'video/mp4', gifPlayback: false });
       await react(_sock, _msg, '✅').catch(() => {});
       await sendReply(_sock, _msg, _statusDone());
       return;
     } else if (audMsg) {
-      const buffer = await _readStatusMedia(audMsg, 'audio', 'ogg');
-      await _postStatus({ audio: buffer, mimetype: audMsg.mimetype || 'audio/ogg; codecs=opus' });
+      const file = await _readStatusMedia(audMsg, 'audio', 'ogg');
+      await _postStatus({ audio: file, mimetype: audMsg.mimetype || 'audio/ogg; codecs=opus' });
       await react(_sock, _msg, '✅').catch(() => {});
       await sendReply(_sock, _msg, _statusDone());
       return;

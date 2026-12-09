@@ -15,6 +15,7 @@ import {
   estimateStatusStanzaBytes, checkStatusFrameBudget, installStatusFrameGuard, uniqueStatusRecipients,
   statusSendWait, statusPrewarmBudget, NOISE_FRAME_MAX_BYTES, describeStatusError,
   prewarmStatusRecipients, statusCacheTtlMs,
+  prepareStatusMedia, sweepStaleStatusTemp, _resetStatusTempSweepForTests, STATUS_TEMP_ROOT,
 } from "../lib/eplugins/messageApi.js";
 import * as miasState from "../lib/eplugins/miasState.js";
 
@@ -425,6 +426,103 @@ test("the same key-save failure arriving after the command stopped waiting is re
   assert.equal(late[0].ok, false);
   assert.equal(late[0].error.stage, "uncertain");
   assert.equal(f.sends.length, 1);
+});
+
+// ── Status media lives on disk only while its post runs ──
+const tempEntries = () => (fs.existsSync(STATUS_TEMP_ROOT()) ? fs.readdirSync(STATUS_TEMP_ROOT()) : []);
+const waitFor = async (cond, ms = 2000) => { const end = Date.now() + ms; while (!cond() && Date.now() < end) await new Promise((r) => setTimeout(r, 10)); };
+
+test("a downloaded status temp file is moved into the post's folder (no second copy, not read into memory) and deleted with it", async () => {
+  fs.mkdirSync(STATUS_TEMP_ROOT(), { recursive: true });
+  const dl = path.join(STATUS_TEMP_ROOT(), "status_dl_test.mp4");
+  fs.writeFileSync(dl, "video bytes on disk");
+  const prepared = await prepareStatusMedia({ video: { url: dl }, caption: "c" });
+  assert.equal(fs.existsSync(dl), false, "moved, not copied");
+  assert.equal(fs.readFileSync(prepared.content.video.url, "utf8"), "video bytes on disk");
+  assert.ok(prepared.content.video.url.startsWith(path.resolve(STATUS_TEMP_ROOT())));
+  await prepared.cleanup();
+  assert.equal(fs.existsSync(prepared.content.video.url), false);
+  assert.equal(tempEntries().includes("status_dl_test.mp4"), false);
+
+  // a file outside the temp folder (a saved schedule) is copied, so the original stays for a retry
+  const kept = path.join(tmp, "schedule-media.jpg");
+  fs.writeFileSync(kept, "saved image");
+  const p2 = await prepareStatusMedia({ image: { url: kept } });
+  assert.equal(fs.existsSync(kept), true);
+  await p2.cleanup();
+  assert.equal(fs.existsSync(p2.content.image.url), false);
+});
+
+test("status temp files are deleted when the post is delivered, fails, or is still running and later settles", async () => {
+  const before = new Set(tempEntries());
+  const fresh = () => tempEntries().filter((n) => !before.has(n));
+  const file = () => { const f = path.join(STATUS_TEMP_ROOT(), `status_${Math.random().toString(36).slice(2)}.jpg`); fs.writeFileSync(f, "img"); return { url: f }; };
+
+  await publishStatus(fakeSock().sock, { image: file(), caption: "ok" }, { statusJidList: audienceOf(5) });
+  assert.deepEqual(fresh(), [], "delivered: nothing left");
+
+  await assert.rejects(publishStatus(fakeSock({ sendError: new Error("Connection Closed") }).sock, { image: file(), caption: "fail" }, { statusJidList: audienceOf(5) }), (e) => e.stage === "send");
+  assert.deepEqual(fresh(), [], "failed: nothing left");
+
+  await assert.rejects(publishStatus(fakeSock({ ack: "479" }).sock, { image: file(), caption: "rejected" }, { statusJidList: audienceOf(5) }), (e) => e.stage === "rejected");
+  assert.deepEqual(fresh(), [], "rejected: nothing left");
+
+  const f = fakeSock({ sendDelay: 80 });
+  const late = [];
+  await assert.rejects(publishStatus(f.sock, { image: file(), caption: "slow" }, { statusJidList: audienceOf(5), sendTimeoutMs: 10, onLate: (r) => late.push(r) }), (e) => e.stillSending === true);
+  assert.equal(fresh().length, 1, "kept while the upload/send is still running");
+  await waitFor(() => late.length === 1 && fresh().length === 0);
+  assert.equal(late[0].ok, true);
+  assert.deepEqual(fresh(), [], "removed once the send settled");
+  assert.equal(f.sends.length, 1);
+});
+
+test("temp files left by an earlier run (crash/restart mid-post) are swept once; files of this run are kept", async () => {
+  _resetStatusTempSweepForTests();
+  fs.mkdirSync(STATUS_TEMP_ROOT(), { recursive: true });
+  const oldDir = path.join(STATUS_TEMP_ROOT(), "old-post");
+  const oldFile = path.join(STATUS_TEMP_ROOT(), "status_old.jpg");
+  const current = path.join(STATUS_TEMP_ROOT(), "status_current.jpg");
+  fs.mkdirSync(oldDir, { recursive: true });
+  fs.writeFileSync(path.join(oldDir, "source.jpg"), "x");
+  fs.writeFileSync(oldFile, "x");
+  fs.writeFileSync(current, "x");
+  const longAgo = new Date(Date.now() - process.uptime() * 1000 - 60000);
+  fs.utimesSync(oldDir, longAgo, longAgo);
+  fs.utimesSync(oldFile, longAgo, longAgo);
+  assert.equal(await sweepStaleStatusTemp(), 2);
+  assert.equal(fs.existsSync(oldDir), false);
+  assert.equal(fs.existsSync(oldFile), false);
+  assert.equal(fs.existsSync(current), true, "a file from this run is never touched");
+  assert.equal(await sweepStaleStatusTemp(), 2, "runs once per process");
+  fs.rmSync(current, { force: true });
+});
+
+test("scheduled media: the downloaded file is moved into the schedule folder, posted from disk, then deleted", async () => {
+  miasState._resetStatusSchedulesForTests();
+  const f = fakeSock({ contacts: savedContacts(20) });
+  fs.mkdirSync(STATUS_TEMP_ROOT(), { recursive: true });
+  const dl = path.join(STATUS_TEMP_ROOT(), "status_sched.jpg");
+  fs.writeFileSync(dl, "scheduled image");
+  const entry = await miasState.createStatusSchedule("in 30m", "", [], "123@s.whatsapp.net", { sock: f.sock, chat: "123@s.whatsapp.net", payload: { type: "image", file: dl, caption: "later" } });
+  assert.equal(fs.existsSync(dl), false, "moved, not duplicated");
+  const saved = path.join(path.dirname(process.env.STATUS_SCHEDULE_FILE), "status-schedule-media", entry.mediaFile);
+  assert.equal(fs.readFileSync(saved, "utf8"), "scheduled image");
+  const sends = [];
+  const real = f.sock.sendMessage;
+  f.sock.sendMessage = async (jid, content, opts) => { if (jid === "status@broadcast") sends.push(content); return real(jid, content, opts); };
+  assert.equal((await miasState.runScheduledStatus(entry.id)).ok, true);
+  assert.equal(sends.length, 1);
+  assert.equal(typeof sends[0].image.url, "string", "posted from a file, not a buffer");
+  assert.equal(f.sends[0].content.image.toString(), "scheduled image");
+  assert.equal(fs.existsSync(saved), false, "delivered: the saved file is deleted");
+
+  // an empty download is refused instead of scheduling nothing
+  const empty = path.join(STATUS_TEMP_ROOT(), "status_empty.jpg");
+  fs.writeFileSync(empty, "");
+  await assert.rejects(miasState.createStatusSchedule("in 31m", "", [], "123@s.whatsapp.net", { sock: f.sock, chat: "x", payload: { type: "image", file: empty } }), /empty/);
+  fs.rmSync(empty, { force: true });
+  miasState._resetStatusSchedulesForTests();
 });
 
 test("index.js key save: big writes are split into slices (each under the same deadline), small writes untouched, nothing lost or reordered", () => {

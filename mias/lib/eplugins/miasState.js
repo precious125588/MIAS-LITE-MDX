@@ -550,7 +550,7 @@ function removeStatusSchedule(id) {
 
 /**
  * Save a status to post later. `time` is the user's text ("14:30", "in 10m"); `msg` is the text to
- * post. For media pass extra.payload = { type: "image" | "video" | "audio", buffer, caption, mimetype }.
+ * post. For media pass extra.payload = { type: "image" | "video" | "audio", file (a path, moved) or buffer, caption, mimetype }.
  * extra.sock is the socket that received the command; extra.chat is where results are reported.
  * Throws when the time is invalid or there is nothing to post.
  */
@@ -584,12 +584,19 @@ export async function createStatusSchedule(time, msg, jids = [], sessionId = "0"
   };
   if (type !== "text") {
     const buf = payload?.buffer;
-    if (!Buffer.isBuffer(buf) || !buf.length) throw new Error(`the ${type} could not be saved for later (it is empty).`);
+    const file = typeof payload?.file === "string" ? payload.file : "";
+    let size = 0;
+    try { size = file ? fs.statSync(file).size : 0; } catch {}
+    if (!(Buffer.isBuffer(buf) && buf.length) && !size) throw new Error(`the ${type} could not be saved for later (it is empty).`);
     const ext = type === "image" ? "jpg" : type === "video" ? "mp4" : "ogg";
     const dir = statusScheduleMediaDir();
     fs.mkdirSync(dir, { recursive: true });
     entry.mediaFile = `${id}.${ext}`;
-    fs.writeFileSync(path.join(dir, entry.mediaFile), buf);
+    const dest = path.join(dir, entry.mediaFile);
+    if (size) {
+      // A downloaded temp file is moved (not read into memory) and kept until the schedule posts or fails.
+      try { fs.renameSync(file, dest); } catch { fs.copyFileSync(file, dest); try { fs.unlinkSync(file); } catch {} }
+    } else fs.writeFileSync(dest, buf);
   }
   if (extra?.sock) registerStatusSocket(extra.sock);
   statusScheduleStore.set(id, entry);
@@ -678,15 +685,16 @@ export async function runScheduledStatus(id) {
     if (entry.type === "text") {
       content = { text: entry.text };
     } else {
-      let buffer;
+      // Posted straight from the saved file on disk; it is never read into memory here.
+      const media = { url: scheduleMediaPath(entry) };
       try {
-        buffer = fs.readFileSync(scheduleMediaPath(entry));
+        if (!fs.statSync(media.url).size) throw Object.assign(new Error("empty"), { code: "EMPTY" });
       } catch (error) {
         throw Object.assign(new Error(`the saved ${entry.type} file is missing (${error?.code || error?.message || error})`), { stage: "upload", permanent: true });
       }
-      if (entry.type === "image") content = { image: buffer, caption: entry.caption };
-      else if (entry.type === "video") content = { video: buffer, caption: entry.caption, mimetype: entry.mimetype || "video/mp4", gifPlayback: false };
-      else content = { audio: buffer, mimetype: entry.mimetype || "audio/ogg; codecs=opus" };
+      if (entry.type === "image") content = { image: media, caption: entry.caption };
+      else if (entry.type === "video") content = { video: media, caption: entry.caption, mimetype: entry.mimetype || "video/mp4", gifPlayback: false };
+      else content = { audio: media, mimetype: entry.mimetype || "audio/ogg; codecs=opus" };
     }
     const api = await import("./messageApi.js");
     // Read the status privacy at posting time, so a change made after scheduling is respected.

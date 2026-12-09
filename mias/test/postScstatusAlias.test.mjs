@@ -350,6 +350,8 @@ test(".scstatus posts now with an audience, never retries without it, and report
   assert.equal(f.statusSends[0].content.caption, "look");
   assert.equal(f.statusSends[0].content.image.toString(), "downloaded-media");
   assert.deepEqual(h.reactions, ["🌀", "✅"]);
+  // the replied media went to the status temp folder on disk and was deleted once the post was delivered
+  assert.deepEqual(fs.readdirSync(fakeFfmpeg.tempRoot), [], "no temp file left after posting");
 
   h = loadScstatusHandler();
   f = fakeStatusSock();
@@ -425,6 +427,7 @@ test(".scstatus schedules keep their text or media on disk and post once at the 
   assert.equal(textEntry.owner, "123");
   assert.equal(imgEntry.caption, "pic later");
   assert.equal(fs.readFileSync(path.join(dir, "status-schedule-media", imgEntry.mediaFile), "utf8"), "downloaded-media");
+  assert.equal(fs.readdirSync(fakeFfmpeg.tempRoot).some((n) => n.startsWith("status_")), false, "the download was moved into the schedule folder, not left in temp");
 
   // list shows both
   h = loadScstatusHandler();

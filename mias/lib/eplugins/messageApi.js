@@ -940,6 +940,35 @@ export function shapeStatusMessage(content, statusJidList) {
 // holding another copy in memory, and the folder is deleted when the post finishes, whether it worked or not.
 export const STATUS_TEMP_ROOT = () => process.env.MIAS_STATUS_TEMP_DIR || path.join(os.tmpdir(), "mias-status");
 
+/** True when the file is already one of the status temp files (e.g. the replied media .scstatus downloaded). */
+const inStatusTemp = (file) => {
+  const root = path.resolve(STATUS_TEMP_ROOT()) + path.sep;
+  return path.resolve(file).startsWith(root);
+};
+
+// Leftovers of a run that stopped mid-post (crash, restart, deploy) are removed once per process: everything in
+// the status temp folder older than this process belongs to no post that is still running.
+let statusTempSwept = null;
+export function sweepStaleStatusTemp() {
+  if (statusTempSwept) return statusTempSwept;
+  const startedAt = Date.now() - process.uptime() * 1000;
+  statusTempSwept = (async () => {
+    const root = STATUS_TEMP_ROOT();
+    let removed = 0;
+    const names = await fs.readdir(root).catch(() => []);
+    for (const name of names) {
+      const entry = path.join(root, name);
+      const st = await fs.stat(entry).catch(() => null);
+      if (!st || st.mtimeMs >= startedAt) continue;
+      await fs.rm(entry, { recursive: true, force: true }).then(() => { removed++; }).catch(() => {});
+    }
+    if (removed) console.log(`[status] removed ${removed} temp file(s) left by an earlier run`);
+    return removed;
+  })();
+  return statusTempSwept;
+}
+export function _resetStatusTempSweepForTests() { statusTempSwept = null; }
+
 /** Every usable ffmpeg on this server, best first: FFMPEG_PATH, ffmpeg-static, then the system one. */
 async function ffmpegCandidates() {
   const list = [];
@@ -1071,6 +1100,7 @@ export async function prepareStatusMedia(content, opts = {}) {
   const convert = opts.convert || convertToVoiceNote;
   const key = ["image", "video", "audio"].find((k) => content?.[k]);
   if (!key) return { content, cleanup: async () => {} };
+  await sweepStaleStatusTemp().catch(() => {});
   const dir = path.join(STATUS_TEMP_ROOT(), `${Date.now().toString(36)}-${randomBytes(4).toString("hex")}`);
   const cleanup = async () => { await fs.rm(dir, { recursive: true, force: true }).catch(() => {}); };
   try {
@@ -1078,9 +1108,12 @@ export async function prepareStatusMedia(content, opts = {}) {
     const src = content[key];
     const ext = key === "image" ? "jpg" : key === "video" ? "mp4" : "audio";
     const input = path.join(dir, `source.${ext}`);
+    const localFile = typeof src?.url === "string" && !/^https?:/i.test(src.url) ? src.url : (typeof src === "string" && existsSync(src) ? src : null);
     if (Buffer.isBuffer(src)) await fs.writeFile(input, src);
-    else if (typeof src?.url === "string" && !/^https?:/i.test(src.url)) await fs.copyFile(src.url, input);
-    else if (typeof src === "string" && existsSync(src)) await fs.copyFile(src, input);
+    else if (localFile && inStatusTemp(localFile)) {
+      // Already a status temp file: moved into this post's folder (no second copy), so it is deleted with it.
+      await fs.rename(localFile, input).catch(async () => { await fs.copyFile(localFile, input); await fs.rm(localFile, { force: true }).catch(() => {}); });
+    } else if (localFile) await fs.copyFile(localFile, input);
     else return { content, cleanup }; // a remote URL: Baileys fetches it itself
     const out = { ...content };
     if (key !== "audio") {
