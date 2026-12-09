@@ -8125,6 +8125,25 @@ function _grantedInDm(_0x591170, _0x4e2fbe) {
     return ![];
   }
 }
+// Commands anyone may use in a direct message even when the bot is in private mode.
+// Only in DMs: in groups, channels and status they follow the normal private-mode rules.
+const __MIAS_PUBLIC_DM_CMDS = new Set(['bot', 'hi', 'yo', 'yoo']);
+const __MIAS_PUBLIC_DM_RE = /^[.!\/#$]?\s*(?:hi|yoo|yo|bot)(?:[\s!.,~]|$)/i;
+function __miasIsDmChat(_m) {
+  const _j = String(_m?.key?.remoteJid || '');
+  return !!_j && (_j.endsWith('@s.whatsapp.net') || _j.endsWith('@lid'));
+}
+function __miasIsPublicDmGreeting(_m) {
+  try {
+    if (!__miasIsDmChat(_m)) return false;
+    const _x = _m?.message?.ephemeralMessage?.message || _m?.message;
+    const _t = String(_x?.conversation || _x?.extendedTextMessage?.text || _x?.imageMessage?.caption || _x?.videoMessage?.caption || '').trim();
+    return !!_t && __MIAS_PUBLIC_DM_RE.test(_t);
+  } catch {
+    return false;
+  }
+}
+globalThis.__miasIsPublicDmGreeting = __miasIsPublicDmGreeting;
 function _miasPrivateBlocks(_0x4486c9, _0x45f08d = '') {
   try {
     if (!_0x4486c9?.["key"]?.["remoteJid"]) {
@@ -8132,6 +8151,10 @@ function _miasPrivateBlocks(_0x4486c9, _0x45f08d = '') {
     }
     const _0x245702 = String(_0x45f08d || '')['toLowerCase']();
     if (_0x245702 === 'aza' || _0x245702 === 'send') {
+      return ![];
+    }
+    // bot / hi (yo, yoo): anyone can use them in a DM, even in private mode. Groups keep the normal rules.
+    if (__MIAS_PUBLIC_DM_CMDS.has(_0x245702) && __miasIsDmChat(_0x4486c9)) {
       return ![];
     }
     if (_miasPrivateIsGroupBlocked(_0x4486c9)) {
@@ -8164,6 +8187,10 @@ function shouldSilenceForPrivateMode(_0x25f7b6) {
   try {
     const _0x209e41 = String(_0x25f7b6['message']?.["conversation"] || _0x25f7b6["message"]?.['extendedTextMessage']?.["text"] || '')["trim"]()["toLowerCase"]();
     if (/^[.\/!#]?aza\b/i["test"](_0x209e41)) {
+      return ![];
+    }
+    // bot / hi (yo, yoo) in a DM: never silenced by private mode.
+    if (__miasIsPublicDmGreeting(_0x25f7b6)) {
       return ![];
     }
     if (/^[.\/!#]?send\b/i["test"](_0x209e41)) {
