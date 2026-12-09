@@ -31837,7 +31837,7 @@ cmd(["postgc"], {
   }
 });
 cmd(["tovv"], {
-  'desc': "Convert a replied image/video into a view-once message",
+  'desc': "Convert a replied image/video/text (or .tovv <text>) into a view-once message",
   'category': "MEDIA"
 }, async (_0x9b6f3f, _0x18e7e8, _0x5c9db2) => {
   // WhatsApp never echoes the bot's own sends back to it, so the view-once made here is
@@ -31896,16 +31896,54 @@ cmd(["tovv"], {
       _0x2bf6a1 = _0xabd249?.["message"] || String(_0xabd249);
     }
   }
+  // TEXT VIEW-ONCE: no image/video was found, so a replied text (or the text after .tovv when
+  // nothing is replied to) is sent as a view-once text. WhatsApp marks a view-once text with
+  // extendedTextMessage.viewOnce=true (no envelope); Baileys adds the view_once meta on relay.
+  if (!(_0xfe1f1a && (_0xfe1f1a["imageMessage"] || _0xfe1f1a["videoMessage"]))) {
+    const __hasQuote = Boolean(_0x590bdf?.['quotedMessage']);
+    let __voText = '';
+    if (__hasQuote) {
+      const __q = _0xfe1f1a || {};
+      __voText = String((typeof __q["conversation"] === 'string' && __q["conversation"]) || __q["extendedTextMessage"]?.["text"] || '').trim();
+    } else {
+      __voText = (_0x5c9db2 || [])["join"]('\x20')["trim"]();
+    }
+    if (__voText) {
+      const __voJid = _0x18e7e8['key']["remoteJid"];
+      await react(_0x9b6f3f, _0x18e7e8, '🌀');
+      try {
+        const __voMsg = await generateWAMessageFromContent(__voJid, {
+          'extendedTextMessage': {
+            'text': __voText,
+            'viewOnce': !![]
+          }
+        }, {});
+        await _0x9b6f3f["relayMessage"](__voJid, __voMsg["message"], {
+          'messageId': __voMsg["key"]['id']
+        });
+        __rememberTovv(__voMsg);
+        try {
+          (globalThis["__miasBotViewOnceIds"] ||= new Set())["add"](__voMsg["key"]['id']);
+        } catch {}
+        await react(_0x9b6f3f, _0x18e7e8, '✅');
+      } catch (__voErr) {
+        console["log"]("[tovv] text view-once failed:", __voErr?.["message"] || __voErr);
+        await react(_0x9b6f3f, _0x18e7e8, '❌');
+        await sendReply(_0x9b6f3f, _0x18e7e8, '❌\x20tovv\x20failed:\x20' + (__voErr?.["message"] || __voErr));
+      }
+      return;
+    }
+  }
   if (!_0xfe1f1a) {
     await react(_0x9b6f3f, _0x18e7e8, '❌');
-    await sendReply(_0x9b6f3f, _0x18e7e8, _0x2bf6a1 ? '❌\x20' + _0x2bf6a1 : "❌ Reply to an *image* or *video* with " + CONFIG['PREFIX'] + "tovv to send it as a view-once.");
+    await sendReply(_0x9b6f3f, _0x18e7e8, _0x2bf6a1 ? '❌\x20' + _0x2bf6a1 : "❌ Reply to an *image*, *video* or *text* with " + CONFIG['PREFIX'] + "tovv (or type " + CONFIG['PREFIX'] + "tovv <text>) to send it as a view-once.");
     return;
   }
   const _0xd10264 = _0xfe1f1a["imageMessage"];
   const _0x4a9b5f = _0xfe1f1a["videoMessage"];
   if (!_0xd10264 && !_0x4a9b5f) {
     await react(_0x9b6f3f, _0x18e7e8, '❌');
-    await sendReply(_0x9b6f3f, _0x18e7e8, "❌ Only *image* or *video* messages can be turned into view-once.");
+    await sendReply(_0x9b6f3f, _0x18e7e8, "❌ Only *image*, *video* or *text* messages can be turned into view-once.");
     return;
   }
   await react(_0x9b6f3f, _0x18e7e8, '🌀');
