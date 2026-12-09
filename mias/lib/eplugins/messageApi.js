@@ -1585,13 +1585,16 @@ export function describeStatusLive(audience, state = {}, opts = {}) {
  *   live.progress(p)     opts.onProgress
  *   live.complete(s)     opts.onComplete
  */
-export function createStatusLiveReport({ send, edit, audience = null, title } = {}) {
-  let state = null;
-  let key = null;
-  let sentAt = 0;
+export function createStatusLiveReport({ send, edit, audience = null, title, resume = null } = {}) {
+  let state = resume?.state ? { ...resume.state } : null;
+  let key = resume?.key || null;
+  let sentAt = Number(resume?.sentAt) || 0;
   let lastText = "";
   let chain = Promise.resolve();
   const report = { audience };
+  // What a restart needs to keep editing the same reply (saved with the delivery, see resumeStatusDeliveries).
+  report.snapshot = () => ({ key: key ? { remoteJid: key.remoteJid, id: key.id, fromMe: key.fromMe !== false } : null, sentAt, state, title: title || "" });
+  report.onChange = null;
   const flush = async () => {
     if (!state) return;
     const text = describeStatusLive(report.audience, state, { title });
@@ -1601,6 +1604,7 @@ export function createStatusLiveReport({ send, edit, audience = null, title } = 
         const m = await send(text);
         key = m?.key || null;
         sentAt = Date.now();
+        try { report.onChange?.(); } catch {}
       } else {
         await edit(key, text);
       }
@@ -1630,20 +1634,191 @@ export function createStatusLiveReport({ send, edit, audience = null, title } = 
     return push({ total, parts, delivered: total, part: parts, done: true, failed: 0 });
   };
   report.progress = (p) => push({ total: p?.total, parts: p?.parts, delivered: p?.delivered, part: p?.part });
+  report.progress.__report = report; // lets publishStatus save this reply with the delivery
   report.complete = (s) => push({ total: s?.total, parts: s?.parts, delivered: s?.delivered, part: s?.parts, done: true, failed: s?.failed || 0, reason: s?.reason || "" });
   report.idle = () => chain;
   return report;
 }
+
+// ── Resume after a restart / update / reconnect ──
+// While the other batches of a big status go out, the delivery is kept in nexstore/status_resume.json:
+// the posted message (so the SAME status is continued, never posted again), the contacts not reached yet
+// and the live reply. It is updated after every batch and removed when the delivery is over.
+// When the bot connects again, resumeStatusDeliveries() continues from the next batch and keeps editing
+// the same two-line reply. A status older than 23 hours has expired on WhatsApp and is not continued.
+const STATUS_RESUME_MAX_AGE_MS = 23 * 60 * 60 * 1000;
+const STATUS_RESUME_DELAY_MS = 5000;
+const statusResumeFile = () => process.env.STATUS_RESUME_FILE || path.join(process.cwd(), "nexstore", "status_resume.json");
+const statusResumeRunning = (globalThis.__miasStatusResumeRunning = globalThis.__miasStatusResumeRunning || new Set());
+let statusResumeJobs = null;
+const STATUS_RESUME_PN = "@s.whatsapp.net";
+// Phone-number JIDs are saved as the bare number to keep the file small.
+const packJid = (j) => (String(j).endsWith(STATUS_RESUME_PN) ? String(j).slice(0, -STATUS_RESUME_PN.length) : String(j));
+const unpackJid = (j) => (String(j).includes("@") ? String(j) : `${j}${STATUS_RESUME_PN}`);
+
+function loadStatusResumeJobs() {
+  if (statusResumeJobs) return statusResumeJobs;
+  statusResumeJobs = new Map();
+  try {
+    const data = JSON.parse(readFileSync(statusResumeFile(), "utf8"));
+    for (const j of Array.isArray(data?.jobs) ? data.jobs : []) if (j?.id && j.message) statusResumeJobs.set(j.id, j);
+  } catch {}
+  return statusResumeJobs;
+}
+
+let statusResumeWrite = Promise.resolve();
+function writeStatusResumeJobs() {
+  const jobs = [...loadStatusResumeJobs().values()].map((j) => {
+    const { live, ...rest } = j;
+    const report = live?.snapshot ? live.snapshot() : j.report || null;
+    return { ...rest, report, parts: (j.parts || []).map((p) => p.map(packJid)) };
+  });
+  const file = statusResumeFile();
+  statusResumeWrite = statusResumeWrite.then(async () => {
+    try {
+      if (!jobs.length) { await fs.rm(file, { force: true }); return; }
+      await fs.mkdir(path.dirname(file), { recursive: true });
+      const tmp = `${file}.tmp`;
+      await fs.writeFile(tmp, JSON.stringify({ jobs }));
+      await fs.rename(tmp, file);
+    } catch (error) {
+      console.warn("[status] could not save the delivery progress:", error?.message || error);
+    }
+  });
+  return statusResumeWrite;
+}
+
+function saveStatusResumeJob(job) {
+  if (!job?.id) return Promise.resolve();
+  loadStatusResumeJobs().set(job.id, job);
+  return writeStatusResumeJobs();
+}
+
+function removeStatusResumeJob(id) {
+  if (!loadStatusResumeJobs().delete(id)) return Promise.resolve();
+  return writeStatusResumeJobs();
+}
+
+function encodeStatusMessage(message) {
+  const P = globalThis.Baileys?.proto || globalThis.Baileys?.default?.proto || cachedProto;
+  if (!P?.Message) return null;
+  try { return Buffer.from(P.Message.encode(P.Message.fromObject(message)).finish()).toString("base64"); } catch { return null; }
+}
+let cachedProto = null;
+async function statusProto() {
+  if (cachedProto) return cachedProto;
+  const g = globalThis.Baileys?.proto || globalThis.Baileys?.default?.proto;
+  if (g?.Message) return (cachedProto = g);
+  for (const name of ["@whiskeysockets/baileys", "@itsliaaa/baileys"]) {
+    try {
+      const m = await import(name);
+      const P = m?.proto || m?.default?.proto;
+      if (P?.Message) return (cachedProto = P);
+    } catch {}
+  }
+  return null;
+}
+statusProto().catch(() => {});
+
+function createStatusResumeJob(sock, { message, messageId, parts, total, firstCount, fp, live }) {
+  const encoded = encodeStatusMessage(message);
+  if (!encoded) {
+    console.warn("[status] the status cannot be saved for a restart (no message encoder); it is delivered in this run only");
+    return null;
+  }
+  const job = {
+    id: messageId,
+    fp,
+    owner: statusUserJid(sock?.user?.id) || "",
+    message: encoded,
+    parts,
+    total,
+    delivered: firstCount,
+    unconfirmed: 0,
+    partDone: 1,
+    partsTotal: parts.length + 1,
+    createdAt: Date.now(),
+    audience: live?.audience ? { recipients: live.audience.recipients, privacy: live.audience.privacy, excluded: live.audience.excluded, privacyLabel: live.audience.privacyLabel } : null,
+    live,
+  };
+  if (live) live.onChange = () => { if (loadStatusResumeJobs().has(job.id)) writeStatusResumeJobs(); };
+  saveStatusResumeJob(job);
+  return job;
+}
+
+/**
+ * Continues every saved status delivery that belongs to this connection: same status (same id and media),
+ * from the next batch, editing the same live reply. Called when the connection opens. Never throws.
+ */
+export async function resumeStatusDeliveries(sock, { delayMs = STATUS_RESUME_DELAY_MS } = {}) {
+  const jobs = loadStatusResumeJobs();
+  if (!jobs.size) return 0;
+  if (delayMs > 0) await new Promise((r) => { const t = setTimeout(r, delayMs); t?.unref?.(); });
+  if (!sock?.user || statusSocketGone(sock)) return 0;
+  const owner = statusUserJid(sock.user.id) || "";
+  const P = await statusProto();
+  let started = 0;
+  for (const job of [...jobs.values()]) {
+    if (job.owner && owner && job.owner !== owner) continue;
+    if (statusResumeRunning.has(job.id)) continue;
+    const parts = (job.parts || []).map((p) => (Array.isArray(p) ? p.map(unpackJid) : [])).filter((p) => p.length);
+    const report = job.live?.snapshot ? job.live.snapshot() : job.report;
+    const chat = report?.key?.remoteJid || "";
+    const live = createStatusLiveReport({
+      audience: job.audience || { recipients: job.total },
+      title: report?.title || undefined,
+      resume: report?.key ? { key: report.key, sentAt: report.sentAt, state: report.state } : null,
+      send: (t) => (chat ? sock.sendMessage(chat, { text: t }) : Promise.resolve(null)),
+      edit: (key, t) => sock.sendMessage(chat, { text: t, edit: key }),
+    });
+    const old = Date.now() - (Number(job.createdAt) || 0) > STATUS_RESUME_MAX_AGE_MS;
+    let message = null;
+    try { message = P?.Message ? P.Message.decode(Buffer.from(job.message, "base64")) : null; } catch {}
+    if (!parts.length || old || !message) {
+      const left = parts.reduce((n, p) => n + p.length, 0);
+      removeStatusResumeJob(job.id);
+      if (chat) live.complete({ total: job.total, parts: job.partsTotal, delivered: job.total - left, failed: left, reason: old ? "the status expired before the bot reconnected" : left ? "the saved status could not be read back" : "" });
+      continue;
+    }
+    job.parts = parts;
+    job.live = live;
+    live.onChange = () => { if (loadStatusResumeJobs().has(job.id)) writeStatusResumeJobs(); };
+    const left = parts.reduce((n, p) => n + p.length, 0);
+    console.log(`[status] continuing the status delivery after reconnect: ${left} people left in ${parts.length} parts`);
+    if (chat) live.progress({ total: job.total, parts: job.partsTotal, delivered: job.delivered, part: job.partDone });
+    started++;
+    deliverStatusParts(sock, {
+      message,
+      messageId: job.id,
+      parts,
+      total: job.total,
+      firstCount: job.delivered,
+      fp: job.fp || `resume:${job.id}`,
+      onProgress: live.progress,
+      onComplete: live.complete,
+      job,
+      partBase: job.partDone,
+      partsTotal: job.partsTotal,
+    }).catch(() => {});
+  }
+  return started;
+}
+
+/** Tests only: forget the in-memory copy so the next call re-reads the file (simulates a restart). */
+export function _resetStatusResumeForTests() { statusResumeJobs = null; statusResumeRunning.clear(); return statusResumeWrite; }
 
 /**
  * Background delivery of the remaining parts of one status (same message id, same media).
  * Sequential, one part at a time: key writes drained, caches emptied, part prepared, relayed, acked.
  * Never throws; reports through onComplete(summary).
  */
-async function deliverStatusParts(sock, { message, messageId, parts, total, firstCount, fp, onComplete, onProgress }) {
+async function deliverStatusParts(sock, { message, messageId, parts, total, firstCount, fp, onComplete, onProgress, job = null, partBase = 1, partsTotal = 0 }) {
   const inflight = (globalThis.__miasStatusInFlight = globalThis.__miasStatusInFlight || new Map());
   const key = `${fp}:parts`;
   inflight.set(key, Date.now());
+  if (job) statusResumeRunning.add(job.id);
+  const allParts = partsTotal || parts.length + partBase;
+  let paused = false;
   activeStatusSends++;
   const ws = sock?.ws;
   const waiters = new Map();
@@ -1654,7 +1829,7 @@ async function deliverStatusParts(sock, { message, messageId, parts, total, firs
   };
   try { ws?.on?.("CB:ack,class:message", onAck); } catch {}
   const t0 = Date.now();
-  const summary = { total, delivered: firstCount, failed: 0, unconfirmed: 0, parts: parts.length + 1, ms: 0, reason: "" };
+  const summary = { total, delivered: firstCount, failed: 0, unconfirmed: 0, parts: allParts, ms: 0, reason: "" };
   // Locked to the posted status id: every part goes out under this one id, never a new one (no second post).
   const idNow = messageId;
   let stop = false;
@@ -1663,6 +1838,7 @@ async function deliverStatusParts(sock, { message, messageId, parts, total, firs
     for (let i = 0; i < parts.length; i++) {
       const part = parts[i];
       if (statusSocketGone(sock)) {
+        if (job) { paused = true; break; } // saved: continues from this batch once the bot is connected again
         const left = parts.slice(i).reduce((n, p) => n + p.length, 0);
         summary.failed += left;
         summary.reason = summary.reason || "the WhatsApp connection closed while the status was being delivered";
@@ -1700,8 +1876,9 @@ async function deliverStatusParts(sock, { message, messageId, parts, total, firs
             summary.delivered += part.length; summary.unconfirmed += part.length;
             break;
           }
+          if (job && statusSocketGone(sock)) { paused = true; break; } // connection dropped: resumes this batch later
           if (attempt < 2 && !statusSocketGone(sock)) {
-            console.warn(`[status] part ${i + 2}/${parts.length + 1} failed before sending (${error?.message || error}); trying once more`);
+            console.warn(`[status] part ${i + partBase + 1}/${allParts} failed before sending (${error?.message || error}); trying once more`);
             await new Promise((r) => setTimeout(r, Number(process.env.MIAS_STATUS_PART_RETRY_MS) >= 0 && process.env.MIAS_STATUS_PART_RETRY_MS !== undefined ? Number(process.env.MIAS_STATUS_PART_RETRY_MS) : 5000));
             continue;
           }
@@ -1713,7 +1890,7 @@ async function deliverStatusParts(sock, { message, messageId, parts, total, firs
         if (ack?.error) {
           // Never re-posted under another id (that would be a second status). Stop here: this part and the
           // rest are reported as not reached.
-          console.warn(`[status] WhatsApp refused part ${i + 2} (error ${ack.error}); stopping so the status is never posted twice`);
+          console.warn(`[status] WhatsApp refused part ${i + partBase + 1} (error ${ack.error}); stopping so the status is never posted twice`);
           summary.failed += part.length;
           summary.reason = summary.reason || `WhatsApp refused it (error ${ack.error})`;
           stop = true;
@@ -1723,28 +1900,53 @@ async function deliverStatusParts(sock, { message, messageId, parts, total, firs
         summary.delivered += part.length;
         break;
       }
+      if (paused) break;
       if (stop) {
         const left = parts.slice(i + 1).reduce((n, p) => n + p.length, 0);
         summary.failed += left;
         break;
       }
-      if (typeof onProgress === "function") {
-        const p = { total, delivered: summary.delivered, unconfirmed: summary.unconfirmed, part: i + 2, parts: parts.length + 1 };
-        Promise.resolve().then(() => onProgress(p)).catch(() => {});
+      if (job) {
+        job.parts = parts.slice(i + 1);
+        job.delivered = summary.delivered;
+        job.unconfirmed = summary.unconfirmed;
+        job.partDone = i + partBase + 1;
       }
-      console.log(`[status] part ${i + 2}/${parts.length + 1} done: ${summary.delivered}/${total} people, heap ${Math.round((process.memoryUsage?.().heapUsed || 0) / 1048576)} MB`);
+      if (typeof onProgress === "function") {
+        const p = { total, delivered: summary.delivered, unconfirmed: summary.unconfirmed, part: i + partBase + 1, parts: allParts };
+        try { Promise.resolve(onProgress(p)).catch(() => {}); } catch {} // updates the report state at once; the edit runs on its own
+      }
+      if (job) saveStatusResumeJob(job);
+      console.log(`[status] part ${i + partBase + 1}/${allParts} done: ${summary.delivered}/${total} people, heap ${Math.round((process.memoryUsage?.().heapUsed || 0) / 1048576)} MB`);
     }
   } catch (error) {
-    summary.reason = summary.reason || String(error?.message || error).slice(0, 160);
-    summary.failed = Math.max(summary.failed, total - summary.delivered);
+    if (job && statusSocketGone(sock)) paused = true;
+    else {
+      summary.reason = summary.reason || String(error?.message || error).slice(0, 160);
+      summary.failed = Math.max(summary.failed, total - summary.delivered);
+    }
   } finally {
     summary.ms = Date.now() - t0;
     try { (ws?.off || ws?.removeListener)?.call(ws, "CB:ack,class:message", onAck); } catch {}
     inflight.delete(key);
     activeStatusSends = Math.max(0, activeStatusSends - 1);
-    scheduleStatusRelease(sock, "all parts delivered");
-    console.log(`[status] delivery finished: ${summary.delivered}/${total} people in ${summary.parts} parts, ${summary.failed} not reached (${Math.round(summary.ms / 1000)}s)`);
-    if (typeof onComplete === "function") Promise.resolve().then(() => onComplete(summary)).catch(() => {});
+    if (job) statusResumeRunning.delete(job.id);
+    if (paused) {
+      // Kept on disk: picks up from the next batch when the bot is connected again (same status, same id).
+      saveStatusResumeJob(job);
+      summary.paused = true;
+      console.log(`[status] connection lost at ${summary.delivered}/${total} people; the rest continues after reconnect`);
+      const t = setTimeout(() => {
+        const next = globalThis.__miasMainSock;
+        if (next && next !== sock && !statusSocketGone(next) && next.user) resumeStatusDeliveries(next).catch(() => {});
+      }, 3000);
+      if (typeof t?.unref === "function") t.unref();
+    } else {
+      if (job) removeStatusResumeJob(job.id);
+      scheduleStatusRelease(sock, "all parts delivered");
+      console.log(`[status] delivery finished: ${summary.delivered}/${total} people in ${summary.parts} parts, ${summary.failed} not reached (${Math.round(summary.ms / 1000)}s)`);
+      if (typeof onComplete === "function") Promise.resolve().then(() => onComplete(summary)).catch(() => {});
+    }
   }
   return summary;
 }
@@ -1868,7 +2070,8 @@ export async function publishStatus(sock, content, opts = {}) {
         return { parts: parts.length, remaining };
       }
       console.log(`[status] first part confirmed (${firstPart.length} people); delivering the other ${remaining} in ${restParts.length} parts in the background`);
-      deliverStatusParts(sock, { message: sentMsg.message, messageId: sentMsg.key.id, parts: restParts, total: recipients, firstCount: firstPart.length, fp, onComplete: opts.onComplete, onProgress: opts.onProgress });
+      const job = createStatusResumeJob(sock, { message: sentMsg.message, messageId: sentMsg.key.id, parts: restParts, total: recipients, firstCount: firstPart.length, fp, live: opts.onProgress?.__report || null });
+      deliverStatusParts(sock, { message: sentMsg.message, messageId: sentMsg.key.id, parts: restParts, total: recipients, firstCount: firstPart.length, fp, onComplete: opts.onComplete, onProgress: opts.onProgress, job, partBase: 1, partsTotal: parts.length });
       return { parts: parts.length, remaining };
     };
     const checkAck = (sentMsg, attrs) => {

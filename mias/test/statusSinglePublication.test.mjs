@@ -16,7 +16,7 @@ import {
   statusSendWait, statusPrewarmBudget, NOISE_FRAME_MAX_BYTES, describeStatusError,
   prewarmStatusRecipients, statusCacheTtlMs, repairDeviceListCache,
   prepareStatusMedia, sweepStaleStatusTemp, _resetStatusTempSweepForTests, STATUS_TEMP_ROOT,
-  splitStatusDelivery, describeStatusDelivery, statusPartSize, createStatusLiveReport, describeStatusLive,
+  splitStatusDelivery, describeStatusDelivery, statusPartSize, createStatusLiveReport, describeStatusLive, resumeStatusDeliveries, _resetStatusResumeForTests,
 } from "../lib/eplugins/messageApi.js";
 import * as miasState from "../lib/eplugins/miasState.js";
 
@@ -26,6 +26,7 @@ process.env.STATUS_ADDRESS_BOOK_FILE = path.join(tmp, "book.json");
 process.env.STATUS_PRIVACY_FILE = path.join(tmp, "privacy.json");
 process.env.STATUS_PRIVACY_EVENT_WAIT_MS = "100";
 process.env.STATUS_SCHEDULE_FILE = path.join(tmp, "status-schedules.json");
+process.env.STATUS_RESUME_FILE = path.join(tmp, "status-resume.json");
 // This file checks the publication engine of ONE delivery part (audience, preparation, frame check, acks, media).
 // Delivery of big audiences in several parts of the same status is covered at the end of this file.
 process.env.MIAS_STATUS_PART_SIZE = "1000000";
@@ -845,15 +846,46 @@ test("a part that fails before sending is tried once more; a second failure skip
   assert.match(describeStatusDelivery(summary), /reached 3000 of 4000 people\. 1000 could not be reached: socket busy/);
 });
 
-test("connection closes mid-delivery: stops, nothing is re-sent, the owner is told how many were not reached", async () => {
+test("connection closes mid-delivery: paused and saved, then continues after reconnect with the same status, nobody twice", async () => {
   const f = partsSock({ onRelay: (i, s) => { if (i === 1) s.__retired = true; } });
-  const fin = deferred();
-  await publishStatus(f.sock, { text: "drop" }, { statusJidList: audienceOf(5000), partSize: 1000, onComplete: fin.resolve });
-  const summary = await fin.p;
+  const edits = [];
+  const live = createStatusLiveReport({
+    audience: { recipients: 5000, privacy: "contacts" },
+    send: async (t) => { edits.push(["send", t]); return { key: { id: "REPORT1", remoteJid: "999@s.whatsapp.net", fromMe: true } }; },
+    edit: async (key, t) => { edits.push(["edit", t]); },
+  });
+  let completed = null;
+  const r = await publishStatus(f.sock, { text: "drop" }, { statusJidList: audienceOf(5000), partSize: 1000, onProgress: live.progress, onComplete: (s) => { completed = s; live.complete(s); } });
+  await live.posted(r);
+  await new Promise((res) => setTimeout(res, 300));
+  assert.equal(completed, null, "not reported as failed: it is paused");
   assert.equal(f.relays.length, 2);
-  assert.equal(summary.delivered, 3000);
-  assert.equal(summary.failed, 2000);
-  assert.match(summary.reason, /connection closed/);
+  await _resetStatusResumeForTests(); // simulate a restart: only the file on disk is left
+  const saved = JSON.parse(fs.readFileSync(process.env.STATUS_RESUME_FILE, "utf8"));
+  assert.equal(saved.jobs.length, 1);
+  assert.equal(saved.jobs[0].id, r.id);
+  assert.equal(saved.jobs[0].delivered, 3000);
+  assert.equal(saved.jobs[0].report.key.id, "REPORT1");
+  // the new connection after restart
+  const g = partsSock();
+  const chatSends = [];
+  const realSend = g.sock.sendMessage;
+  g.sock.sendMessage = async (jid, content, opts) => { if (jid !== "status@broadcast") { chatSends.push(content); return { key: { id: "X", remoteJid: jid, fromMe: true } }; } return realSend(jid, content, opts); };
+  const started = await resumeStatusDeliveries(g.sock, { delayMs: 0 });
+  assert.equal(started, 1);
+  for (let i = 0; i < 100 && fs.existsSync(process.env.STATUS_RESUME_FILE); i++) await new Promise((res) => setTimeout(res, 50));
+  assert.equal(fs.existsSync(process.env.STATUS_RESUME_FILE), false, "removed once everyone has it");
+  assert.equal(g.sends.length, 0, "never posted again");
+  assert.equal(g.relays.length, 2);
+  assert.ok(g.relays.every((x) => x.opts.messageId === r.id && x.message.extendedTextMessage.text === "drop"), "same status id and content");
+  const all = [...f.sends[0].opts.statusJidList, ...f.relays.flatMap((x) => x.opts.statusJidList), ...g.relays.flatMap((x) => x.opts.statusJidList)];
+  assert.equal(all.length, 5000);
+  assert.equal(new Set(all).size, 5000, "nobody gets it twice");
+  await new Promise((res) => setTimeout(res, 100));
+  assert.ok(chatSends.every((c) => c.edit?.id === "REPORT1"), "keeps editing the same reply");
+  assert.match(chatSends.at(-1).text, /All sent to contacts: 5,000\/5,000 in 5 batches/);
+  // a second reconnect has nothing left to do
+  assert.equal(await resumeStatusDeliveries(g.sock, { delayMs: 0 }), 0);
 });
 
 test("the same status cannot be posted again while its parts are still going out", async () => {

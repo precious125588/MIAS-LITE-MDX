@@ -4397,6 +4397,8 @@ async function connectToWA(_0x4ec381 = ![]) {
         } catch {}
         // Re-arm saved .scstatus schedules on this connection (they persist across restarts).
         import("./lib/eplugins/miasState.js").then((m) => m.restoreStatusSchedules(_0x5ec14e)).catch((e) => console.error("[scstatus] could not restore schedules:", e?.message || e));
+        // Continue a .setstatus / .scstatus delivery that a restart, update or disconnect interrupted (same status, next batch).
+        import("./lib/eplugins/messageApi.js").then((m) => m.resumeStatusDeliveries(_0x5ec14e)).catch((e) => console.error("[status] could not resume status delivery:", e?.message || e));
         // Load the whole saved-contacts list once the first sync has settled, so the first status already
         // reaches every contact instead of only the ones seen so far. Stored on disk; refreshed every 12 hours.
         {
