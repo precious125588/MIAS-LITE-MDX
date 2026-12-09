@@ -175,7 +175,10 @@ function installVideoDiskSend(sock, { dir = null } = {}) {
       // Universal cache layer: covers media commands that send buffers/URLs
       // directly instead of using one of the dedicated disk-delivery helpers.
       const mediaKey = DISK_KEYS.find((key) => payload[key]);
-      if (mediaKey) {
+      // Channels take plain (unencrypted) uploads: media saved from a normal chat cannot be
+      // reused there, and a channel upload must never be reused in a normal chat.
+      const isChannel = typeof jid === "string" && jid.endsWith("@newsletter");
+      if (mediaKey && !isChannel) {
         try {
           const mediaCache = require("./mediaDeliveryCache.cjs");
           const source = content[mediaKey];
@@ -230,7 +233,7 @@ function installVideoDiskSend(sock, { dir = null } = {}) {
         console.error(`[CDN-CACHE] FAILED method=fresh media=${mediaKey || "unknown"} target=${jid === "status@broadcast" ? "status" : "chat"} error=${sendErr?.message || sendErr}`);
         throw sendErr;
       }
-      if (result?.key?.id && mediaKey) {
+      if (result?.key?.id && mediaKey && !isChannel) {
         console.log(`[CDN-CACHE] SUCCESS method=fresh media=${mediaKey || "unknown"} target=${jid === "status@broadcast" ? "status" : "chat"} cache=miss`);
         try {
           const mediaCache = require("./mediaDeliveryCache.cjs");

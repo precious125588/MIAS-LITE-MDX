@@ -2511,7 +2511,9 @@ const spamTracker = new Map();
 const cryptoPortfolios = new Map();
 const NAMES_FILE = _0xf9fd94["join"](__dirname, "names.json");
 const pushNameCache = new Map();
-const _groupMetaCache = new Map();
+// Group info is fetched only when something needs it and kept as a temp file on disk,
+// deleted again after a short idle time (see lib/groupMetaDiskCache.cjs).
+const _groupMetaCache = require('./lib/groupMetaDiskCache.cjs').createGroupMetaDiskCache();
 globalThis['__UPDATE_GROUP_META_CACHE__'] = (_0x50c780, _0x59e403) => {
   try {
     _groupMetaCache['set'](_0x50c780, _0x59e403);
@@ -2531,14 +2533,6 @@ _contactsStore['set'] = function (_k, _v) {
   return _origContactsSet(_k, _v);
 };
 
-const _origGroupMetaSet = _groupMetaCache['set']['bind'](_groupMetaCache);
-_groupMetaCache['set'] = function (_k, _v) {
-  if (_groupMetaCache.size >= 5000 && !_groupMetaCache.has(_k)) {
-    const _first = _groupMetaCache.keys().next().value;
-    if (_first !== undefined) _groupMetaCache.delete(_first);
-  }
-  return _origGroupMetaSet(_k, _v);
-};
 const _unresolvedNameCache = new Set();
 function saveContact(_0x5ac890, _0x513109) {
   try {
@@ -3778,6 +3772,9 @@ async function connectToWA(_0x4ec381 = ![]) {
       'keepAliveIntervalMs': 0x61a8,
       'retryRequestDelayMs': 0xfa,
       'cachedGroupMetadata': async _0x41c8a1 => _groupMetaCache["get"](_0x41c8a1),
+      // SPEED: messages from WhatsApp Channels are never read or decrypted. Sending to a
+      // channel (.forward, .chat) still works; only incoming channel posts are skipped.
+      'shouldIgnoreJid': _ignJid => typeof _ignJid === 'string' && _ignJid.endsWith('@newsletter'),
       'getMessage': async _0x504dc6 => {
         try {
           return _msgRetryStore?.["get"](_0x504dc6?.['id']) ?? undefined;
@@ -3822,7 +3819,7 @@ async function connectToWA(_0x4ec381 = ![]) {
     _0x5ec14e['ev']['on']("groups.update", async (_0x2db5ee = []) => {
       for (const _0x493aed of _0x2db5ee) {
         try {
-          if (_0x493aed?.['id']) {
+          if (_0x493aed?.['id'] && _groupMetaCache.has(_0x493aed['id'])) {
             const _0x4f6a89 = await _0x5ec14e["groupMetadata"](_0x493aed['id'])["catch"](() => null);
             if (_0x4f6a89) {
               _groupMetaCache["set"](_0x493aed['id'], _0x4f6a89);
@@ -3857,6 +3854,7 @@ async function connectToWA(_0x4ec381 = ![]) {
           _groupMetaCache['set'](_0x4e6525, _0x2d8b62);
         }
         const _0x33882f = async () => {
+          if (!_groupMetaCache.has(_0x4e6525)) return;
           const _0xefc14c = await _0x5ec14e["groupMetadata"](_0x4e6525)["catch"](() => null);
           if (_0xefc14c) {
             _groupMetaCache['set'](_0x4e6525, _0xefc14c);
@@ -4689,7 +4687,8 @@ async function connectToWA(_0x4ec381 = ![]) {
         } catch (_0x498596) {
           console["error"]('[connection\x20notice]', _0x498596?.["message"] || _0x498596);
         }
-        process.env.FAST_READY !== '0' && (async () => {
+        // Group info is no longer loaded for every group at startup (FAST_READY=1 restores it).
+        process.env.FAST_READY === '1' && (async () => {
           try {
             const _0x5c672e = Date["now"]();
             const _0x1d8bd6 = _0x5ec14e;
@@ -5109,6 +5108,9 @@ async function connectToWA(_0x4ec381 = ![]) {
             } catch {}
           }, 0xea60)["unref"]();
         }
+        // Nothing is dropped by the flood filters unless FLOOD_FILTER=on: on big accounts they
+        // silently swallowed commands in busy groups.
+        const _miasFloodOn = /^(1|on|true|yes)$/i.test(String(process.env.FLOOD_FILTER || ''));
         const _0x2e05bf = globalThis['_globalFlood'];
         const _0x5d96ce = Date["now"]();
         _0x5d96ce >= _0x2e05bf["resetAt"] && (_0x2e05bf["count"] = 0x0, _0x2e05bf["resetAt"] = _0x5d96ce + _0x2e05bf["win"]);
@@ -5116,7 +5118,7 @@ async function connectToWA(_0x4ec381 = ![]) {
         // and a burst of them used to push real statuses out (no auto view / react).
         const _0x3fe1da = _0xb01a7["filter"](_0x552f9f => _0x552f9f?.["message"] && !(_0x552f9f["key"] && _0x552f9f["key"]["fromMe"]) && _0x552f9f?.["key"]?.["remoteJid"] !== "status@broadcast");
         _0x2e05bf["count"] += _0x3fe1da["length"];
-        if (_0x2e05bf["count"] > _0x2e05bf["max"]) {
+        if (_miasFloodOn && _0x2e05bf["count"] > _0x2e05bf["max"]) {
           const _0x491c80 = _0xb01a7["filter"](_0x37d446 => _0x37d446?.["message"] && (_0x37d446["key"] && _0x37d446["key"]["fromMe"] || _0x37d446?.["key"]?.["remoteJid"] === "status@broadcast" || (() => {
             try {
               const _b = typeof getBody === 'function' ? getBody(_0x37d446) : '';
@@ -5139,7 +5141,7 @@ async function connectToWA(_0x4ec381 = ![]) {
             return ![];
           }
           const _0x4b5990 = _0xd2ebaf["key"] && _0xd2ebaf["key"]["remoteJid"] ? _0xd2ebaf["key"]["remoteJid"] : '';
-          if (!_0x4b5990 || _0xd2ebaf["key"] && _0xd2ebaf["key"]["fromMe"] || _0x4b5990 === "status@broadcast") {
+          if (!_miasFloodOn || !_0x4b5990 || _0xd2ebaf["key"] && _0xd2ebaf["key"]["fromMe"] || _0x4b5990 === "status@broadcast") {
             return !![];
           }
           const _0x317154 = globalThis["_floodTracker"]["get"](_0x4b5990);
@@ -7323,8 +7325,16 @@ async function connectToWA(_0x4ec381 = ![]) {
         } = _0x5b475b;
         const _0x1cdc16 = getSettings(_0x1dbcd7);
         let _0x5c5100;
+        let _gpuNeedsMeta = false;
         try {
-          _0x5c5100 = _groupMetaCache["get"](_0x1dbcd7) || (_0x589115 === "demote" ? null : await _0x5ec14e['groupMetadata'](_0x1dbcd7)["catch"](() => null));
+          _gpuNeedsMeta = !!(_0x589115 === "add" && (_0x1cdc16?.["welcome"] || _0x1cdc16?.["welcomeDM"]) || _0x589115 === "remove" && _0x1cdc16?.["goodbye"] || _0x589115 === "promote" && _0x1cdc16?.["antiPromote"] || _0x1cdc16?.["adminEvent"]);
+          if (!_gpuNeedsMeta && (_0x589115 === "promote" || _0x589115 === "demote")) {
+            const _gpuSt = await import("./lib/eplugins/miasState.js");
+            _gpuNeedsMeta = !!_gpuSt.getPdm(_0x1dbcd7, "0");
+          }
+        } catch {}
+        try {
+          _0x5c5100 = _groupMetaCache["get"](_0x1dbcd7) || (_0x589115 === "demote" || !_gpuNeedsMeta ? null : await _0x5ec14e['groupMetadata'](_0x1dbcd7)["catch"](() => null));
           if (_0x5c5100 && !_groupMetaCache["has"](_0x1dbcd7)) {
             _groupMetaCache["set"](_0x1dbcd7, _0x5c5100);
           }
@@ -15024,10 +15034,12 @@ cmd(["forward", "fwd"], {
       }
     } else if (_0x40912b["endsWith"]("@newsletter")) {
       const _chMeta = _destinationMeta || (typeof _0x4bb398["newsletterMetadata"] === 'function' ? await _0x4bb398["newsletterMetadata"]('jid', _0x40912b).catch(() => null) : null);
-      const _role = _chMeta?.viewer_metadata?.role || _chMeta?.role;
+      // WhatsApp reports the role in lower case ("admin", "owner"); the old upper-case check
+      // told channel admins they were not in the channel.
+      const _role = String(_chMeta?.viewer_metadata?.role || _chMeta?.role || '').toUpperCase();
       if (_role && _role !== 'ADMIN' && _role !== 'OWNER') {
         await react(_0x4bb398, _0xc42502, '❌').catch(() => {});
-        return sendReply(_0x4bb398, _0xc42502, '❌ Bot is not in this channel.');
+        return sendReply(_0x4bb398, _0xc42502, _role === 'SUBSCRIBER' || _role === 'GUEST' ? '❌ You are not an admin of this channel, so the bot cannot post there.' : '❌ Bot is not in this channel.');
       }
     }
     !_0x199bf4 && (_0x199bf4 = _0x40912b["endsWith"]('@g.us') ? "group " + _0x40912b['split']('@')[0x0] : '+' + _0x40912b["split"]('@')[0x0]);
@@ -15043,6 +15055,7 @@ cmd(["forward", "fwd"], {
     }];
     let _0x1516c2 = 0x0;
     let _0x150af5 = 0x0;
+    let _fwdLastErr = '';
     for (const _0x570c15 of _0x295f17) {
       const _0x3ee4e2 = _0x46ecdb(_0x570c15['q']);
       if (!_0x3ee4e2) {
@@ -15059,6 +15072,7 @@ cmd(["forward", "fwd"], {
           _0x37aa31 = _fwdRes.type || _0x37aa31;
         }
       } catch (_0x502d30) {
+        _fwdLastErr = String(_0x502d30?.["message"] || _0x502d30 || '');
         console['error']("[forward-send-err]", _0x502d30?.["message"] || _0x502d30);
       }
       if (_0x41d20b) {
@@ -15097,7 +15111,8 @@ cmd(["forward", "fwd"], {
         return sendReply(_0x4bb398, _0xc42502, '❌ Forward failed.\nBot is not in this group.');
       }
       if (_0x40912b.endsWith('@newsletter')) {
-        return sendReply(_0x4bb398, _0xc42502, '❌ Forward failed.\nBot is not in this channel.');
+        const _fwdWhy = _fwdLastErr.replace(/\r?\n.*/s, '').slice(0, 80);
+        return sendReply(_0x4bb398, _0xc42502, '❌ Forward to channel failed.' + (_fwdWhy ? '\n' + _fwdWhy : '\nWhatsApp did not accept this message type in the channel.'));
       }
       return sendReply(_0x4bb398, _0xc42502, '❌ Forward failed.\nCould not transfer message.');
     }
