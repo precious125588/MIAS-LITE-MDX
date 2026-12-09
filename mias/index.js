@@ -1238,6 +1238,46 @@ async function __miasFullDpBuffer(_0x3c1c78) {
   }
 }
 globalThis["__miasFullDpBuffer"] = __miasFullDpBuffer;
+// .fulldpch — channel version of the .fulldp logic. WhatsApp's channel-picture endpoint crops any
+// non-square picture to a centre square (that is what cut the image and left a small, soft square),
+// so the full image is fitted inside a 720×720 square instead, nothing cropped, and the empty space
+// is filled with a blurred, enlarged copy of the same image. Small images are scaled up to fill
+// the square. Sharp first (one thread, no cache, one retry), then jimp (pure JS).
+async function __miasFullDpChannelBuffer(_fcIn) {
+  if (!Buffer.isBuffer(_fcIn) || _fcIn.length === 0) throw new TypeError("A non-empty image buffer is required.");
+  const _S = 720;
+  let _fcErr = null;
+  try {
+    const _sharp = require("sharp");
+    try { _sharp.concurrency(1); _sharp.cache(false); } catch {}
+    for (let _try = 0; _try < 2; _try++) {
+      try {
+        const _src = await _sharp(_fcIn).rotate().toBuffer();
+        const _fg = await _sharp(_src).resize(_S, _S, { fit: "inside", kernel: "lanczos3" }).png().toBuffer({ resolveWithObject: true });
+        const _bg = await _sharp(_src).resize(_S, _S, { fit: "cover" }).blur(28).modulate({ brightness: 0.85 }).toBuffer();
+        const _out = await _sharp(_bg)
+          .composite([{ input: _fg.data, left: Math.round((_S - _fg.info.width) / 2), top: Math.round((_S - _fg.info.height) / 2) }])
+          .jpeg({ quality: 100, chromaSubsampling: "4:4:4" })
+          .toBuffer();
+        if (Buffer.isBuffer(_out) && _out.length > 0) return _out;
+      } catch (_e) {
+        _fcErr = _e;
+        if (_try === 0) await new Promise((_r) => setTimeout(_r, 750));
+      }
+    }
+  } catch (_e) { _fcErr = _fcErr || _e; }
+  try {
+    const _Jimp = require("jimp");
+    const _img = await _Jimp.read(_fcIn);
+    const _bg = _img.clone().cover(_S, _S).blur(20).brightness(-0.15);
+    const _fg = _img.clone().scaleToFit(_S, _S);
+    _bg.composite(_fg, Math.round((_S - _fg.getWidth()) / 2), Math.round((_S - _fg.getHeight()) / 2));
+    return await _bg.quality(100).getBufferAsync(_Jimp.MIME_JPEG);
+  } catch (_je) {
+    throw new Error("Could not process the image (" + String(_fcErr?.message || _je?.message || _je) + ").");
+  }
+}
+globalThis["__miasFullDpChannelBuffer"] = __miasFullDpChannelBuffer;
 function __miasIsValidProfileBuf(_0x3b315c) {
   return Buffer["isBuffer"](_0x3b315c) && _0x3b315c["length"] > 0xc8 && (_0x3b315c[0x0] === 0xff && _0x3b315c[0x1] === 0xd8 || _0x3b315c[0x0] === 0x89 && _0x3b315c[0x1] === 0x50 && _0x3b315c[0x2] === 0x4e && _0x3b315c[0x3] === 0x47);
 }
@@ -51288,8 +51328,8 @@ if (typeof __miasApplyDynamicOwnerName === 'function') {
     if (!_ch) return __ocFail(_sock, _msg, _usage);
     try {
       if (_full) {
-        // Same logic as .fulldp: the whole image, no crop, no borders, fitted inside 720×720.
-        const _buf = await __miasFullDpBuffer(_img);
+        // .fulldp logic for channels: the whole image, fitted in a 720×720 square so WhatsApp has nothing to crop.
+        const _buf = await __miasFullDpChannelBuffer(_img);
         if (!Buffer.isBuffer(_buf) || _buf.length === 0) throw new Error("Could not prepare the full picture.");
         await __ocTimeout(_sock["newsletterUpdate"](_ch.jid, { 'picture': _buf.toString("base64") }), 30000, "Channel picture upload");
       } else {
