@@ -40153,16 +40153,42 @@ cmd(["scstatus", "schedulestatus"], {
 
 // .reshare: reply to a status (or any video, image, audio or text) and it is saved and posted to YOUR status,
 // exactly like .setstatus / .scstatus: same privacy audience, same batches, same live report, same reactions.
-// Owner only (also listed in __WA_OWNER_CMDS, so the WHATSAPP-menu owner gate applies to every alias).
-cmd(["reshare", "repost", "restatus", "sharestatus", "rstatus"], {
-  'desc': "Save a status/video/image/audio/text you reply to and post it to your WhatsApp status — .reshare [new caption] (reply to it). Also .reshare <text>, .reshare <time> to schedule, .reshare list, .reshare del <time>",
-  'category': "WHATSAPP",
-  'ownerOnly': true
-}, __miasStatusPostHandler('reshare', {
+// STRICT OWNER ONLY. Listed in __WA_OWNER_CMDS (menu gate) AND checked again inside the handler, so it stays
+// owner-only on every route that reaches it (normal dispatch, joint/multi commands, numbered options, aliases,
+// plugins calling the handler directly) and even if an outer permission check throws.
+// Allowed: the bot's own account (message sent from the paired number) or the configured OWNER_NUMBER/OWNER_JID.
+// Not allowed: sudo users, VIP sudo, group admins, command grants, everyone else. Any error = refused.
+// Refusals are silent, so other people never learn the command exists.
+const __miasReshareIsOwner = (_msg) => {
+  try {
+    if (!_msg || !_msg.key) return false;
+    if (_msg.key.fromMe === true) return true;
+    const _sender = getSender(_msg);
+    if (!_sender) return false;
+    return isOwner(_sender) === true;
+  } catch {
+    return false;
+  }
+};
+const __miasReshareHandler = __miasStatusPostHandler('reshare', {
   privateReports: true,
   // 3 lines max
   usage: (p) => `*${p}reshare* — reply to a status/video/image/audio/text\n${p}reshare [new caption] · ${p}reshare <text>\n${p}reshare <time> · ${p}reshare list · ${p}reshare del <time>`,
-}));
+});
+const __miasReshareOwnerOnly = async (_sock, _msg, _args) => {
+  if (!__miasReshareIsOwner(_msg)) {
+    try { console.log('[reshare] blocked non-owner:', String(getSender(_msg) || _msg?.key?.remoteJid || 'unknown')); } catch {}
+    return;
+  }
+  return __miasReshareHandler(_sock, _msg, _args);
+};
+globalThis.__miasReshareIsOwner = __miasReshareIsOwner;
+cmd(["reshare", "repost", "restatus", "sharestatus", "rstatus"], {
+  'desc': "Save a status/video/image/audio/text you reply to and post it to your WhatsApp status — .reshare [new caption] (reply to it). Also .reshare <text>, .reshare <time> to schedule, .reshare list, .reshare del <time>",
+  'category': "WHATSAPP",
+  'ownerOnly': true,
+  'strictOwner': true
+}, __miasReshareOwnerOnly);
 
 cmd(["dalle", "dalle3", "dallexl"], {
   'desc': 'Generate\x20image\x20with\x20DALL-E\x203\x20XL\x20—\x20.dalle\x20<prompt>',
