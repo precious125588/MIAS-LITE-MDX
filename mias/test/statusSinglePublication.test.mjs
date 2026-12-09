@@ -16,6 +16,7 @@ import {
   statusSendWait, statusPrewarmBudget, NOISE_FRAME_MAX_BYTES, describeStatusError,
   prewarmStatusRecipients, statusCacheTtlMs, repairDeviceListCache,
   prepareStatusMedia, sweepStaleStatusTemp, _resetStatusTempSweepForTests, STATUS_TEMP_ROOT,
+  splitStatusDelivery, describeStatusDelivery,
 } from "../lib/eplugins/messageApi.js";
 import * as miasState from "../lib/eplugins/miasState.js";
 
@@ -25,6 +26,11 @@ process.env.STATUS_ADDRESS_BOOK_FILE = path.join(tmp, "book.json");
 process.env.STATUS_PRIVACY_FILE = path.join(tmp, "privacy.json");
 process.env.STATUS_PRIVACY_EVENT_WAIT_MS = "100";
 process.env.STATUS_SCHEDULE_FILE = path.join(tmp, "status-schedules.json");
+// This file checks the publication engine of ONE delivery part (audience, preparation, frame check, acks, media).
+// Delivery of big audiences in several parts of the same status is covered in statusDeliveryParts.test.mjs.
+process.env.MIAS_STATUS_PART_SIZE = "1000000";
+process.env.MIAS_STATUS_PART_GAP_MS = "0";
+process.env.MIAS_STATUS_PART_RETRY_MS = "0";
 
 const pn = (i) => `${2340000000 + i}@s.whatsapp.net`;
 const lid = (i) => `${9100000000 + i}@lid`;
@@ -551,15 +557,11 @@ test("index.js key save: big writes are split into slices (each under the same d
   assert.deepEqual(out.flatMap(flat), flat(big), "every entry, including deletions (null), once and in order");
 });
 
-test("no application-level status batching remains in the code", () => {
+test("one status keeps one message id: one sendMessage call, extra parts only relay the same message", () => {
   const dir = path.dirname(new URL(import.meta.url).pathname);
   const api = fs.readFileSync(path.join(dir, "..", "lib", "eplugins", "messageApi.js"), "utf8");
-  const index = fs.readFileSync(path.join(dir, "..", "index.js"), "utf8");
-  for (const name of ["STATUS_BATCH_SIZE", "statusBatchSize", "splitStatusAudience", "sendRemainingStatusBatches", "startRest", "newStatusMessageId", "describeStatusBatches", "onBatchesDone"]) {
-    assert.equal(api.includes(name), false, `messageApi.js still has ${name}`);
-    assert.equal(index.includes(name), false, `index.js still has ${name}`);
-  }
   assert.equal((api.match(/sock\.sendMessage\(STATUS_JID/g) || []).length, 1, "one status send call in publishStatus");
+  assert.match(api, /sock\.relayMessage\(STATUS_JID, message, \{ messageId: idNow, statusJidList: part \}\)/, "parts reuse the posted message and its id");
 });
 
 // ---- Baileys device-list cache, batched session reads, one PN->LID mapping pass ----
@@ -695,4 +697,146 @@ test('"My contacts except": each mapped candidate is mapped to its LID once (not
   assert.deepEqual(new Set(a.jids.slice(0, -1)), new Set(expected));
   assert.equal(a.recipients, 1198);
   assert.equal(a.jids.at(-1), "555:4@lid".replace(":4", ""));
+});
+
+// ---- Big audiences: one status, one message id, delivered in parts of 1,000 people ----
+// (parts are tested with partSize 1000; the default is 1,000 people when MIAS_STATUS_PART_SIZE is not set)
+
+const OWNER = "123@s.whatsapp.net";
+
+function partsSock({ ackFor = () => "ok", relayError = () => null, onRelay = () => {} } = {}) {
+  _resetAddressBooksForTests();
+  const ws = new EventEmitter();
+  const sends = [];
+  const relays = [];
+  const flushes = { devices: 0, sessions: 0 };
+  let keyWaits = 0;
+  let n = 0;
+  const cache = (name) => ({ keys: async () => [], flushAll: async () => { flushes[name]++; } });
+  const ack = (id, kind) => {
+    if (kind === "none") return;
+    setTimeout(() => ws.emit("CB:ack,class:message", { attrs: { id, class: "message", ...(kind === "ok" ? {} : { error: kind }) } }), 1);
+  };
+  const s = {
+    user: { id: "123:4@s.whatsapp.net" },
+    ws, ev: new EventEmitter(), store: { contacts: {} },
+    userDevicesCache: cache("devices"),
+    __miasSignalCache: cache("sessions"),
+    __miasKeyWritesIdle: () => { keyWaits++; return Promise.resolve(); },
+    getUSyncDevices: async (jids) => jids.map((j) => ({ user: j.split("@")[0], device: 0, jid: j })),
+    assertSessions: async () => true,
+    sendMessage: async (jid, content, opts = {}) => {
+      const id = `3EB0STATUS${++n}`;
+      sends.push({ jid, opts, id });
+      ack(id, "ok");
+      return { key: { id, remoteJid: jid, fromMe: true }, message: { extendedTextMessage: { text: content.text } } };
+    },
+    relayMessage: async (jid, message, opts) => {
+      const i = relays.length;
+      const err = relayError(i, opts);
+      relays.push({ jid, message, opts, failed: !!err });
+      onRelay(i, s);
+      if (err) throw err;
+      ack(opts.messageId, ackFor(i, opts));
+      return opts.messageId;
+    },
+  };
+  installAppState(s, { contacts: [] });
+  return { sock: s, sends, relays, flushes, keyWaits: () => keyWaits };
+}
+
+const deferred = () => { let resolve; const p = new Promise((r) => { resolve = r; }); return { p, resolve }; };
+
+test("split: every person in exactly one part, order kept, owner in the first part", () => {
+  const jids = [...audienceOf(2500), OWNER];
+  const parts = splitStatusDelivery(jids, new Set([OWNER]), 1000);
+  assert.equal(parts.length, 3);
+  assert.deepEqual(parts.map((p) => p.length), [1001, 1000, 500]);
+  assert.ok(parts[0].includes(OWNER));
+  assert.deepEqual(parts.flat().filter((j) => j !== OWNER), audienceOf(2500));
+  assert.deepEqual(splitStatusDelivery([OWNER], new Set([OWNER]), 1000), [[OWNER]]);
+});
+
+test("50,000 contacts: one status id, 50 parts, everyone exactly once, memory released between parts", { timeout: 120000 }, async () => {
+  const f = partsSock();
+  const jids = [...audienceOf(50000), OWNER];
+  const fin = deferred();
+  const r = await publishStatus(f.sock, { text: "big" }, { statusJidList: jids, partSize: 1000, onComplete: fin.resolve });
+  assert.equal(f.sends.length, 1, "one sendMessage (the first part)");
+  assert.equal(f.sends[0].opts.statusJidList.length, 1001);
+  assert.ok(f.sends[0].opts.statusJidList.includes(OWNER));
+  assert.deepEqual(r.background, { parts: 50, remaining: 49000 });
+  const summary = await fin.p;
+  assert.equal(f.relays.length, 49);
+  assert.ok(f.relays.every((x) => x.opts.messageId === r.id && x.jid === "status@broadcast"), "same id for every part");
+  assert.ok(f.relays.every((x) => x.message.extendedTextMessage.text === "big"), "same message for every part");
+  const all = [...f.sends[0].opts.statusJidList, ...f.relays.flatMap((x) => x.opts.statusJidList)];
+  assert.equal(all.length, jids.length);
+  assert.equal(new Set(all).size, jids.length, "nobody gets it twice");
+  assert.equal(summary.delivered, jids.length);
+  assert.equal(summary.failed, 0);
+  assert.equal(summary.parts, 50);
+  assert.ok(f.flushes.devices >= 49 && f.flushes.sessions >= 49, "caches emptied before each part");
+  assert.ok(f.keyWaits() >= 49, "pending key saves drained before each part");
+  assert.match(describeStatusDelivery(summary), /delivered to all 50001 people \(50 parts/);
+});
+
+test("small audience: one send, no background parts", async () => {
+  const f = partsSock();
+  const r = await publishStatus(f.sock, { text: "small" }, { statusJidList: audienceOf(400), partSize: 1000 });
+  assert.equal(f.sends.length, 1);
+  assert.equal(f.relays.length, 0);
+  assert.equal(r.background, null);
+});
+
+test("WhatsApp refuses a repeat delivery under the same id: that part and the rest go under one fresh id", async () => {
+  const f = partsSock({ ackFor: (i) => (i === 0 ? "409" : "ok") });
+  const fin = deferred();
+  const r = await publishStatus(f.sock, { text: "fallback" }, { statusJidList: audienceOf(3000), partSize: 1000, onComplete: fin.resolve });
+  const summary = await fin.p;
+  assert.equal(f.relays.length, 3, "part 2 re-sent once under a new id, then part 3");
+  assert.equal(f.relays[0].opts.messageId, r.id);
+  assert.notEqual(f.relays[1].opts.messageId, r.id);
+  assert.equal(f.relays[1].opts.messageId, f.relays[2].opts.messageId);
+  assert.deepEqual(f.relays[1].opts.statusJidList, f.relays[0].opts.statusJidList);
+  assert.equal(summary.failed, 0);
+  assert.equal(summary.delivered, 3000);
+  assert.equal(summary.sameId, false);
+});
+
+test("a part that fails before sending is tried once more; a second failure skips only that part", async () => {
+  const boom = new Error("socket busy");
+  const f = partsSock({ relayError: (i) => (i === 0 || i === 2 || i === 3 ? boom : null) });
+  const fin = deferred();
+  await publishStatus(f.sock, { text: "retry" }, { statusJidList: audienceOf(4000), partSize: 1000, onComplete: fin.resolve });
+  const summary = await fin.p;
+  // part2: fail, ok. part3: fail, fail. part4: ok
+  assert.equal(f.relays.length, 5);
+  assert.equal(summary.failed, 1000);
+  assert.equal(summary.delivered, 3000);
+  assert.match(describeStatusDelivery(summary), /reached 3000 of 4000 people\. 1000 could not be reached: socket busy/);
+});
+
+test("connection closes mid-delivery: stops, nothing is re-sent, the owner is told how many were not reached", async () => {
+  const f = partsSock({ onRelay: (i, s) => { if (i === 1) s.__retired = true; } });
+  const fin = deferred();
+  await publishStatus(f.sock, { text: "drop" }, { statusJidList: audienceOf(5000), partSize: 1000, onComplete: fin.resolve });
+  const summary = await fin.p;
+  assert.equal(f.relays.length, 2);
+  assert.equal(summary.delivered, 3000);
+  assert.equal(summary.failed, 2000);
+  assert.match(summary.reason, /connection closed/);
+});
+
+test("the same status cannot be posted again while its parts are still going out", async () => {
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const f = partsSock();
+  f.sock.__miasKeyWritesIdle = () => gate;
+  const fin = deferred();
+  const jids = audienceOf(3000);
+  await publishStatus(f.sock, { text: "dup" }, { statusJidList: jids, partSize: 1000, onComplete: fin.resolve });
+  await assert.rejects(publishStatus(f.sock, { text: "dup" }, { statusJidList: jids, partSize: 1000 }), (e) => e instanceof StatusPostError && e.stage === "duplicate");
+  release();
+  await fin.p;
 });

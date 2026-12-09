@@ -702,6 +702,7 @@ export async function runScheduledStatus(id) {
     const shared = api.describeStatusAudience(audience);
     await api.publishStatus(sock, content, {
       statusJidList: audience.jids,
+      onComplete: (summary) => notifyStatusChat(entry, sock, `Scheduled status (${entry.time}): ${api.describeStatusDelivery(summary)}`),
       onLate: (r) => {
         const current = statusScheduleStore.get(id);
         if (r.ok) {

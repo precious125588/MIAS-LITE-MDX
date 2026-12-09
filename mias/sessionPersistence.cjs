@@ -10,10 +10,18 @@ const { isJsonOnly } = require('./lib/storageMode.cjs');
 let _pool = null;
 let _poolUrl = null;
 let _testPool = null;
-const _fileDigests = new Map();
-// PERF: file stat signature (ino:size:mtime) per synced file, so unchanged auth
-// files are skipped without being read, parsed and hashed on every backup.
-const _fileStats = new Map();
+// PERF + MEMORY: what was last backed up, per session folder: file name -> "ino:size:mtime|digest".
+// Unchanged auth files are skipped without being read, parsed and hashed on every backup. One compact
+// entry per file (folder path stored once, short digest) keeps this small even when a big status leaves
+// 100,000+ Signal session files in the folder; two maps keyed by full paths used tens of MB of heap.
+const _synced = new Map();
+const _syncedDir = (dir) => {
+  const key = path.resolve(String(dir || '.'));
+  let m = _synced.get(key);
+  if (!m) { m = new Map(); _synced.set(key, m); }
+  return m;
+};
+const _fileDigests = { clear: () => _synced.clear() };
 
 function setPoolForTesting(pool) {
   _testPool = pool;
@@ -240,15 +248,17 @@ async function syncSessionSnapshot(sessionId, sessionDir) {
 
     try {
       const fullPath = path.join(sessionDir, fn);
-      const digestKey = `${path.resolve(sessionDir)}:${cleanFn}`;
+      const seen = _syncedDir(sessionDir);
+      const prev = seen.get(cleanFn);
       const st = await fs.promises.stat(fullPath);
       const sig = `${st.ino}:${st.size}:${st.mtimeMs}`;
-      if (_fileDigests.has(digestKey) && _fileStats.get(digestKey) === sig) continue;
+      const bar = prev ? prev.indexOf('|') : -1;
+      if (prev && prev.slice(0, bar) === sig) continue;
       const content = await fs.promises.readFile(fullPath, 'utf8');
       if (!content || !content.trim()) { failed++; continue; }
       JSON.parse(content); // never persist a partially written auth document
-      const digest = createHash('sha256').update(content).digest('hex');
-      if (_fileDigests.get(digestKey) === digest) { _fileStats.set(digestKey, sig); continue; }
+      const digest = createHash('sha256').update(content).digest('hex').slice(0, 24);
+      if (prev && prev.slice(bar + 1) === digest) { seen.set(cleanFn, `${sig}|${digest}`); continue; }
 
       await pool.query(
         `INSERT INTO mias_session_auth (session_id, file_name, content, updated_at)
@@ -257,8 +267,7 @@ async function syncSessionSnapshot(sessionId, sessionDir) {
          DO UPDATE SET content = EXCLUDED.content, updated_at = now()`,
         [targetId, cleanFn, content]
       );
-      _fileDigests.set(digestKey, digest);
-      _fileStats.set(digestKey, sig);
+      seen.set(cleanFn, `${sig}|${digest}`);
       count++;
     } catch (e) {
       // Baileys can rotate/delete pre-key JSON files between readdirSync and
@@ -277,14 +286,9 @@ async function syncSessionSnapshot(sessionId, sessionDir) {
   if (failed === 0 && names.includes('creds.json')) {
     try {
       await pool.query('DELETE FROM mias_session_auth WHERE session_id = $1 AND NOT (file_name = ANY($2::text[]))', [targetId, names]);
-      const prefix = `${path.resolve(sessionDir)}:`;
       const nameSet = new Set(names);
-      for (const key of _fileDigests.keys()) {
-        if (key.startsWith(prefix) && !nameSet.has(key.slice(prefix.length))) _fileDigests.delete(key);
-      }
-      for (const key of _fileStats.keys()) {
-        if (key.startsWith(prefix) && !nameSet.has(key.slice(prefix.length))) _fileStats.delete(key);
-      }
+      const seen = _syncedDir(sessionDir);
+      for (const name of [...seen.keys()]) if (!nameSet.has(name)) seen.delete(name);
     } catch (e) { failed++; }
   }
 
@@ -542,9 +546,7 @@ async function deleteSessionCompletely(options = {}) {
     }
   }
 
-  for (const key of _fileDigests.keys()) {
-    if (explicitDir && key.startsWith(`${path.resolve(explicitDir)}:`)) _fileDigests.delete(key);
-  }
+  if (explicitDir) _synced.delete(path.resolve(String(explicitDir)));
 
   // Teardown disk files and quarantine directories
   let filesDeleted = 0;

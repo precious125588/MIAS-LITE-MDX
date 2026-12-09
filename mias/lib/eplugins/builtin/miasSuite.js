@@ -133,7 +133,9 @@ const statusDoneText = (sent) => {
   if (!a || !a.recipients) return '_Status updated successfully._'
   const who = a.recipients + (a.recipients === 1 ? ' person' : ' people')
   const privacy = a.privacy === 'blacklist' ? `My contacts except..., ${a.excluded || 0} excluded` : (a.privacyLabel || (a.privacy === 'whitelist' ? 'Only share with...' : 'My contacts'))
-  return `_Status updated successfully._\n_Shared with ${who} (your status privacy: ${privacy})._`
+  const bg = sent.background
+  const rest = bg && bg.remaining ? `\n_Your phone and the first ${a.recipients - bg.remaining} people have it now; the other ${bg.remaining} get the same status in the background (${bg.parts} parts). You'll get a message when everyone has it._` : ''
+  return `_Status updated successfully._\n_Shared with ${who} (your status privacy: ${privacy})._${rest}`
 }
 // .post is a hidden alias of .setstatus (registered in index.js), so both run this handler.
 bot(

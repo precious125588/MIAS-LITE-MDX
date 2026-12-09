@@ -878,21 +878,20 @@ const {
   delay
 } = Baileys;
 globalThis.Baileys = Baileys;
-// STATUS SPEED: a status to a big audience (tens of thousands of contacts) first looks up every contact's devices
-// and encryption sessions, then sends ONE stanza. Baileys keeps those lookups only 5 minutes, and preparing 25k+
-// contacts takes longer than that, so everything prepared had expired again by the send and was redone inside
-// Baileys' send lock (which also blocks every reply). Keep device lists 30 minutes and Signal keys 15 minutes
-// (MIAS_DEVICE_CACHE_TTL_S / MIAS_SIGNAL_CACHE_TTL_S override). Set before any socket or key store is created.
+// MEMORY: Baileys' own cache lifetimes are kept (5 minutes). A big status is now delivered in parts that are each
+// prepared right before they are sent, so longer lifetimes are not needed; they only kept tens of thousands of
+// device lists and Signal sessions in memory and ran small hosts out of heap. MIAS_DEVICE_CACHE_TTL_S /
+// MIAS_SIGNAL_CACHE_TTL_S can still raise them on a host with plenty of memory.
 try {
   const _ttls = Baileys?.DEFAULT_CACHE_TTLS;
   if (_ttls && typeof _ttls === "object") {
-    const _dev = Number(process.env.MIAS_DEVICE_CACHE_TTL_S) || 30 * 60;
-    const _sig = Number(process.env.MIAS_SIGNAL_CACHE_TTL_S) || 15 * 60;
-    if (!(Number(_ttls.USER_DEVICES) >= _dev)) _ttls.USER_DEVICES = _dev;
-    if (!(Number(_ttls.SIGNAL_STORE) >= _sig)) _ttls.SIGNAL_STORE = _sig;
+    const _dev = Number(process.env.MIAS_DEVICE_CACHE_TTL_S);
+    const _sig = Number(process.env.MIAS_SIGNAL_CACHE_TTL_S);
+    if (_dev > 0) _ttls.USER_DEVICES = _dev;
+    if (_sig > 0) _ttls.SIGNAL_STORE = _sig;
   }
 } catch (_ttlErr) {
-  console.warn("[status] could not extend Baileys cache lifetimes:", _ttlErr?.message || _ttlErr);
+  console.warn("[status] could not set Baileys cache lifetimes:", _ttlErr?.message || _ttlErr);
 }
 globalThis.downloadContentFromMessage = downloadContentFromMessage;
 if (Baileys?.downloadMediaMessage) {
@@ -3634,6 +3633,8 @@ async function connectToWA(_0x4ec381 = ![]) {
       // the overlay too, and the background writer always writes the overlay's newest value and passes again
       // over any key that changed while it was being written, so an older value never ends up on disk.
       let _miasBigWrites = Promise["resolve"]();
+      // The status sender waits for this between delivery parts, so big key saves never pile up in memory.
+      _0x28c414.__miasKeyWritesIdle = () => _miasBigWrites;
       const _miasWriteBig = async (_miasSlices) => {
         let _slices = _miasSlices;
         for (let _pass = 1; _slices.length && _pass <= 5; _pass++) {
@@ -3783,6 +3784,7 @@ async function connectToWA(_0x4ec381 = ![]) {
     });
     try {
       if (_0x5ec14e && _miasSignalCache) Object.defineProperty(_0x5ec14e, '__miasSignalCache', { 'value': _miasSignalCache, 'configurable': true });
+      if (_0x5ec14e && typeof _0x28c414.__miasKeyWritesIdle === 'function') Object.defineProperty(_0x5ec14e, '__miasKeyWritesIdle', { 'value': _0x28c414.__miasKeyWritesIdle, 'configurable': true });
     } catch {}
     // PERF (reply speed): when many messages arrive from one group at once, share a
     // single groupMetadata request instead of firing one per message, and keep the
@@ -39943,12 +39945,13 @@ cmd(["scstatus", "schedulestatus"], {
   // used for the contact modes; people the bot merely saw in chats or groups never get your status.
   let _statusAudience = null;
   let _statusResult = null;
-  const _statusDone = () => ['_Status updated successfully._', _statusAudience ? statusApi.describeStatusAudience(_statusAudience) : ''].filter(Boolean).join('\n');
+  const _statusDone = () => ['_Status updated successfully._', _statusAudience ? statusApi.describeStatusAudience(_statusAudience) : '', _statusResult?.background ? `_Your phone and the first ${_statusAudience ? _statusAudience.recipients - _statusResult.background.remaining : ''} people have it now; the other ${_statusResult.background.remaining} get the same status in the background (${_statusResult.background.parts} parts). You'll get a message when everyone has it._` : ''].filter(Boolean).join('\n');
   const _postStatus = async (payload) => {
     const audience = await statusApi.buildStatusAudience(_sock);
     _statusAudience = audience;
     _statusResult = await statusApi.publishStatus(_sock, payload, {
       statusJidList: audience.jids,
+      onComplete: (summary) => sendReply(_sock, _msg, statusApi.describeStatusDelivery(summary)).catch(() => {}),
       onSlow: () => sendReply(_sock, _msg, `_Still posting your status to ${audience.recipients} ${audience.recipients === 1 ? 'person' : 'people'} (your status privacy: ${audience.privacyLabel}). Please wait._`).catch(() => {}),
       onLate: async (r) => {
         if (r.ok) {

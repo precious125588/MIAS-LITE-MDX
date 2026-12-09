@@ -1460,6 +1460,196 @@ export async function prewarmStatusRecipients(sock, jids, budgetMs = statusPrewa
   return out;
 }
 
+// ── Big audiences: ONE status, ONE message id, delivered in parts ──
+// A status to tens of thousands of contacts cannot go out as one stanza: WhatsApp's connection carries at most
+// 16 MB per frame (~50,000 devices), and encrypting for every device at once keeps every recipient's Signal
+// session in memory until the send is over, which ran the bot out of memory ("Ineffective mark-compacts near
+// heap limit") on small hosts. So the audience is delivered in parts of MIAS_STATUS_PART_SIZE people (default
+// 1,000), all with the SAME message id and the same uploaded media: it is still one status (one entry on your
+// phone, one view list), WhatsApp just receives it in several deliveries, exactly like its own retry resends.
+// Each person is in exactly one part, your own devices are in the first part, and memory is freed between
+// parts, so memory use stays flat whatever the audience size. The command confirms after the first part;
+// the rest follow in the background and you get one final message.
+const STATUS_PART_SIZE = 1000;
+const STATUS_PART_GAP_MS = 1500;
+const STATUS_PART_SEND_MAX_MS = 5 * 60 * 1000;
+const STATUS_PART_ACK_MS = 60000;
+const STATUS_PART_PREWARM_MAX_MS = 90000;
+const STATUS_KEY_WRITE_WAIT_MS = 3 * 60 * 1000;
+
+/** People per delivery part (MIAS_STATUS_PART_SIZE overrides, at least 50). */
+export function statusPartSize() {
+  const v = Number(process.env.MIAS_STATUS_PART_SIZE);
+  return Math.max(50, Math.floor(Number.isFinite(v) && v > 0 ? v : STATUS_PART_SIZE));
+}
+
+/**
+ * Splits the audience into delivery parts of one status. Every JID lands in exactly one part, order kept;
+ * the owner's own JIDs go into the first part (so the phone gets the status right away and shows it once).
+ */
+export function splitStatusDelivery(jids, selfJids = new Set(), size = statusPartSize()) {
+  const own = [];
+  const others = [];
+  for (const j of Array.isArray(jids) ? jids : []) (selfJids.has(j) ? own : others).push(j);
+  const parts = [];
+  for (let i = 0; i < others.length; i += size) parts.push(others.slice(i, i + size));
+  if (!parts.length) parts.push([]);
+  parts[0] = [...parts[0], ...own];
+  return parts;
+}
+
+/** Empties Baileys' in-memory device-list and session caches (disk copies stay) and runs the GC when exposed. */
+async function flushStatusCaches(sock) {
+  const freed = {};
+  for (const [name, cache] of [["devices", sock?.userDevicesCache], ["sessions", sock?.__miasSignalCache]]) {
+    if (!cache || typeof cache.flushAll !== "function") continue;
+    try {
+      freed[name] = typeof cache.keys === "function" ? (await cache.keys())?.length ?? 0 : undefined;
+      await cache.flushAll();
+    } catch (error) {
+      console.warn(`[status] could not empty the ${name} cache:`, error?.message || error);
+    }
+  }
+  try { if (typeof globalThis.gc === "function") globalThis.gc(); } catch {}
+  return freed;
+}
+
+/** Waits (bounded) until big Signal key saves from the previous part are on disk, so they never pile up in memory. */
+async function waitForKeyWrites(sock, maxMs = STATUS_KEY_WRITE_WAIT_MS) {
+  const idle = typeof sock?.__miasKeyWritesIdle === "function" ? sock.__miasKeyWritesIdle() : null;
+  if (!idle || typeof idle.then !== "function") return;
+  let t;
+  await Promise.race([Promise.resolve(idle).catch(() => {}), new Promise((r) => { t = setTimeout(r, maxMs); })]).finally(() => clearTimeout(t));
+}
+
+async function freshStatusMessageId(sock) {
+  try {
+    const b = await import("@whiskeysockets/baileys");
+    if (typeof b?.generateMessageIDV2 === "function") return b.generateMessageIDV2(sock?.user?.id);
+  } catch {}
+  return "3EB0" + randomBytes(9).toString("hex").toUpperCase();
+}
+
+const statusSocketGone = (sock) => sock?.__retired === true || sock?.ws?.isClosed === true || sock?.ws?.isClosing === true;
+
+/** One line for the owner about a finished multi-part delivery. */
+export function describeStatusDelivery(summary) {
+  if (!summary) return "";
+  const { total = 0, delivered = 0, failed = 0, unconfirmed = 0, parts = 1, ms = 0, reason = "" } = summary;
+  const mins = Math.max(1, Math.round(ms / 60000));
+  if (!failed) {
+    return `✅ _Status delivered to all ${total} people (${parts} parts, about ${mins} min)._${unconfirmed ? `\n_WhatsApp did not confirm ${unconfirmed} of them yet; they were sent once and are not re-sent._` : ""}`;
+  }
+  return `⚠️ Status reached ${delivered} of ${total} people. ${failed} could not be reached${reason ? `: ${reason}` : ""}. It was not re-posted, so nobody gets it twice.`;
+}
+
+/**
+ * Background delivery of the remaining parts of one status (same message id, same media).
+ * Sequential, one part at a time: key writes drained, caches emptied, part prepared, relayed, acked.
+ * Never throws; reports through onComplete(summary).
+ */
+async function deliverStatusParts(sock, { message, messageId, parts, total, firstCount, fp, onComplete }) {
+  const inflight = (globalThis.__miasStatusInFlight = globalThis.__miasStatusInFlight || new Map());
+  const key = `${fp}:parts`;
+  inflight.set(key, Date.now());
+  activeStatusSends++;
+  const ws = sock?.ws;
+  const waiters = new Map();
+  const onAck = (node) => {
+    const a = node?.attrs || {};
+    const w = a.id && waiters.get(a.id);
+    if (w) { waiters.delete(a.id); w(a); }
+  };
+  try { ws?.on?.("CB:ack,class:message", onAck); } catch {}
+  const t0 = Date.now();
+  const summary = { total, delivered: firstCount, failed: 0, unconfirmed: 0, parts: parts.length + 1, ms: 0, reason: "", sameId: true };
+  let idNow = messageId;
+  let dangling = null;
+  try {
+    for (let i = 0; i < parts.length; i++) {
+      const part = parts[i];
+      if (statusSocketGone(sock)) {
+        const left = parts.slice(i).reduce((n, p) => n + p.length, 0);
+        summary.failed += left;
+        summary.reason = summary.reason || "the WhatsApp connection closed while the status was being delivered";
+        break;
+      }
+      if (dangling) { await Promise.race([dangling, new Promise((r) => setTimeout(r, STATUS_PART_SEND_MAX_MS))]); dangling = null; }
+      await waitForKeyWrites(sock);
+      await flushStatusCaches(sock);
+      const gapEnv = Number(process.env.MIAS_STATUS_PART_GAP_MS);
+      await new Promise((r) => setTimeout(r, Number.isFinite(gapEnv) && gapEnv >= 0 ? gapEnv : STATUS_PART_GAP_MS)); // let replies and other commands through
+      try {
+        await prewarmStatusRecipients(sock, part, Math.min(statusPrewarmBudget(part.length), STATUS_PART_PREWARM_MAX_MS));
+      } catch {}
+      for (let attempt = 1; ; attempt++) {
+        let ackTimer;
+        const ackP = new Promise((res) => {
+          ackTimer = setTimeout(() => { waiters.delete(idNow); res(null); }, STATUS_PART_ACK_MS);
+          waiters.set(idNow, (a) => { clearTimeout(ackTimer); res(a); });
+        });
+        let relay;
+        try {
+          relay = Promise.resolve().then(() => sock.relayMessage(STATUS_JID, message, { messageId: idNow, statusJidList: part }));
+          let sendTimer;
+          const r = await Promise.race([relay.then(() => "sent"), new Promise((res) => { sendTimer = setTimeout(() => res("slow"), STATUS_PART_SEND_MAX_MS); })]).finally(() => clearTimeout(sendTimer));
+          if (r === "slow") {
+            // still running: never sent again; wait for it before the next part so parts never overlap
+            dangling = relay.catch(() => {});
+            clearTimeout(ackTimer); waiters.delete(idNow);
+            summary.delivered += part.length; summary.unconfirmed += part.length;
+            break;
+          }
+        } catch (error) {
+          clearTimeout(ackTimer); waiters.delete(idNow);
+          if (POST_SEND_KEY_SAVE_ERROR.test(String(error?.message || error))) {
+            summary.delivered += part.length; summary.unconfirmed += part.length;
+            break;
+          }
+          if (attempt < 2 && !statusSocketGone(sock)) {
+            console.warn(`[status] part ${i + 2}/${parts.length + 1} failed before sending (${error?.message || error}); trying once more`);
+            await new Promise((r) => setTimeout(r, Number(process.env.MIAS_STATUS_PART_RETRY_MS) >= 0 && process.env.MIAS_STATUS_PART_RETRY_MS !== undefined ? Number(process.env.MIAS_STATUS_PART_RETRY_MS) : 5000));
+            continue;
+          }
+          summary.failed += part.length;
+          summary.reason = summary.reason || String(error?.message || error).slice(0, 160);
+          break;
+        }
+        const ack = await ackP;
+        if (ack?.error) {
+          if (summary.sameId && attempt === 1) {
+            // WhatsApp would not take a second delivery under the same id: deliver the rest under fresh ids
+            // (still one status per person; only your phone's view list may miss these viewers).
+            summary.sameId = false;
+            idNow = await freshStatusMessageId(sock);
+            console.warn(`[status] WhatsApp refused part ${i + 2} under the same id (error ${ack.error}); delivering the rest under a new id`);
+            continue;
+          }
+          summary.failed += part.length;
+          summary.reason = summary.reason || `WhatsApp refused it (error ${ack.error})`;
+          break;
+        }
+        if (!ack) summary.unconfirmed += part.length;
+        summary.delivered += part.length;
+        break;
+      }
+      console.log(`[status] part ${i + 2}/${parts.length + 1} done: ${summary.delivered}/${total} people, heap ${Math.round((process.memoryUsage?.().heapUsed || 0) / 1048576)} MB`);
+    }
+  } catch (error) {
+    summary.reason = summary.reason || String(error?.message || error).slice(0, 160);
+    summary.failed = Math.max(summary.failed, total - summary.delivered);
+  } finally {
+    summary.ms = Date.now() - t0;
+    try { (ws?.off || ws?.removeListener)?.call(ws, "CB:ack,class:message", onAck); } catch {}
+    inflight.delete(key);
+    activeStatusSends = Math.max(0, activeStatusSends - 1);
+    scheduleStatusRelease(sock, "all parts delivered");
+    console.log(`[status] delivery finished: ${summary.delivered}/${total} people in ${summary.parts} parts, ${summary.failed} not reached (${Math.round(summary.ms / 1000)}s)`);
+    if (typeof onComplete === "function") Promise.resolve().then(() => onComplete(summary)).catch(() => {});
+  }
+  return summary;
+}
+
 // A Signal key save that fails inside sendMessage is the save Baileys makes after the stanza was handed to the
 // socket (relayMessage keeps every key write of the send in one transaction and commits it after sendNode).
 // index.js labels those saves "signal key save". Such a failure must not be reported as "nothing was posted".
@@ -1490,18 +1680,8 @@ const STATUS_RELEASE_DELAY_MS = 3000;
 export async function releaseStatusMemory(sock, why = "") {
   if (process.env.MIAS_STATUS_KEEP_CACHE === "1") return { skipped: "disabled" };
   if (activeStatusSends > 0) return { skipped: "another status is still being sent" };
-  const freed = {};
   const before = process.memoryUsage?.().heapUsed || 0;
-  for (const [name, cache] of [["devices", sock?.userDevicesCache], ["sessions", sock?.__miasSignalCache]]) {
-    if (!cache || typeof cache.flushAll !== "function") continue;
-    try {
-      freed[name] = typeof cache.keys === "function" ? (await cache.keys())?.length ?? 0 : undefined;
-      await cache.flushAll();
-    } catch (error) {
-      console.warn(`[status] could not empty the ${name} cache:`, error?.message || error);
-    }
-  }
-  try { if (typeof globalThis.gc === "function") globalThis.gc(); } catch {}
+  const freed = await flushStatusCaches(sock);
   const after = process.memoryUsage?.().heapUsed || 0;
   const mb = (n) => Math.round(n / 1048576);
   console.log(`[status] memory released${why ? ` (${why})` : ""}: ${freed.devices ?? 0} device lists, ${freed.sessions ?? 0} cached sessions; heap ${mb(before)} MB -> ${mb(after)} MB`);
@@ -1518,13 +1698,18 @@ export async function publishStatus(sock, content, opts = {}) {
   if (!statusJidList.length) throw new StatusPostError("audience", "the status has no recipients. Nothing was posted.");
   if (duplicates) console.log(`[status] ${duplicates} repeated recipient ${duplicates === 1 ? "entry" : "entries"} listed once`);
   const recipients = statusJidList.length;
+  // Big audiences go out as one status in parts (see "Big audiences" above); small ones are one part.
+  const selfJids = new Set([statusUserJid(sock?.user?.id), statusUserJid(sock?.user?.lid)].filter(Boolean));
+  const parts = opts.parts === false ? [statusJidList] : splitStatusDelivery(statusJidList, selfJids, opts.partSize || statusPartSize());
+  const firstPart = parts[0];
+  const restParts = parts.slice(1);
   if (typeof sock?.sendMessage !== "function") throw new StatusPostError("send", "this WhatsApp connection cannot send messages.");
   const ws = sock?.ws;
   if (typeof ws?.on !== "function") throw new StatusPostError("send", "this WhatsApp connection gives no server acknowledgement, so the status cannot be confirmed. Nothing was posted.");
 
   const inflight = (globalThis.__miasStatusInFlight = globalThis.__miasStatusInFlight || new Map());
   const fp = statusFingerprint(content);
-  if (inflight.has(fp)) {
+  if (inflight.has(fp) || inflight.has(`${fp}:parts`)) {
     throw new StatusPostError("duplicate", "this same status is already being posted (or is waiting for WhatsApp's confirmation). It was not sent again.");
   }
   inflight.set(fp, Date.now());
@@ -1571,12 +1756,27 @@ export async function publishStatus(sock, content, opts = {}) {
       const stage = UPLOAD_ERROR.test(String(error?.message || error)) && (content.image || content.video || content.audio) ? "upload" : "send";
       return new StatusPostError(stage, String(error?.message || error), { cause: error });
     };
+    let restStarted = false;
+    const startRest = (sentMsg) => {
+      if (restStarted || !restParts.length) return null;
+      restStarted = true;
+      const remaining = restParts.reduce((n, p) => n + p.length, 0);
+      if (!sentMsg?.message) {
+        console.error("[status] the first part was posted but the message is not available to deliver the other parts");
+        if (typeof opts.onComplete === "function") Promise.resolve().then(() => opts.onComplete({ total: recipients, delivered: firstPart.length, failed: remaining, unconfirmed: 0, parts: parts.length, ms: 0, reason: "the posted message could not be reused for the other parts" })).catch(() => {});
+        return { parts: parts.length, remaining };
+      }
+      console.log(`[status] first part confirmed (${firstPart.length} people); delivering the other ${remaining} in ${restParts.length} parts in the background`);
+      deliverStatusParts(sock, { message: sentMsg.message, messageId: sentMsg.key.id, parts: restParts, total: recipients, firstCount: firstPart.length, fp, onComplete: opts.onComplete });
+      return { parts: parts.length, remaining };
+    };
     const checkAck = (sentMsg, attrs) => {
       const id = sentMsg?.key?.id;
       if (attrs?.error) {
         throw new StatusPostError("rejected", `WhatsApp rejected the status (error ${attrs.error}).`, { id, ack: attrs });
       }
-      return { ...sentMsg, key: sentMsg.key, id, recipients, devices: prep?.devices, serverAck: true, ack: attrs };
+      const background = startRest(sentMsg);
+      return { ...sentMsg, key: sentMsg.key, id, recipients, devices: prep?.devices, serverAck: true, ack: attrs, parts: parts.length, background };
     };
     const reportLate = (result) => {
       if (typeof opts.onLate === "function") Promise.resolve().then(() => opts.onLate(result)).catch(() => {});
@@ -1619,25 +1819,25 @@ export async function publishStatus(sock, content, opts = {}) {
     //    nothing is sent and the audience is not changed.
     if (opts.prewarm !== false) {
       if (!Number.isFinite(opts.prewarmMs)) await statusCacheTtlMs();
-      prep = await prewarmStatusRecipients(sock, statusJidList, statusPrewarmBudget(recipients, opts));
-      if (!prep.skipped) console.log(`[status] recipients ready: ${recipients} people, ${prep.devices} devices${prep.unresolvedUsers ? ` (${prep.unresolvedUsers} people not looked up in time, Baileys looks them up during the send)` : ""} (${prep.ms}ms)`);
+      prep = await prewarmStatusRecipients(sock, firstPart, statusPrewarmBudget(firstPart.length, opts));
+      if (!prep.skipped) console.log(`[status] recipients ready: ${firstPart.length}${restParts.length ? ` of ${recipients}` : ""} people, ${prep.devices} devices${prep.unresolvedUsers ? ` (${prep.unresolvedUsers} people not looked up in time, Baileys looks them up during the send)` : ""} (${prep.ms}ms)`);
     }
     // 2. Make sure the whole audience fits in one WhatsApp frame; refuse clearly if not (never split, never drop).
     if (opts.frameCheck !== false) {
       const info = prep && !prep.skipped
         ? { devices: prep.devices, resolvedUsers: prep.resolvedUsers, unresolvedUsers: prep.unresolvedUsers }
-        : { devices: 0, resolvedUsers: 0, unresolvedUsers: recipients };
-      const budget = checkStatusFrameBudget({ ...info, contentBytes: statusContentBytes(content) }, recipients);
-      console.log(`[status] one stanza for ${recipients} people: ~${budget.estimatedDevices} devices, ~${Math.round(budget.bytes / 1024)} KB of ${Math.round(budget.limit / 1024)} KB`);
+        : { devices: 0, resolvedUsers: 0, unresolvedUsers: firstPart.length };
+      const budget = checkStatusFrameBudget({ ...info, contentBytes: statusContentBytes(content) }, firstPart.length);
+      console.log(`[status] ${restParts.length ? `part 1/${parts.length}` : "one stanza"} for ${firstPart.length} people: ~${budget.estimatedDevices} devices, ~${Math.round(budget.bytes / 1024)} KB of ${Math.round(budget.limit / 1024)} KB`);
     }
     installStatusFrameGuard(sock);
 
     // 3. One upload, one message, one send with the complete audience.
-    const sendTimeout = statusSendWait(recipients, opts);
+    const sendTimeout = statusSendWait(firstPart.length, opts);
     let sendPromise;
     const sendStartedAt = Date.now();
     try {
-      const shaped = shapeStatusMessage(prepared.content, statusJidList);
+      const shaped = shapeStatusMessage(prepared.content, firstPart);
       sendPromise = Promise.resolve().then(() => sock.sendMessage(STATUS_JID, shaped.content, shaped.options));
       let sendTimer;
       sent = await Promise.race([
@@ -1665,6 +1865,7 @@ export async function publishStatus(sock, content, opts = {}) {
           }
           keepWaitingLate();
           listenForLateAck(lateSent);
+          startRest(lateSent); // the first part went out once: the other parts follow
         },
         (error) => {
           finishLate();
@@ -1692,6 +1893,7 @@ export async function publishStatus(sock, content, opts = {}) {
     // No ack yet. The stanza went out once; keep listening for a late ack instead of re-sending.
     keepWaitingLate();
     listenForLateAck(sent);
+    startRest(sent); // the first part went out once: the other parts follow
     throw new StatusPostError("uncertain", `WhatsApp has not confirmed the status yet. It was sent once and will not be sent again automatically, so check your status before posting it again.`, { id, sent });
   } catch (error) {
     if (!sendStillRunning) settleSend("failed");
@@ -2040,6 +2242,7 @@ export function createMessage({ sock, msg, session, text, host = {}, textFilter 
         const notify = (t) => sock.sendMessage(jid, { text: t }, { quoted: msg }).catch(() => {});
         const sent = await publishStatus(sock, content, {
           statusJidList: audience.jids,
+          onComplete: jid ? (summary) => notify(describeStatusDelivery(summary)) : undefined,
           onSlow: jid ? () => notify(`_Still posting your status to ${audience.recipients} ${audience.recipients === 1 ? "person" : "people"} (your status privacy: ${audience.privacyLabel}). Please wait._`) : undefined,
           onLate: jid ? (r) => notify(r.ok ? [`_Status updated successfully._`, describeStatusAudience(audience)].filter(Boolean).join("\n") : `${r.error?.stage === "uncertain" ? "⚠️" : "❌"} ${describeStatusError(r.error)}`) : undefined,
         });
