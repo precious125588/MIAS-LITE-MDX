@@ -682,7 +682,7 @@ async function lidMapFor(sock, jids) {
   if (missing.length && typeof sock?.authState?.keys?.get === "function") {
     try {
       const users = missing.map((j) => j.split("@")[0]);
-      const stored = (await sock.authState.keys.get("lid-mapping", users)) || {};
+      const stored = (await withStatusTimeout(Promise.resolve(sock.authState.keys.get("lid-mapping", users)), STATUS_LID_LOOKUP_TIMEOUT_MS, "stored LID lookup")) || {};
       for (const user of users) {
         const lidUser = stored[user];
         if (typeof lidUser === "string" && lidUser) map.set(`${user}@s.whatsapp.net`, `${lidUser.split(":")[0]}@lid`);
@@ -1198,6 +1198,7 @@ const STATUS_PREWARM_PARALLEL = 5;
 // The media is prepared on disk before this step, so after it only the upload stands between the preparation
 // and the send; STATUS_UPLOAD_RESERVE_MS keeps room for that upload (MIAS_STATUS_UPLOAD_RESERVE_MS overrides).
 const STATUS_UPLOAD_RESERVE_MS = 60000;
+const STATUS_PREWARM_MAX_MS = 240000;
 const BAILEYS_DEFAULT_CACHE_TTL_S = 300; // only used if the installed Baileys cannot be read
 let baileysCacheTtlMs = null;
 
@@ -1225,7 +1226,9 @@ export function statusPrewarmBudget(recipients, opts = {}) {
   if (env) return env;
   const ttl = Number.isFinite(opts.cacheTtlMs) && opts.cacheTtlMs > 0 ? opts.cacheTtlMs : (baileysCacheTtlMs || BAILEYS_DEFAULT_CACHE_TTL_S * 1000);
   const reserve = envNumber("MIAS_STATUS_UPLOAD_RESERVE_MS") || STATUS_UPLOAD_RESERVE_MS;
-  return Math.max(0, ttl - reserve);
+  // Never more than 4 minutes, however long the caches live: preparation is only a speed-up (Baileys looks up
+  // whoever is left during the send), and waiting longer just kept the command on 🌀.
+  return Math.max(0, Math.min(ttl - reserve, STATUS_PREWARM_MAX_MS));
 }
 
 // ── One status, one publication, whatever the audience size ──
@@ -1473,6 +1476,43 @@ const POST_SEND_KEY_SAVE_ERROR = /signal key save/i;
  *   opts.onSlow()       called once if the post is still running after opts.slowAfterMs
  *   opts.onLate(result) for an "uncertain" post: called if WhatsApp's ack arrives later
  */
+// ── Free the status memory once the post is over ──
+// A big status loads every recipient's device list and encryption session into Baileys' memory caches (50k+
+// entries for 25k contacts). Once the send is over (posted or failed) they are not needed, so both caches are
+// emptied and the memory goes back to the system. Only in-memory copies are dropped: sessions and device lists
+// stay on disk / on WhatsApp and are read back when needed. Encryption keys still being written to disk are
+// NOT dropped (that would lose them); they leave memory by themselves once written.
+// Nothing is cleared while another status is still being prepared or sent, so a second post never loses its
+// preparation. MIAS_STATUS_KEEP_CACHE=1 turns this off.
+let activeStatusSends = 0;
+const STATUS_RELEASE_DELAY_MS = 3000;
+
+export async function releaseStatusMemory(sock, why = "") {
+  if (process.env.MIAS_STATUS_KEEP_CACHE === "1") return { skipped: "disabled" };
+  if (activeStatusSends > 0) return { skipped: "another status is still being sent" };
+  const freed = {};
+  const before = process.memoryUsage?.().heapUsed || 0;
+  for (const [name, cache] of [["devices", sock?.userDevicesCache], ["sessions", sock?.__miasSignalCache]]) {
+    if (!cache || typeof cache.flushAll !== "function") continue;
+    try {
+      freed[name] = typeof cache.keys === "function" ? (await cache.keys())?.length ?? 0 : undefined;
+      await cache.flushAll();
+    } catch (error) {
+      console.warn(`[status] could not empty the ${name} cache:`, error?.message || error);
+    }
+  }
+  try { if (typeof globalThis.gc === "function") globalThis.gc(); } catch {}
+  const after = process.memoryUsage?.().heapUsed || 0;
+  const mb = (n) => Math.round(n / 1048576);
+  console.log(`[status] memory released${why ? ` (${why})` : ""}: ${freed.devices ?? 0} device lists, ${freed.sessions ?? 0} cached sessions; heap ${mb(before)} MB -> ${mb(after)} MB`);
+  return { freed, before, after };
+}
+
+function scheduleStatusRelease(sock, why) {
+  const t = setTimeout(() => { releaseStatusMemory(sock, why).catch(() => {}); }, STATUS_RELEASE_DELAY_MS);
+  if (typeof t?.unref === "function") t.unref();
+}
+
 export async function publishStatus(sock, content, opts = {}) {
   const { jids: statusJidList, duplicates } = uniqueStatusRecipients(opts.statusJidList);
   if (!statusJidList.length) throw new StatusPostError("audience", "the status has no recipients. Nothing was posted.");
@@ -1502,6 +1542,16 @@ export async function publishStatus(sock, content, opts = {}) {
   };
   ws.on("CB:ack,class:message", onAck);
 
+  // Memory release: counted from here until the send itself is over (also when it outlives the command).
+  activeStatusSends++;
+  let sendSettled = false;
+  const settleSend = (why) => {
+    if (sendSettled) return;
+    sendSettled = true;
+    activeStatusSends = Math.max(0, activeStatusSends - 1);
+    if (opts.releaseMemory !== false) scheduleStatusRelease(sock, why);
+  };
+  let sendStillRunning = false;
   let keepListening = false;
   let cleanupMedia = async () => {};
   const slowMs = Number.isFinite(opts.slowAfterMs) ? opts.slowAfterMs : STATUS_SLOW_NOTICE_MS;
@@ -1603,6 +1653,8 @@ export async function publishStatus(sock, content, opts = {}) {
       // repeated. Temp media files are removed only once it settles, so the upload is not cut off.
       const pendingCleanup = cleanupMedia;
       cleanupMedia = async () => {};
+      sendStillRunning = true;
+      sendPromise.then(() => settleSend("late send finished"), () => settleSend("late send failed"));
       keepWaitingLate();
       sendPromise.then(
         (lateSent) => {
@@ -1641,7 +1693,11 @@ export async function publishStatus(sock, content, opts = {}) {
     keepWaitingLate();
     listenForLateAck(sent);
     throw new StatusPostError("uncertain", `WhatsApp has not confirmed the status yet. It was sent once and will not be sent again automatically, so check your status before posting it again.`, { id, sent });
+  } catch (error) {
+    if (!sendStillRunning) settleSend("failed");
+    throw error;
   } finally {
+    if (!sendStillRunning) settleSend("done");
     if (slowTimer) clearTimeout(slowTimer);
     await cleanupMedia();
     if (!keepListening) {

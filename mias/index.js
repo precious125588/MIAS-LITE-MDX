@@ -3627,6 +3627,52 @@ async function connectToWA(_0x4ec381 = ![]) {
           return out;
         };
       }
+      // Big saves run on their OWN background chain. Small saves (a reply's session, creds) keep using the
+      // normal chain and never wait behind a 50k-key disk write: before, they queued behind it while Baileys
+      // held its key-store lock, so every reaction and reply (the 🌀 never turning into ✅) froze until the
+      // whole big save reached the disk. A small save of a key that is still waiting in the overlay updates
+      // the overlay too, and the background writer always writes the overlay's newest value and passes again
+      // over any key that changed while it was being written, so an older value never ends up on disk.
+      let _miasBigWrites = Promise["resolve"]();
+      const _miasWriteBig = async (_miasSlices) => {
+        let _slices = _miasSlices;
+        for (let _pass = 1; _slices.length && _pass <= 5; _pass++) {
+          for (const _origSlice of _slices) {
+            if (_0x5ec14e?.["__retired"]) return;
+            // newest value of every key of this slice still waiting for the disk
+            const _slice = {};
+            for (const type in _origSlice) {
+              const m = _miasPending.get(type);
+              if (!m) continue;
+              for (const id in _origSlice[type]) {
+                if (!m.has(id)) continue;
+                (_slice[type] = _slice[type] || {})[id] = m.get(id);
+              }
+            }
+            if (!Object.keys(_slice).length) continue;
+            for (let _try = 1; ; _try++) {
+              try {
+                await globalThis.__miasDeadline(_0x192d55(_slice), 120000, "signal key save");
+                break;
+              } catch (_saveErr) {
+                if (_try >= 5 || _0x5ec14e?.["__retired"]) throw _saveErr;
+                console.warn(`[WA] big key save slice failed (try ${_try}/5), retrying:`, _saveErr?.message || _saveErr);
+                await new Promise(_r => setTimeout(_r, 2000 * _try));
+              }
+            }
+            _miasSettle(_slice); // only keys whose overlay value is still exactly what was written
+          }
+          // keys that changed while their slice was being written: one more pass for them
+          const _left = {};
+          for (const _origSlice of _slices) for (const type in _origSlice) {
+            const m = _miasPending.get(type);
+            if (!m) continue;
+            for (const id in _origSlice[type]) if (m.has(id)) (_left[type] = _left[type] || {})[id] = true;
+          }
+          _slices = Object.keys(_left).length ? globalThis.__miasKeySaveSlices(_left) : [];
+        }
+        if (!_0x5ec14e?.["__retired"]) _0xa33986();
+      };
       _0x28c414["keys"]["set"] = _0x2d133a => {
         if (_0x5ec14e?.["__retired"] || _0x33906b !== activeSocketGeneration) {
           return Promise["resolve"]();
@@ -3635,39 +3681,29 @@ async function connectToWA(_0x4ec381 = ![]) {
         const _miasBig = _miasSlices.length > 1;
         // a newer small save of a key still waiting in the overlay must replace it there too
         _miasOverlay(_0x2d133a, _miasBig);
+        if (_miasBig) {
+          // The caller (Baileys' commit, inside the send lock) does not wait for the disk.
+          const _job = _miasBigWrites["then"](() => _miasWriteBig(_miasSlices));
+          _miasBigWrites = _job["then"](
+            () => console.log(`[WA] big key save written to disk (${_miasSlices.length} slices)`),
+            (_e) => console["error"]('[WA] Could not persist Signal keys:', _e?.["message"] || _e, _miasPendingCount() ? `(${_miasPendingCount()} keys kept in memory)` : '')
+          );
+          return Promise["resolve"]();
+        }
         const _0x5e1c9b = authCredentialWrites["then"](async () => {
-          // A big save already left the overlay's caller, so it is still written after a reconnect (same auth
-          // folder); only a retired (logged out) socket drops it.
-          if (_miasBig ? _0x5ec14e?.["__retired"] : _0x33906b !== activeSocketGeneration) {
+          if (_0x33906b !== activeSocketGeneration) {
             return;
           }
-          let _0x586804;
-          for (const _miasSlice of _miasSlices) {
-            for (let _try = 1; ; _try++) {
-              try {
-                _0x586804 = await globalThis.__miasDeadline(_0x192d55(_miasSlice), _miasBig ? 120000 : 30000, "signal key save");
-                break;
-              } catch (_saveErr) {
-                if (!_miasBig || _try >= 5 || _0x5ec14e?.["__retired"]) throw _saveErr;
-                console.warn(`[WA] big key save slice failed (try ${_try}/5), retrying:`, _saveErr?.message || _saveErr);
-                await new Promise(_r => setTimeout(_r, 2000 * _try));
-              }
-            }
-            if (_miasPending.size) _miasSettle(_miasSlice);
-          }
+          const _0x586804 = await globalThis.__miasDeadline(_0x192d55(_0x2d133a), 30000, "signal key save");
+          // keys also waiting in the overlay stay there: the background writer writes their newest value last
           if (!_0x5ec14e?.["__retired"]) {
             _0xa33986();
           }
           return _0x586804;
         });
         authCredentialWrites = _0x5e1c9b["catch"](_0x4a01a5 => {
-          console["error"]('[WA]\x20Could\x20not\x20persist\x20Signal\x20keys:', _0x4a01a5?.["message"] || _0x4a01a5, _miasPendingCount() ? `(${_miasPendingCount()} keys kept in memory)` : '');
+          console["error"]('[WA]\x20Could\x20not\x20persist\x20Signal\x20keys:', _0x4a01a5?.["message"] || _0x4a01a5);
         });
-        // Big save: the caller (Baileys' commit, inside the send lock) does not wait for the disk.
-        if (_miasBig) {
-          _0x5e1c9b["then"](() => console.log(`[WA] big key save written to disk (${_miasSlices.length} slices)`), () => {});
-          return Promise["resolve"]();
-        }
         return _0x5e1c9b;
       };
     }
@@ -3688,6 +3724,14 @@ async function connectToWA(_0x4ec381 = ![]) {
     // App-state downloads run inside Baileys' send lock; give them idle timeouts so a stall cannot freeze
     // every reply/reaction (see lib/boundedFetch.mjs).
     const _miasBoundedDispatcher = await import('./lib/boundedFetch.mjs').then(_m => _m.getBoundedDispatcher()).catch(() => null);
+    // MEMORY: the Signal key cache is created here (same cache type and lifetime Baileys would use) so the bot can
+    // empty it after a status post: a big status fills it with 50k+ sessions that are never needed again soon.
+    // Only the in-memory copy is dropped; the keys stay on disk and are read back when needed.
+    let _miasSignalCache = null;
+    try {
+      const { createCache: _miasCreateCache } = await import('@itsliaaa/starforge');
+      if (typeof _miasCreateCache === 'function') _miasSignalCache = _miasCreateCache({ 'ttl': Number(Baileys?.DEFAULT_CACHE_TTLS?.SIGNAL_STORE) || 300 });
+    } catch {}
     _0x5ec14e = makeWASocket({
       ...(_miasBoundedDispatcher ? { 'options': { 'dispatcher': _miasBoundedDispatcher } } : {}),
       'version': _0x50009e,
@@ -3697,7 +3741,7 @@ async function connectToWA(_0x4ec381 = ![]) {
         'creds': _0x28c414["creds"],
         // PERF: in-memory write-through key cache. Without it every send/receive in a
         // big group reads one key file per member device from disk.
-        'keys': typeof makeCacheableSignalKeyStore === 'function' ? makeCacheableSignalKeyStore(_0x28c414["keys"], logger) : _0x28c414["keys"]
+        'keys': typeof makeCacheableSignalKeyStore === 'function' ? makeCacheableSignalKeyStore(_0x28c414["keys"], logger, _miasSignalCache || undefined) : _0x28c414["keys"]
       },
       'browser': (typeof _sessionPaths !== 'undefined' && _sessionPaths?.resolveBrowserForSession) ? _sessionPaths.resolveBrowserForSession(undefined, undefined, _0x28c414["creds"]) : ((typeof Browsers !== 'undefined' && Browsers?.android) ? Browsers.android('13') : ['13', 'Android', '']),
       'markOnlineOnConnect': process.env.MARK_ONLINE === '0' ? ![] : _isAlwaysOnlineEnabled(),
@@ -3737,6 +3781,9 @@ async function connectToWA(_0x4ec381 = ![]) {
         }
       }
     });
+    try {
+      if (_0x5ec14e && _miasSignalCache) Object.defineProperty(_0x5ec14e, '__miasSignalCache', { 'value': _miasSignalCache, 'configurable': true });
+    } catch {}
     // PERF (reply speed): when many messages arrive from one group at once, share a
     // single groupMetadata request instead of firing one per message, and keep the
     // result in the group cache so the next reply is instant.

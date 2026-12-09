@@ -327,7 +327,7 @@ test("preparation ceiling comes from the installed Baileys cache lifetime, not f
   const { DEFAULT_CACHE_TTLS: c } = await import("@whiskeysockets/baileys");
   const ttl = Math.min(c.USER_DEVICES, c.SIGNAL_STORE) * 1000;
   assert.equal(await statusCacheTtlMs(), ttl);
-  for (const n of [3, 1500, 27916, 1e6]) assert.equal(statusPrewarmBudget(n), ttl - 60000, "same ceiling for every size: it ends when everyone is ready");
+  for (const n of [3, 1500, 27916, 1e6]) assert.equal(statusPrewarmBudget(n), Math.min(ttl - 60000, 240000), "same ceiling for every size (at most 4 minutes): it ends when everyone is ready");
   assert.equal(statusPrewarmBudget(10, { cacheTtlMs: 120000 }), 60000, "follows a different cache lifetime");
   assert.equal(statusPrewarmBudget(10, { prewarmMs: 1234 }), 1234);
 });
@@ -530,11 +530,12 @@ test("index.js key save: big writes are split into slices (each under the same d
   const index = fs.readFileSync(path.join(dir, "..", "index.js"), "utf8");
   const src = index.match(/globalThis\.__miasKeySaveSlices = globalThis\.__miasKeySaveSlices \|\| (function \(data\) \{[\s\S]*?\n\});/);
   assert.ok(src, "slicer present in index.js");
-  // big saves: in-memory overlay first, written to disk in the background with per-slice retries; the caller
-  // (Baileys' commit inside the send lock) does not wait. Small saves keep the 30s deadline and are awaited.
-  assert.match(index, /_0x586804 = await globalThis\.__miasDeadline\(_0x192d55\(_miasSlice\), _miasBig \? 120000 : 30000, "signal key save"\);/);
+  // big saves: in-memory overlay first, written to disk on their own background chain with per-slice retries;
+  // the caller does not wait. Small saves keep the 30s deadline, are awaited, and never queue behind a big save.
+  assert.match(index, /await globalThis\.__miasDeadline\(_0x192d55\(_slice\), 120000, "signal key save"\);/);
+  assert.match(index, /await globalThis\.__miasDeadline\(_0x192d55\(_0x2d133a\), 30000, "signal key save"\);/);
   assert.match(index, /_miasOverlay\(_0x2d133a, _miasBig\);/);
-  assert.match(index, /if \(_miasBig\) \{[\s\S]{0,200}return Promise\["resolve"\]\(\);\s*\}\s*return _0x5e1c9b;/);
+  assert.match(index, /_miasBigWrites = _job\["then"\]/);
   assert.match(index, /_0x28c414\["keys"\]\["get"\] = async \(type, ids\) => \{/, "reads see keys still waiting for the disk");
   assert.match(index, /_ttls\.USER_DEVICES = _dev;[\s\S]{0,80}_ttls\.SIGNAL_STORE = _sig;/, "Baileys caches outlive the status preparation");
   const slices = new Function(`return (${src[1]})`)();
