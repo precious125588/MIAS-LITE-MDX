@@ -204,8 +204,11 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // Runs the real .scstatus handler from index.js against a socket double.
 function loadScstatusHandler({ knownContacts = ["444@s.whatsapp.net"] } = {}) {
-  const start = src.indexOf('cmd(["scstatus", "schedulestatus"]');
-  const end = src.indexOf("\n});\n", start) + 4;
+  // .scstatus and .reshare share one handler factory (__miasStatusPostHandler): load it and the .scstatus cmd.
+  const factory = src.indexOf("const __miasStatusPostHandler");
+  const cmdAt = src.indexOf('cmd(["scstatus", "schedulestatus"]');
+  const start = factory >= 0 && factory < cmdAt ? factory : cmdAt;
+  const end = src.indexOf("\n", src.indexOf("__miasStatusPostHandler('scstatus')", cmdAt)) + 1 || src.indexOf("\n});\n", cmdAt) + 4;
   const code = src.slice(start, end).replaceAll("'./lib/eplugins/", `'${libUrl}/`);
   let handler;
   const reactions = [];
@@ -215,6 +218,7 @@ function loadScstatusHandler({ knownContacts = ["444@s.whatsapp.net"] } = {}) {
     sendReply: async (_s, _m, text) => { replies.push(text); },
     react: async (_s, _m, e) => { reactions.push(e); },
     CONFIG: { PREFIX: "." },
+    jidNormalizedUser: (j) => String(j || "").replace(/:\d+@/, "@"),
     getSender: () => "123@s.whatsapp.net",
     downloadContentFromMessage: async () => (async function* () { yield Buffer.from("downloaded-media"); })(),
     _knownContacts: new Set(knownContacts),

@@ -562,7 +562,7 @@ test("one status keeps one message id: one sendMessage call, extra parts only re
   const dir = path.dirname(new URL(import.meta.url).pathname);
   const api = fs.readFileSync(path.join(dir, "..", "lib", "eplugins", "messageApi.js"), "utf8");
   assert.equal((api.match(/sock\.sendMessage\(STATUS_JID/g) || []).length, 1, "one status send call in publishStatus");
-  assert.match(api, /sock\.relayMessage\(STATUS_JID, message, \{ messageId: idNow, statusJidList: part \}\)/, "parts reuse the posted message and its id");
+  assert.match(api, /sock\.relayMessage\(STATUS_JID, message, [^\n]*\{ messageId: idNow, statusJidList: part[ ,}]/, "parts reuse the posted message and its id");
 });
 
 // ---- Baileys device-list cache, batched session reads, one PN->LID mapping pass ----

@@ -364,3 +364,23 @@ test("broken audio is refused (nothing posted) and its temp files are still remo
   await assert.rejects(publishStatus(f.sock, { image: Buffer.from("img") }, { statusJidList: ["111@s.whatsapp.net"] }), (e) => e.stage === "send");
   assert.deepEqual(fs.readdirSync(process.env.MIAS_STATUS_TEMP_DIR), []);
 });
+
+// Red bar in "My status": every status post carries <meta status_setting>, like the official apps.
+test("status posts carry <meta status_setting> for the privacy used, and can be turned off", async () => {
+  const api = await import("../lib/eplugins/messageApi.js");
+  api._resetStatusMetaForTests();
+  assert.equal(api.statusSettingFor("contacts"), "contacts");
+  assert.equal(api.statusSettingFor("blacklist"), "denylist");
+  assert.equal(api.statusSettingFor("whitelist"), "allowlist");
+  assert.equal(api.statusSettingFor("close"), "closefriends");
+  assert.equal(api.statusSettingFor("custom"), "customlist");
+  assert.equal(api.statusSettingFor(undefined), "contacts");
+  const node = api.statusMetaNode("denylist");
+  assert.deepEqual({ tag: node.tag, attrs: node.attrs }, { tag: "meta", attrs: { status_setting: "denylist" } });
+  const shaped = api.shapeStatusMessage({ video: Buffer.from("x") }, ["a@lid"], node);
+  assert.deepEqual(shaped.options.additionalNodes, [node]);
+  assert.equal(api.shapeStatusMessage({ text: "t" }, []).options.additionalNodes, undefined);
+  process.env.MIAS_STATUS_META = "0";
+  assert.equal(api.statusMetaNode("contacts"), null);
+  delete process.env.MIAS_STATUS_META;
+});

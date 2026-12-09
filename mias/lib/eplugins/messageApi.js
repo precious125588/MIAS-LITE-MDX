@@ -83,6 +83,31 @@ export const STATUS_PRIVACY_LABELS = {
 };
 /** Privacy types whose audience is exactly a list of people (nobody outside it ever gets the status). */
 const LIST_ONLY_PRIVACY = new Set(["whitelist", "close", "custom"]);
+
+// ── <meta status_setting="..."/> on every status post ──
+// The official apps (WhatsApp Web's WAWebEncryptAndSendStatusMsg, Android's SendE2eStatusJob) put this node on
+// every status POST, naming the privacy the status was shared with. Baileys never adds it. Without it your own
+// phone gets a status it cannot match to a finished post of yours, and shows that status with a RED bar in
+// "My status" (WhatsApp's "not sent" marker), even though your contacts got it and it counts views.
+// Only posts carry it (never reactions or revokes: the server refuses those with 479).
+const STATUS_SETTING_BY_PRIVACY = { contacts: "contacts", blacklist: "denylist", whitelist: "allowlist", close: "closefriends", custom: "customlist" };
+/** The status_setting value for a privacy type ("contacts" when unknown). */
+export function statusSettingFor(privacyType) {
+  return STATUS_SETTING_BY_PRIVACY[privacyType] || "contacts";
+}
+// The privacy of the last audience built, so every caller of publishStatus gets the right label.
+let lastStatusSetting = null;
+// Turned off for this run if WhatsApp ever refuses a post that carried the node (MIAS_STATUS_META=0 turns it off).
+let statusMetaRefused = false;
+export function statusMetaEnabled() {
+  return !statusMetaRefused && !/^(0|false|off|no)$/i.test(String(process.env.MIAS_STATUS_META ?? "").trim());
+}
+/** The <meta status_setting> node for a status post, or null when it is turned off. */
+export function statusMetaNode(setting) {
+  if (!statusMetaEnabled()) return null;
+  return { tag: "meta", attrs: { status_setting: setting || lastStatusSetting || "contacts" }, content: undefined };
+}
+export function _resetStatusMetaForTests() { statusMetaRefused = false; lastStatusSetting = null; }
 const STATUS_PRIVACY_TIMEOUT_MS = 15000;
 const STATUS_LID_LOOKUP_TIMEOUT_MS = 20000;
 
@@ -847,7 +872,9 @@ export async function buildStatusAudience(sock, extra = []) {
   const selfJid = useLid && selfLid ? selfLid : self;
   const jids = selfJid ? [...recipients, selfJid] : recipients;
   console.log(`[status] audience ready: ${recipients.length} recipients (${basis}) in ${Date.now() - audienceStartedAt}ms`);
+  lastStatusSetting = statusSettingFor(privacy.type);
   return {
+    statusSetting: lastStatusSetting,
     jids,
     recipients: recipients.length,
     pn: recipients.filter((j) => j.endsWith("@s.whatsapp.net")).length,
@@ -922,9 +949,10 @@ export function statusColorArgb(hex) {
  *  - video: plays as a video, never as a GIF.
  * Returns { content, options } for sock.sendMessage.
  */
-export function shapeStatusMessage(content, statusJidList) {
+export function shapeStatusMessage(content, statusJidList, metaNode = null) {
   const out = { ...(content || {}) };
   const options = { statusJidList };
+  if (metaNode) options.additionalNodes = [metaNode];
   const color = out.backgroundColor;
   const font = out.font;
   delete out.backgroundColor;
@@ -1720,7 +1748,7 @@ async function statusProto() {
 }
 statusProto().catch(() => {});
 
-function createStatusResumeJob(sock, { message, messageId, parts, total, firstCount, fp, live }) {
+function createStatusResumeJob(sock, { message, messageId, parts, total, firstCount, fp, live, statusSetting = null }) {
   const encoded = encodeStatusMessage(message);
   if (!encoded) {
     console.warn("[status] the status cannot be saved for a restart (no message encoder); it is delivered in this run only");
@@ -1738,6 +1766,7 @@ function createStatusResumeJob(sock, { message, messageId, parts, total, firstCo
     partDone: 1,
     partsTotal: parts.length + 1,
     createdAt: Date.now(),
+    statusSetting,
     audience: live?.audience ? { recipients: live.audience.recipients, privacy: live.audience.privacy, excluded: live.audience.excluded, privacyLabel: live.audience.privacyLabel } : null,
     live,
   };
@@ -1812,7 +1841,9 @@ export function _resetStatusResumeForTests() { statusResumeJobs = null; statusRe
  * Sequential, one part at a time: key writes drained, caches emptied, part prepared, relayed, acked.
  * Never throws; reports through onComplete(summary).
  */
-async function deliverStatusParts(sock, { message, messageId, parts, total, firstCount, fp, onComplete, onProgress, job = null, partBase = 1, partsTotal = 0 }) {
+async function deliverStatusParts(sock, { message, messageId, parts, total, firstCount, fp, onComplete, onProgress, job = null, partBase = 1, partsTotal = 0, statusSetting = job?.statusSetting || null }) {
+  // Same <meta status_setting> as the first part, so every part is the same status post to WhatsApp.
+  const partMeta = statusSetting ? statusMetaNode(statusSetting) : null;
   const inflight = (globalThis.__miasStatusInFlight = globalThis.__miasStatusInFlight || new Map());
   const key = `${fp}:parts`;
   inflight.set(key, Date.now());
@@ -1860,7 +1891,7 @@ async function deliverStatusParts(sock, { message, messageId, parts, total, firs
         });
         let relay;
         try {
-          relay = Promise.resolve().then(() => sock.relayMessage(STATUS_JID, message, { messageId: idNow, statusJidList: part }));
+          relay = Promise.resolve().then(() => sock.relayMessage(STATUS_JID, message, partMeta ? { messageId: idNow, statusJidList: part, additionalNodes: [partMeta] } : { messageId: idNow, statusJidList: part }));
           let sendTimer;
           const r = await Promise.race([relay.then(() => "sent"), new Promise((res) => { sendTimer = setTimeout(() => res("slow"), STATUS_PART_SEND_MAX_MS); })]).finally(() => clearTimeout(sendTimer));
           if (r === "slow") {
@@ -2006,6 +2037,8 @@ export async function publishStatus(sock, content, opts = {}) {
   const parts = opts.parts === false ? [statusJidList] : splitStatusDelivery(statusJidList, selfJids, opts.partSize || statusPartSize());
   const firstPart = parts[0];
   const restParts = parts.slice(1);
+  const statusSetting = opts.statusSetting || lastStatusSetting || "contacts";
+  const metaNode = opts.meta === false ? null : statusMetaNode(statusSetting);
   if (typeof sock?.sendMessage !== "function") throw new StatusPostError("send", "this WhatsApp connection cannot send messages.");
   const ws = sock?.ws;
   if (typeof ws?.on !== "function") throw new StatusPostError("send", "this WhatsApp connection gives no server acknowledgement, so the status cannot be confirmed. Nothing was posted.");
@@ -2070,13 +2103,18 @@ export async function publishStatus(sock, content, opts = {}) {
         return { parts: parts.length, remaining };
       }
       console.log(`[status] first part confirmed (${firstPart.length} people); delivering the other ${remaining} in ${restParts.length} parts in the background`);
-      const job = createStatusResumeJob(sock, { message: sentMsg.message, messageId: sentMsg.key.id, parts: restParts, total: recipients, firstCount: firstPart.length, fp, live: opts.onProgress?.__report || null });
-      deliverStatusParts(sock, { message: sentMsg.message, messageId: sentMsg.key.id, parts: restParts, total: recipients, firstCount: firstPart.length, fp, onComplete: opts.onComplete, onProgress: opts.onProgress, job, partBase: 1, partsTotal: parts.length });
+      const job = createStatusResumeJob(sock, { message: sentMsg.message, messageId: sentMsg.key.id, parts: restParts, total: recipients, firstCount: firstPart.length, fp, live: opts.onProgress?.__report || null, statusSetting: metaNode ? statusSetting : null });
+      deliverStatusParts(sock, { message: sentMsg.message, messageId: sentMsg.key.id, parts: restParts, total: recipients, firstCount: firstPart.length, fp, onComplete: opts.onComplete, onProgress: opts.onProgress, job, partBase: 1, partsTotal: parts.length, statusSetting: metaNode ? statusSetting : null });
       return { parts: parts.length, remaining };
     };
     const checkAck = (sentMsg, attrs) => {
       const id = sentMsg?.key?.id;
       if (attrs?.error) {
+        if (metaNode && String(attrs.error) === "479") {
+          statusMetaRefused = true;
+          console.warn("[status] WhatsApp refused a status that carried <meta status_setting>; the next posts are sent without it");
+          throw new StatusPostError("rejected", `WhatsApp rejected the status (error ${attrs.error}). Nothing was posted. Send the command again: the next post uses the older format.`, { id, ack: attrs });
+        }
         throw new StatusPostError("rejected", `WhatsApp rejected the status (error ${attrs.error}).`, { id, ack: attrs });
       }
       const background = startRest(sentMsg);
@@ -2141,7 +2179,7 @@ export async function publishStatus(sock, content, opts = {}) {
     let sendPromise;
     const sendStartedAt = Date.now();
     try {
-      const shaped = shapeStatusMessage(prepared.content, firstPart);
+      const shaped = shapeStatusMessage(prepared.content, firstPart, metaNode);
       sendPromise = Promise.resolve().then(() => sock.sendMessage(STATUS_JID, shaped.content, shaped.options));
       let sendTimer;
       sent = await Promise.race([
@@ -2552,6 +2590,7 @@ export function createMessage({ sock, msg, session, text, host = {}, textFilter 
         }) : null;
         const sent = await publishStatus(sock, content, {
           statusJidList: audience.jids,
+          statusSetting: audience.statusSetting,
           onProgress: live ? live.progress : undefined,
           onComplete: live ? live.complete : undefined,
           onSlow: jid ? () => notify(`_Still posting your status to ${audience.recipients} ${audience.recipients === 1 ? "person" : "people"} (your status privacy: ${audience.privacyLabel}). Please wait._`) : undefined,
@@ -2583,9 +2622,11 @@ export function createMessage({ sock, msg, session, text, host = {}, textFilter 
       : null;
     if (!built) throw new Error("setStatus is not available: the Baileys helpers were not provided.");
     installStatusFrameGuard(sock);
+    const legacyMeta = statusMetaNode(lastStatusSetting || "contacts");
     await sock.relayMessage("status@broadcast", built.message, {
       messageId: built.key.id,
       additionalAttributes: {},
+      ...(legacyMeta ? { additionalNodes: [legacyMeta] } : {}),
       statusJidList: [self, ...list],
     });
     return list.length;

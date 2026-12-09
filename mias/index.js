@@ -40088,6 +40088,7 @@ const __miasStatusPostHandler = (_cmdName, _opts = {}) => async (_sock, _msg, _a
     });
     _statusResult = await statusApi.publishStatus(_sock, payload, {
       statusJidList: audience.jids,
+      statusSetting: audience.statusSetting,
       onProgress: _statusLive.progress,
       onComplete: _statusLive.complete,
       onSlow: () => _say(`_Still posting your status to ${audience.recipients} ${audience.recipients === 1 ? 'person' : 'people'} (your status privacy: ${audience.privacyLabel}). Please wait._`).catch(() => {}),
@@ -40140,6 +40141,7 @@ const __miasStatusPostHandler = (_cmdName, _opts = {}) => async (_sock, _msg, _a
     _cleanupStatusTemp();
   }
 
+  if (_opts.usage) { await _say(_opts.usage(CONFIG["PREFIX"])); return; }
   await _say('Usage:\n' + CONFIG["PREFIX"] + _cmdName + ' <text> (post a text status)\n' + CONFIG["PREFIX"] + _cmdName + ' [caption] (reply to image/video/audio/text to post it now)\n' + CONFIG["PREFIX"] + _cmdName + ' <time> (reply to media/text to schedule)\n' + CONFIG["PREFIX"] + _cmdName + ' list\n' + CONFIG["PREFIX"] + _cmdName + ' del <time>');
 };
 
@@ -40156,7 +40158,11 @@ cmd(["reshare", "repost", "restatus", "sharestatus", "rstatus"], {
   'desc': "Save a status/video/image/audio/text you reply to and post it to your WhatsApp status — .reshare [new caption] (reply to it). Also .reshare <text>, .reshare <time> to schedule, .reshare list, .reshare del <time>",
   'category': "WHATSAPP",
   'ownerOnly': true
-}, __miasStatusPostHandler('reshare', { privateReports: true }));
+}, __miasStatusPostHandler('reshare', {
+  privateReports: true,
+  // 3 lines max
+  usage: (p) => `*${p}reshare* — reply to a status/video/image/audio/text\n${p}reshare [new caption] · ${p}reshare <text>\n${p}reshare <time> · ${p}reshare list · ${p}reshare del <time>`,
+}));
 
 cmd(["dalle", "dalle3", "dallexl"], {
   'desc': 'Generate\x20image\x20with\x20DALL-E\x203\x20XL\x20—\x20.dalle\x20<prompt>',
