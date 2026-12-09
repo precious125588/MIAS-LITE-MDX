@@ -94,6 +94,24 @@ globalThis.__miasDeadline = globalThis.__miasDeadline || function (p, ms, label)
   })]).finally(() => clearTimeout(t));
 };
 globalThis.__miasConnectStartedAt = globalThis.__miasConnectStartedAt || 0;
+// Splits a Signal key write ({ type: { id: value } }) into slices of at most MIAS_KEY_SAVE_SLICE entries
+// (default 1000), keeping every entry and its order. A write that fits in one slice is passed through as is.
+globalThis.__miasKeySaveSlices = globalThis.__miasKeySaveSlices || function (data) {
+  const size = Math.max(1, Math.floor(Number(process.env.MIAS_KEY_SAVE_SLICE) || 1000));
+  let total = 0;
+  for (const type in data || {}) total += Object.keys(data[type] || {}).length;
+  if (total <= size) return [data];
+  const slices = [];
+  let cur = {}, count = 0;
+  for (const type in data) {
+    for (const id in data[type] || {}) {
+      (cur[type] = cur[type] || {})[id] = data[type][id];
+      if (++count >= size) { slices.push(cur); cur = {}; count = 0; }
+    }
+  }
+  if (count) slices.push(cur);
+  return slices;
+};
 function __unwrapWaMsg(_0x563df3) {
   if (!_0x563df3) {
     return null;
@@ -3556,7 +3574,14 @@ async function connectToWA(_0x4ec381 = ![]) {
           if (_0x33906b !== activeSocketGeneration) {
             return;
           }
-          const _0x586804 = await globalThis.__miasDeadline(_0x192d55(_0x2d133a), 30000, "signal key save");
+          // A big save (a status to a large audience commits one session per recipient device) is written in
+          // slices, each with the same 30s deadline: a stalled disk still fails fast and frees the send lock, but
+          // a large save that keeps making progress is not cut off part way and retried by Baileys.
+          const _miasSlices = globalThis.__miasKeySaveSlices(_0x2d133a);
+          let _0x586804;
+          for (const _miasSlice of _miasSlices) {
+            _0x586804 = await globalThis.__miasDeadline(_0x192d55(_miasSlice), 30000, "signal key save");
+          }
           if (!_0x5ec14e?.["__retired"]) {
             _0xa33986();
           }
@@ -39802,7 +39827,7 @@ cmd(["scstatus", "schedulestatus"], {
           await react(_sock, _msg, '✅').catch(() => {});
           await sendReply(_sock, _msg, _statusDone()).catch(() => {});
         } else {
-          await sendReply(_sock, _msg, '❌ Failed to post status: ' + statusApi.describeStatusError(r.error)).catch(() => {});
+          await sendReply(_sock, _msg, (r.error?.stage === 'uncertain' ? '⚠️ ' : '❌ Failed to post status: ') + statusApi.describeStatusError(r.error)).catch(() => {});
         }
       },
     });

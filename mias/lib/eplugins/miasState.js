@@ -700,11 +700,12 @@ export async function runScheduledStatus(id) {
           if (current) { removeStatusSchedule(id); persistStatusSchedulesQuietly(); }
           notifyStatusChat(entry, sock, `_Scheduled status (${entry.time}) posted successfully._${shared ? "\n" + shared : ""}`);
         } else if (current) {
-          current.status = "failed";
+          const unsure = r.error?.stage === "uncertain"; // sent once, confirmation lost: never re-sent
+          current.status = unsure ? "unconfirmed" : "failed";
           clearScheduleMedia(current);
           current.lastError = api.describeStatusError(r.error);
           persistStatusSchedulesQuietly();
-          notifyStatusChat(entry, sock, `❌ Scheduled status failed (${entry.time}): ${current.lastError}`);
+          notifyStatusChat(entry, sock, unsure ? `⚠️ Scheduled status (${entry.time}): ${current.lastError}` : `❌ Scheduled status failed (${entry.time}): ${current.lastError}`);
         }
       },
     });

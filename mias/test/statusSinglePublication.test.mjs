@@ -14,6 +14,7 @@ import {
   buildStatusAudience, publishStatus, StatusPostError, _resetAddressBooksForTests,
   estimateStatusStanzaBytes, checkStatusFrameBudget, installStatusFrameGuard, uniqueStatusRecipients,
   statusSendWait, statusPrewarmBudget, NOISE_FRAME_MAX_BYTES, describeStatusError,
+  prewarmStatusRecipients, statusCacheTtlMs,
 } from "../lib/eplugins/messageApi.js";
 import * as miasState from "../lib/eplugins/miasState.js";
 
@@ -319,9 +320,130 @@ test("waits scale with the audience but stay bounded", () => {
   assert.equal(statusSendWait(10), 120030);
   assert.equal(statusSendWait(25655), 196965);
   assert.equal(statusSendWait(1e6), 300000);
-  assert.equal(statusPrewarmBudget(100), 60000);
-  assert.equal(statusPrewarmBudget(25655), 153930);
-  assert.equal(statusPrewarmBudget(1e6), 240000, "stays under Baileys' 5-minute device cache");
+});
+
+test("preparation ceiling comes from the installed Baileys cache lifetime, not from the audience size", async () => {
+  const { DEFAULT_CACHE_TTLS: c } = await import("@whiskeysockets/baileys");
+  const ttl = Math.min(c.USER_DEVICES, c.SIGNAL_STORE) * 1000;
+  assert.equal(await statusCacheTtlMs(), ttl);
+  for (const n of [3, 1500, 27916, 1e6]) assert.equal(statusPrewarmBudget(n), ttl - 60000, "same ceiling for every size: it ends when everyone is ready");
+  assert.equal(statusPrewarmBudget(10, { cacheTtlMs: 120000 }), 60000, "follows a different cache lifetime");
+  assert.equal(statusPrewarmBudget(10, { prewarmMs: 1234 }), 1234);
+});
+
+/** Socket double with network-like latency: counts how many lookups/session setups run at once. */
+function latencySock({ lookupMs = 5, sessionMs = 5 } = {}) {
+  const f = fakeSock();
+  const events = [];
+  let busy = 0, maxBusy = 0;
+  const track = async (kind, n, ms) => {
+    busy++; maxBusy = Math.max(maxBusy, busy); events.push([kind, n]);
+    await new Promise((r) => setTimeout(r, ms));
+    busy--;
+  };
+  const lookup = f.sock.getUSyncDevices;
+  f.sock.getUSyncDevices = async (jids, ...rest) => { await track("lookup", jids.length, lookupMs); return lookup(jids, ...rest); };
+  f.sock.assertSessions = async (jids) => { f.sessions.push(jids.length); await track("session", jids.length, sessionMs); return true; };
+  return { ...f, events, maxBusy: () => maxBusy };
+}
+
+test("preparation is pipelined: sessions for the first parts are set up before the last parts are looked up, at most 3 at a time, everyone covered once", { timeout: 60000 }, async () => {
+  const f = latencySock();
+  const jids = audienceOf(4000);
+  const prep = await prewarmStatusRecipients(f.sock, jids, 60000);
+  assert.equal(prep.resolvedUsers, 4000);
+  assert.equal(prep.unresolvedUsers, 0);
+  assert.equal(prep.devices, jids.reduce((n, j) => n + devicesOf(j), 0));
+  assert.equal(prep.sessionsChecked, prep.devices, "every device's session checked");
+  assert.equal(f.sessions.reduce((a, b) => a + b, 0), prep.devices);
+  assert.equal(new Set(f.lookups.flat()).size, 4000);
+  assert.equal(f.lookups.flat().length, 4000, "nobody looked up twice");
+  assert.ok(f.maxBusy() <= 3, `at most 3 network calls at once (saw ${f.maxBusy()})`);
+  const firstSession = f.events.findIndex(([k]) => k === "session");
+  const lastLookup = f.events.map(([k]) => k).lastIndexOf("lookup");
+  assert.ok(firstSession < lastLookup, "session setup starts while lookups are still running");
+});
+
+test("preparation that runs out of time stops cleanly: the unprepared people stay in the audience for Baileys to prepare during the one send", { timeout: 60000 }, async () => {
+  const f = latencySock({ lookupMs: 30, sessionMs: 30 });
+  const jids = audienceOf(3000);
+  const prep = await prewarmStatusRecipients(f.sock, jids, 100);
+  assert.ok(prep.unresolvedUsers > 0 && prep.resolvedUsers + prep.unresolvedUsers === 3000);
+  const g = latencySock({ lookupMs: 30, sessionMs: 30 });
+  await publishStatus(g.sock, { text: "partial prep" }, { statusJidList: jids, prewarmMs: 100 });
+  assert.equal(g.sends.length, 1);
+  assert.deepEqual(g.sends[0].opts.statusJidList, jids, "the complete audience is still sent, in one publication");
+});
+
+test("large audience (27,916 people) with network-like latency: one publication, everyone prepared, timing reported", { timeout: 120000 }, async () => {
+  const f = latencySock({ lookupMs: 10, sessionMs: 10 });
+  const jids = audienceOf(27916);
+  const t = Date.now();
+  const r = await publishStatus(f.sock, { text: "big audience" }, { statusJidList: jids });
+  const ms = Date.now() - t;
+  assert.equal(f.sends.length, 1);
+  assert.equal(r.recipients, 27916);
+  assert.equal(r.serverAck, true);
+  assert.deepEqual(f.sends[0].opts.statusJidList, jids);
+  assert.equal(new Set(f.lookups.flat()).size, 27916);
+  console.log(`[perf] 27,916 people, 10ms per lookup/session call: prepared and sent in ${ms}ms`);
+});
+
+test("media is written to disk before the recipients are prepared (only the upload remains between preparation and send)", async () => {
+  const f = fakeSock();
+  const order = [];
+  const lookup = f.sock.getUSyncDevices;
+  f.sock.getUSyncDevices = async (...a) => { order.push("lookup"); return lookup(...a); };
+  const realSend = f.sock.sendMessage;
+  f.sock.sendMessage = async (jid, content, opts) => { if (jid === "status@broadcast") order.push(content.image?.url ? "send-from-disk" : "send"); return realSend(jid, content, opts); };
+  await publishStatus(f.sock, { image: Buffer.from("fake image bytes"), caption: "pic" }, { statusJidList: audienceOf(10) });
+  assert.deepEqual(order, ["lookup", "send-from-disk"]);
+  assert.equal(f.sends.length, 1);
+});
+
+test("a key save failing after the stanza was handed to WhatsApp is reported as uncertain (sent once), never as 'nothing posted', and never re-sent", async () => {
+  const f = fakeSock({ sendError: new Error("signal key save timed out after 30000ms") });
+  await assert.rejects(
+    publishStatus(f.sock, { text: "saved late" }, { statusJidList: audienceOf(2000) }),
+    (e) => e.stage === "uncertain" && e.sentOnce === true && /sent to WhatsApp once/.test(e.message) && !/Nothing was posted/.test(e.message),
+  );
+  assert.equal(f.sends.length, 1);
+  // other send errors are still failures
+  const g = fakeSock({ sendError: new Error("Connection Closed") });
+  await assert.rejects(publishStatus(g.sock, { text: "closed" }, { statusJidList: audienceOf(5) }), (e) => e.stage === "send");
+});
+
+test("the same key-save failure arriving after the command stopped waiting is reported late as uncertain, not as failed", async () => {
+  const f = fakeSock({ sendDelay: 80, sendError: new Error("signal key save timed out after 30000ms") });
+  const late = [];
+  await assert.rejects(
+    publishStatus(f.sock, { text: "slow save" }, { statusJidList: audienceOf(3000), sendTimeoutMs: 10, onLate: (r) => late.push(r) }),
+    (e) => e.stage === "uncertain" && e.stillSending === true,
+  );
+  await new Promise((r) => setTimeout(r, 150));
+  assert.equal(late.length, 1);
+  assert.equal(late[0].ok, false);
+  assert.equal(late[0].error.stage, "uncertain");
+  assert.equal(f.sends.length, 1);
+});
+
+test("index.js key save: big writes are split into slices (each under the same deadline), small writes untouched, nothing lost or reordered", () => {
+  const dir = path.dirname(new URL(import.meta.url).pathname);
+  const index = fs.readFileSync(path.join(dir, "..", "index.js"), "utf8");
+  const src = index.match(/globalThis\.__miasKeySaveSlices = globalThis\.__miasKeySaveSlices \|\| (function \(data\) \{[\s\S]*?\n\});/);
+  assert.ok(src, "slicer present in index.js");
+  assert.match(index, /for \(const _miasSlice of _miasSlices\) \{\s*_0x586804 = await globalThis\.__miasDeadline\(_0x192d55\(_miasSlice\), 30000, "signal key save"\);/);
+  const slices = new Function(`return (${src[1]})`)();
+  const small = { session: { a: 1 }, "sender-key-memory": { s: { x: true } } };
+  assert.deepEqual(slices(small), [small], "a small write is passed through as is");
+  const big = { session: {}, "sender-key-memory": { "status@broadcast": { x: true } }, "lid-mapping": {} };
+  for (let i = 0; i < 2500; i++) big.session[`d${i}`] = i % 7 === 0 ? null : { i };
+  for (let i = 0; i < 30; i++) big["lid-mapping"][`m${i}`] = `v${i}`;
+  const out = slices(big);
+  assert.equal(out.length, 3);
+  assert.ok(out.every((sl) => Object.values(sl).reduce((n, t) => n + Object.keys(t).length, 0) <= 1000));
+  const flat = (d) => Object.entries(d).flatMap(([t, v]) => Object.entries(v).map(([k, val]) => [t, k, val]));
+  assert.deepEqual(out.flatMap(flat), flat(big), "every entry, including deletions (null), once and in order");
 });
 
 test("no application-level status batching remains in the code", () => {

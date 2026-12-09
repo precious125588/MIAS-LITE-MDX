@@ -1146,19 +1146,42 @@ export function describeStatusError(error) {
   }
 }
 
-const STATUS_PREWARM_BUDGET_MS = 60000;
 const STATUS_PREWARM_CHUNK = 150;
 const STATUS_PREWARM_PARALLEL = 3;
-// Bigger audiences get more time to look up devices, but the lookup stays under Baileys' 5-minute device cache
-// (DEFAULT_CACHE_TTLS.USER_DEVICES), so the devices it found are still cached when the status is sent.
-const STATUS_PREWARM_MS_PER_RECIPIENT = 6;
-const STATUS_PREWARM_MAX_BUDGET_MS = 240000;
+// The preparation must finish while what it prepared is still cached by Baileys: device lists live
+// DEFAULT_CACHE_TTLS.USER_DEVICES and the in-memory Signal key cache DEFAULT_CACHE_TTLS.SIGNAL_STORE (both read
+// from the installed Baileys at runtime). What expires before the send is read again inside the send lock.
+// The media is prepared on disk before this step, so after it only the upload stands between the preparation
+// and the send; STATUS_UPLOAD_RESERVE_MS keeps room for that upload (MIAS_STATUS_UPLOAD_RESERVE_MS overrides).
+const STATUS_UPLOAD_RESERVE_MS = 60000;
+const BAILEYS_DEFAULT_CACHE_TTL_S = 300; // only used if the installed Baileys cannot be read
+let baileysCacheTtlMs = null;
 
-/** Time allowed for the device lookup before a post, by audience size (opts.prewarmMs overrides). */
+/** The shortest of Baileys' device-list and Signal-key cache lifetimes, in ms, read from the installed Baileys. */
+export async function statusCacheTtlMs() {
+  if (baileysCacheTtlMs) return baileysCacheTtlMs;
+  let ttl = BAILEYS_DEFAULT_CACHE_TTL_S;
+  try {
+    const { DEFAULT_CACHE_TTLS: c } = await import("@whiskeysockets/baileys");
+    const found = [c?.USER_DEVICES, c?.SIGNAL_STORE].map(Number).filter((n) => n > 0);
+    if (found.length) ttl = Math.min(...found);
+  } catch {}
+  baileysCacheTtlMs = ttl * 1000;
+  return baileysCacheTtlMs;
+}
+
+/**
+ * Time allowed for preparing the recipients before a post. It is a ceiling, not a wait: preparation ends as
+ * soon as everyone is ready. The ceiling is the cache lifetime minus room for the upload, so everything prepared
+ * is still cached when the send starts (opts.prewarmMs or MIAS_STATUS_PREWARM_MS override).
+ */
 export function statusPrewarmBudget(recipients, opts = {}) {
   if (Number.isFinite(opts.prewarmMs)) return opts.prewarmMs;
-  const n = Math.max(0, Number(recipients) || 0);
-  return Math.min(STATUS_PREWARM_MAX_BUDGET_MS, Math.max(STATUS_PREWARM_BUDGET_MS, n * STATUS_PREWARM_MS_PER_RECIPIENT));
+  const env = envNumber("MIAS_STATUS_PREWARM_MS");
+  if (env) return env;
+  const ttl = Number.isFinite(opts.cacheTtlMs) && opts.cacheTtlMs > 0 ? opts.cacheTtlMs : (baileysCacheTtlMs || BAILEYS_DEFAULT_CACHE_TTL_S * 1000);
+  const reserve = envNumber("MIAS_STATUS_UPLOAD_RESERVE_MS") || STATUS_UPLOAD_RESERVE_MS;
+  return Math.max(0, ttl - reserve);
 }
 
 // ── One status, one publication, whatever the audience size ──
@@ -1287,52 +1310,61 @@ export function statusLateAckWindow(recipients) {
 
 /**
  * Look up every recipient's devices and set up missing encryption sessions BEFORE the status is sent.
- * Baileys otherwise does all of this inside sendMessage while holding the key-store lock that replies and
- * reactions also need. Done here, outside that lock, in chunks of 150 (3 at a time), the send itself only has
- * to encrypt. This only prepares: it never sends anything and never changes the audience. Never throws:
- * whatever is not ready in time is done by Baileys during the send, as before.
+ * Baileys otherwise does all of this inside sendMessage while holding the key-store lock that every reply and
+ * reaction also needs. The audience is prepared in parts of 150 people, 3 parts at a time; each part's sessions
+ * are set up right after its devices are found, so network lookups, session setup and key writes of different
+ * parts overlap and every part is prepared at about the same moment its devices were cached. This only
+ * prepares: it never sends anything and never changes the audience. Never throws: whatever is not ready within
+ * budgetMs is done by Baileys during the send, as before.
  * Returns { devices, resolvedUsers, unresolvedUsers, sessionsChecked, ms, skipped }.
  */
-export async function prewarmStatusRecipients(sock, jids, budgetMs = STATUS_PREWARM_BUDGET_MS) {
+export async function prewarmStatusRecipients(sock, jids, budgetMs = statusPrewarmBudget(0)) {
   const t0 = Date.now();
   const left = () => budgetMs - (Date.now() - t0);
   const list = Array.isArray(jids) ? jids : [];
   const out = { devices: 0, resolvedUsers: 0, unresolvedUsers: list.length, sessionsChecked: 0, ms: 0, skipped: false };
   if (typeof sock?.getUSyncDevices !== "function") { out.skipped = true; return out; }
-  const deviceJids = [];
-  try {
-    const parts = [];
-    for (let i = 0; i < list.length; i += STATUS_PREWARM_CHUNK) parts.push(list.slice(i, i + STATUS_PREWARM_CHUNK));
-    for (let i = 0; i < parts.length && left() > 0; i += STATUS_PREWARM_PARALLEL) {
-      const group = parts.slice(i, i + STATUS_PREWARM_PARALLEL);
-      const results = await Promise.all(group.map((part) =>
-        withStatusTimeout(Promise.resolve(sock.getUSyncDevices(part, true, false)), Math.max(1, Math.min(30000, left())), "device lookup").then(
-          (devs) => ({ ok: true, devs }),
-          (e) => { console.warn("[status] device lookup skipped:", e?.message || e); return { ok: false, devs: [] }; },
-        )));
-      results.forEach((r, k) => {
-        if (!r.ok) return;
-        out.resolvedUsers += group[k].length;
-        for (const d of r.devs || []) if (d?.jid && d.device !== 99) deviceJids.push(d.jid);
+  const canAssert = typeof sock.assertSessions === "function";
+  const parts = [];
+  for (let i = 0; i < list.length; i += STATUS_PREWARM_CHUNK) parts.push(list.slice(i, i + STATUS_PREWARM_CHUNK));
+  let next = 0;
+  const preparePart = async (part) => {
+    let devs;
+    try {
+      devs = await withStatusTimeout(Promise.resolve(sock.getUSyncDevices(part, true, false)), Math.max(1, Math.min(30000, left())), "device lookup");
+    } catch (e) {
+      console.warn("[status] device lookup skipped:", e?.message || e);
+      return;
+    }
+    out.resolvedUsers += part.length;
+    const deviceJids = [];
+    for (const d of devs || []) if (d?.jid && d.device !== 99) deviceJids.push(d.jid);
+    out.devices += deviceJids.length;
+    if (!canAssert) return;
+    for (let i = 0; i < deviceJids.length && left() > 0; i += STATUS_PREWARM_CHUNK) {
+      const chunk = deviceJids.slice(i, i + STATUS_PREWARM_CHUNK);
+      await withStatusTimeout(Promise.resolve(sock.assertSessions(chunk, false)), Math.max(1, Math.min(30000, left())), "session setup").catch((e) => {
+        console.warn("[status] session setup skipped:", e?.message || e);
       });
+      out.sessionsChecked += chunk.length;
     }
-    out.unresolvedUsers = list.length - out.resolvedUsers;
-    out.devices = deviceJids.length;
-    if (typeof sock.assertSessions === "function") {
-      for (let i = 0; i < deviceJids.length && left() > 0; i += STATUS_PREWARM_CHUNK) {
-        const part = deviceJids.slice(i, i + STATUS_PREWARM_CHUNK);
-        await withStatusTimeout(Promise.resolve(sock.assertSessions(part, false)), Math.max(1, Math.min(30000, left())), "session setup").catch((e) => {
-          console.warn("[status] session setup skipped:", e?.message || e);
-        });
-        out.sessionsChecked += part.length;
-      }
+  };
+  const worker = async () => {
+    while (next < parts.length && left() > 0) {
+      const part = parts[next++];
+      try { await preparePart(part); } catch (e) { console.warn("[status] recipient prewarm failed:", e?.message || e); }
     }
-  } catch (e) {
-    console.warn("[status] recipient prewarm failed:", e?.message || e);
-  }
+  };
+  await Promise.all(Array.from({ length: Math.min(STATUS_PREWARM_PARALLEL, parts.length) }, worker));
+  out.unresolvedUsers = list.length - out.resolvedUsers;
   out.ms = Date.now() - t0;
   return out;
 }
+
+// A Signal key save that fails inside sendMessage is the save Baileys makes after the stanza was handed to the
+// socket (relayMessage keeps every key write of the send in one transaction and commits it after sendNode).
+// index.js labels those saves "signal key save". Such a failure must not be reported as "nothing was posted".
+const POST_SEND_KEY_SAVE_ERROR = /signal key save/i;
 
 /**
  * Post one status: ONE message id, ONE media upload, ONE send to status@broadcast with the complete audience.
@@ -1383,6 +1415,10 @@ export async function publishStatus(sock, content, opts = {}) {
     let prep = null;
     const sendError = (error) => {
       if (error instanceof StatusPostError) return error;
+      if (POST_SEND_KEY_SAVE_ERROR.test(String(error?.message || error))) {
+        console.warn(`[status] the status for ${recipients} people was handed to WhatsApp, then saving the encryption keys failed: ${error?.message || error}`);
+        return new StatusPostError("uncertain", `The status for ${recipients} ${recipients === 1 ? "person" : "people"} was sent to WhatsApp once, but saving the encryption keys afterwards failed (${String(error?.message || error).slice(0, 160)}), so WhatsApp's confirmation cannot be matched to it. It will not be sent again automatically: check your status before posting it again.`, { cause: error, sentOnce: true, recipients });
+      }
       if (error?.code === "MIAS_FRAME_TOO_LARGE" || error?.cause?.code === "MIAS_FRAME_TOO_LARGE") {
         return new StatusPostError("too-large", `the status for ${recipients} people is too big for one WhatsApp message, so it was refused before sending (${String(error?.message || error)}). It was not split and nobody was left out: nothing was posted.`, { cause: error });
       }
@@ -1429,9 +1465,14 @@ export async function publishStatus(sock, content, opts = {}) {
       waiting = { id: lateId, resolve: onLateAck };
     };
 
+    // 0. Write the media to disk (and convert audio) first: local work that needs no fresh device data, so the
+    //    recipient preparation below is followed only by the upload and the send.
+    const prepared = opts.useDisk === false ? { content, cleanup: async () => {} } : await prepareStatusMedia(content, opts.prepare || {});
+    cleanupMedia = prepared.cleanup;
     // 1. Prepare the recipients (device lookup + sessions, chunked, outside Baileys' send lock). Only preparation:
     //    nothing is sent and the audience is not changed.
     if (opts.prewarm !== false) {
+      if (!Number.isFinite(opts.prewarmMs)) await statusCacheTtlMs();
       prep = await prewarmStatusRecipients(sock, statusJidList, statusPrewarmBudget(recipients, opts));
       if (!prep.skipped) console.log(`[status] recipients ready: ${recipients} people, ${prep.devices} devices${prep.unresolvedUsers ? ` (${prep.unresolvedUsers} people not looked up in time, Baileys looks them up during the send)` : ""} (${prep.ms}ms)`);
     }
@@ -1446,8 +1487,6 @@ export async function publishStatus(sock, content, opts = {}) {
     installStatusFrameGuard(sock);
 
     // 3. One upload, one message, one send with the complete audience.
-    const prepared = opts.useDisk === false ? { content, cleanup: async () => {} } : await prepareStatusMedia(content, opts.prepare || {});
-    cleanupMedia = prepared.cleanup;
     const sendTimeout = statusSendWait(recipients, opts);
     let sendPromise;
     const sendStartedAt = Date.now();
@@ -1850,7 +1889,7 @@ export function createMessage({ sock, msg, session, text, host = {}, textFilter 
         const sent = await publishStatus(sock, content, {
           statusJidList: audience.jids,
           onSlow: jid ? () => notify(`_Still posting your status to ${audience.recipients} ${audience.recipients === 1 ? "person" : "people"} (your status privacy: ${audience.privacyLabel}). Please wait._`) : undefined,
-          onLate: jid ? (r) => notify(r.ok ? [`_Status updated successfully._`, describeStatusAudience(audience)].filter(Boolean).join("\n") : `❌ ${describeStatusError(r.error)}`) : undefined,
+          onLate: jid ? (r) => notify(r.ok ? [`_Status updated successfully._`, describeStatusAudience(audience)].filter(Boolean).join("\n") : `${r.error?.stage === "uncertain" ? "⚠️" : "❌"} ${describeStatusError(r.error)}`) : undefined,
         });
         return { ...sent, audience };
       } catch (error) {
