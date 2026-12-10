@@ -40445,11 +40445,49 @@ const __miasStatusPostHandler = (_cmdName, _opts = {}) => async (_sock, _msg, _a
   const isScheduleTime = /^(?:at\s+)?\d{1,2}:\d{2}(?:\s*[ap]m)?$/i.test(input)
     || /^in\s+\d+\s*(?:s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?|d|days?)$/i.test(input);
 
-  const imgMsg = quoted?.imageMessage || _msg?.message?.imageMessage;
-  const vidMsg = quoted?.videoMessage || quoted?.ptvMessage || _msg?.message?.videoMessage;
-  const audMsg = quoted?.audioMessage || _msg?.message?.audioMessage;
-  const quotedText = quoted?.conversation || quoted?.extendedTextMessage?.text || '';
+  // .reshare works like WhatsApp's own reshare: a bare .reshare on a status posts it with that status's own
+  // caption (or with no caption when it had none); .reshare <caption> posts it with your caption instead.
+  // The quote WhatsApp puts on a status reply can leave out the caption, the text status colours or the media
+  // keys, so the original status is looked up in the message store (by the replied message id) to fill them in.
+  const _orig = (() => {
+    if (!_opts.reshare || !_repliedToStatus || !_ctxInfo.stanzaId) return null;
+    try {
+      const store = globalThis._msgRetryStore || globalThis._msgStore;
+      if (!store || typeof store.get !== 'function') return null;
+      let m = store.get('status@broadcast|' + _ctxInfo.stanzaId) || store.get(_ctxInfo.stanzaId) || null;
+      for (let i = 0; i < 5 && m; i++) {
+        const inner = m.viewOnceMessage?.message || m.viewOnceMessageV2?.message || m.viewOnceMessageV2Extension?.message
+          || m.ephemeralMessage?.message || m.documentWithCaptionMessage?.message;
+        if (!inner || inner === m) break;
+        m = inner;
+      }
+      return m && typeof m === 'object' ? m : null;
+    } catch { return null; }
+  })();
+  // Quoted media with its download keys wins; otherwise the stored original; caption from whichever has one.
+  const _hasKeys = (m) => !!(m && m.mediaKey && (m.directPath || m.url));
+  const _pickMedia = (q, o) => {
+    if (!q && !o) return undefined;
+    if (!o) return q;
+    const base = _hasKeys(q) ? q : (_hasKeys(o) ? o : (q || o));
+    const cap = (q && typeof q.caption === 'string' && q.caption) || (o && typeof o.caption === 'string' && o.caption) || base.caption || '';
+    return cap === (base.caption || '') ? base : { ...base, caption: cap };
+  };
+  const imgMsg = _pickMedia(quoted?.imageMessage, quoted ? _orig?.imageMessage : undefined) || _msg?.message?.imageMessage;
+  const vidMsg = _pickMedia(quoted?.videoMessage || quoted?.ptvMessage, quoted ? (_orig?.videoMessage || _orig?.ptvMessage) : undefined) || _msg?.message?.videoMessage;
+  const audMsg = _pickMedia(quoted?.audioMessage, quoted ? _orig?.audioMessage : undefined) || _msg?.message?.audioMessage;
+  const quotedText = quoted?.conversation || quoted?.extendedTextMessage?.text || _orig?.extendedTextMessage?.text || _orig?.conversation || '';
   const textContent = input || quotedText;
+  // A reshared text status keeps its background colour and font, as WhatsApp's reshare does.
+  const _textStyle = (() => {
+    if (!_opts.reshare || !_repliedToStatus) return {};
+    const t = (quoted?.extendedTextMessage?.backgroundArgb != null ? quoted.extendedTextMessage : null) || _orig?.extendedTextMessage || quoted?.extendedTextMessage || {};
+    const out = {};
+    const argb = t.backgroundArgb != null ? Number(t.backgroundArgb?.low ?? t.backgroundArgb) : NaN;
+    if (Number.isFinite(argb) && argb !== 0) out.backgroundColor = '#' + ((argb >>> 0) & 0xffffff).toString(16).padStart(6, '0');
+    if (Number.isInteger(t.font)) out.font = t.font;
+    return out;
+  })();
 
   let tempStatusFile = null;
   const _withTimeout = (p, ms, label) => {
@@ -40596,7 +40634,7 @@ const __miasStatusPostHandler = (_cmdName, _opts = {}) => async (_sock, _msg, _a
       return;
     } else if (textContent) {
       // no fixed colour: each text status gets the next background colour in turn
-      await _postStatus({ text: textContent, font: 1 });
+      await _postStatus({ text: textContent, font: 1, ..._textStyle });
       await react(_sock, _msg, '✅').catch(() => {});
       await _statusLive.posted(_statusResult);
       return;
@@ -40643,6 +40681,7 @@ const __miasReshareIsOwner = (_msg) => {
 };
 const __miasReshareHandler = __miasStatusPostHandler('reshare', {
   privateReports: true,
+  reshare: true,
   // 3 lines max
   usage: (p) => `*${p}reshare* — reply to a status/video/image/audio/text\n${p}reshare [new caption] · ${p}reshare <text>\n${p}reshare <time> · ${p}reshare list · ${p}reshare del <time>`,
 });
