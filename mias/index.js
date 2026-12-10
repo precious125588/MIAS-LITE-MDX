@@ -4874,17 +4874,25 @@ async function connectToWA(_0x4ec381 = ![]) {
           } catch (_0x179a52) {
             console["error"]('[WA]\x20Could\x20not\x20save\x20connection\x20pause:', _0x179a52?.["message"]);
           }
+          // 401 = WhatsApp removed this linked device (<conflict type="device_removed"/>). That has
+          // several causes, so the message names the likely one instead of always blaming a second copy.
+          const _unlinked401 = _0x43a453 === 0x191;
+          const _lastStatusAt = Number(globalThis["__miasLastStatusSendAt"]) || 0;
+          const _statusBusy = (globalThis["__miasStatusInFlight"]?.size || 0) > 0 || (_lastStatusAt && Date["now"]() - _lastStatusAt < 10 * 60 * 1000);
+          const _unlinkReason = !_unlinked401 ? "" : _statusBusy
+            ? "WhatsApp unlinked this device (401 device_removed) while a status was being sent (.post/.setstatus/.scstatus/.reshare). Sending one status to a very large audience from a linked device is the most likely cause."
+            : "WhatsApp unlinked this device (401 device_removed). Possible causes: it was removed from Linked devices on the phone, WhatsApp flagged unusual activity, or the same session was also running somewhere else.";
           _writeBotStatus({
             'state': "conflict",
             'lastCloseCode': _0x43a453,
-            'lastCloseMsg': "Another connection owns this WhatsApp session. Stop duplicate services/replicas, then use Restart bot. Credentials preserved; automatic reconnect paused."
+            'lastCloseMsg': _unlinked401
+              ? _unlinkReason + " Pair the bot again to reconnect."
+              : "Another connection owns this WhatsApp session. Stop duplicate services/replicas, then use Restart bot. Credentials preserved; automatic reconnect paused."
           });
-          if (_0x43a453 === 0x191) {
-            // WhatsApp sends <stream:error code="401"><conflict type="device_removed"/>
-            // when it unlinks this companion. That is not a socket fight inside this
-            // container: it almost always means the same session is (or was) running
-            // somewhere else at the same time.
-            console['error']('[WA] WhatsApp unlinked this device (401 conflict). The same session is most likely running on another server, panel or pairing site. Stop every other copy, then re-pair. Reconnects paused.');
+          if (_unlinked401) {
+            console['error']('[WA] ' + _unlinkReason + ' Reconnects paused. Pair the bot again to reconnect.');
+            // The device is gone: an unfinished status must not be continued after pairing again.
+            import("./lib/eplugins/messageApi.js").then((m) => m.dropStatusResumeJobs("WhatsApp unlinked the device")).catch(() => {});
           } else {
             console['error']('[WA]\x20Session\x20conflict:\x20yielding\x20immediately.\x20Credentials\x20preserved;\x20all\x20automatic\x20reconnects\x20paused.');
           }
@@ -4902,6 +4910,7 @@ async function connectToWA(_0x4ec381 = ![]) {
             clearTimeout(_0x4f54bf);
             globalThis['__miasBackupAuth'] = null;
             console['log']("🚪 Device explicitly removed from WhatsApp. Quarantining session.");
+            import("./lib/eplugins/messageApi.js").then((m) => m.dropStatusResumeJobs("device removed from WhatsApp")).catch(() => {});
             _writeBotStatus({
               'state': "unlinked",
               'lastCloseMsg': _0x173a22["slice"](0x0, 0xc8)

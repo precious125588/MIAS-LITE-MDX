@@ -2216,6 +2216,32 @@ async function statusProto() {
 }
 statusProto().catch(() => {});
 
+// ── Which pairing a saved delivery belongs to ──
+// A restart or a reconnect keeps the same credentials, so a saved status delivery continues. Pairing again
+// (after WhatsApp unlinked the device, or a fresh pair) makes new credentials: a delivery saved under the old
+// pairing is then dropped, never continued, so a newly paired bot does not start with a big status send.
+export function statusSessionFingerprint(sock) {
+  const creds = sock?.authState?.creds || null;
+  const parts = [
+    String(creds?.me?.id || sock?.user?.id || ""),
+    creds?.registrationId != null ? String(creds.registrationId) : "",
+    creds?.advSecretKey ? String(creds.advSecretKey) : "",
+  ];
+  if (!parts[0]) return "";
+  return createHash("sha256").update(parts.join("|")).digest("hex").slice(0, 32);
+}
+
+/** Forgets every saved status delivery (nothing is continued later). Returns how many were dropped. */
+export function dropStatusResumeJobs(reason = "") {
+  const jobs = loadStatusResumeJobs();
+  const n = jobs.size;
+  if (!n) return 0;
+  jobs.clear();
+  writeStatusResumeJobs();
+  console.log(`[status] dropped ${n} unfinished status deliver${n === 1 ? "y" : "ies"}${reason ? ` (${reason})` : ""}; they will not be continued`);
+  return n;
+}
+
 function createStatusResumeJob(sock, { message, messageId, parts, total, firstCount, fp, live, statusSetting = null }) {
   const encoded = encodeStatusMessage(message);
   if (!encoded) {
@@ -2226,6 +2252,7 @@ function createStatusResumeJob(sock, { message, messageId, parts, total, firstCo
     id: messageId,
     fp,
     owner: statusUserJid(sock?.user?.id) || "",
+    session: statusSessionFingerprint(sock),
     message: encoded,
     parts,
     total,
@@ -2253,6 +2280,7 @@ export async function resumeStatusDeliveries(sock, { delayMs = STATUS_RESUME_DEL
   if (delayMs > 0) await new Promise((r) => { const t = setTimeout(r, delayMs); t?.unref?.(); });
   if (!sock?.user || statusSocketGone(sock)) return 0;
   const owner = statusUserJid(sock.user.id) || "";
+  const currentSession = statusSessionFingerprint(sock);
   const P = await statusProto();
   let started = 0;
   for (const job of [...jobs.values()]) {
@@ -2268,6 +2296,15 @@ export async function resumeStatusDeliveries(sock, { delayMs = STATUS_RESUME_DEL
       send: (t) => (chat ? sock.sendMessage(chat, { text: t }) : Promise.resolve(null)),
       edit: (key, t) => sock.sendMessage(chat, { text: t, edit: key }),
     });
+    // Saved under another pairing (or by a version that did not record it): the bot was paired again, so the
+    // delivery is dropped instead of continued. A restart or reconnect keeps the same pairing and continues.
+    if (!job.session || job.session !== currentSession) {
+      const left = parts.reduce((n, p) => n + p.length, 0);
+      removeStatusResumeJob(job.id);
+      console.log(`[status] not continuing an unfinished status after re-pairing (${left} people were left); it was dropped`);
+      if (chat) live.complete({ total: job.total, parts: job.partsTotal, delivered: job.total - left, failed: left, reason: "the bot was paired again, so the rest of this status was not sent" });
+      continue;
+    }
     const old = Date.now() - (Number(job.createdAt) || 0) > STATUS_RESUME_MAX_AGE_MS;
     let message = null;
     try { message = P?.Message ? P.Message.decode(Buffer.from(job.message, "base64")) : null; } catch {}
@@ -2359,6 +2396,7 @@ async function deliverStatusParts(sock, { message, messageId, parts, total, firs
         });
         let relay;
         try {
+          globalThis.__miasLastStatusSendAt = Date.now();
           relay = Promise.resolve().then(() => sock.relayMessage(STATUS_JID, message, partMeta ? { messageId: idNow, statusJidList: part, additionalNodes: [partMeta] } : { messageId: idNow, statusJidList: part }));
           let sendTimer;
           const r = await Promise.race([relay.then(() => "sent"), new Promise((res) => { sendTimer = setTimeout(() => res("slow"), STATUS_PART_SEND_MAX_MS); })]).finally(() => clearTimeout(sendTimer));
@@ -2675,6 +2713,7 @@ async function publishStatusOnce(sock, content, opts = {}) {
       // audience built (only when it matches the privacy this post is labelled with).
       const audienceMeta = opts.audienceMetadata !== undefined ? opts.audienceMetadata : (statusSetting === lastStatusSetting ? lastStatusAudienceMeta : null);
       const shaped = shapeStatusMessage(prepared.content, firstPart, metaNode, typeof opts.allowSharing === "boolean" ? opts.allowSharing : null, audienceMeta);
+      globalThis.__miasLastStatusSendAt = Date.now();
       sendPromise = Promise.resolve().then(() => sock.sendMessage(STATUS_JID, shaped.content, shaped.options));
       let sendTimer;
       sent = await Promise.race([

@@ -952,3 +952,23 @@ test("live report: a refused batch ends with how many were not reached, and prog
   assert.match(out[out.length - 1], /⚠️ Sent to 2,000\/4,000\. 2,000 not reached \(WhatsApp refused it \(error 409\)\); not re-posted\._$/);
   assert.equal(describeStatusLive({ recipients: 1, privacy: "contacts" }, { total: 2, delivered: 2, done: true }).split("\n")[1], "_🎉 All sent to contacts: 1/1._");
 });
+
+test("an unfinished status is not continued after the bot is paired again; a reconnect with the same pairing continues it", async () => {
+  const { statusSessionFingerprint } = await import("../lib/eplugins/messageApi.js");
+  const f = partsSock({ onRelay: (i, s) => { if (i === 0) s.__retired = true; } });
+  f.sock.authState = { ...(f.sock.authState || {}), creds: { me: { id: "123:4@s.whatsapp.net" }, registrationId: 111, advSecretKey: "OLD" } };
+  const r = await publishStatus(f.sock, { text: "repair" }, { statusJidList: audienceOf(3000), partSize: 1000 });
+  await new Promise((res) => setTimeout(res, 300));
+  await _resetStatusResumeForTests();
+  const saved = JSON.parse(fs.readFileSync(process.env.STATUS_RESUME_FILE, "utf8"));
+  assert.equal(saved.jobs[0].id, r.id);
+  assert.equal(saved.jobs[0].session, statusSessionFingerprint(f.sock));
+  // paired again: new credentials
+  const g = partsSock();
+  g.sock.user = { id: "123:9@s.whatsapp.net" };
+  g.sock.authState = { ...(g.sock.authState || {}), creds: { me: { id: "123:9@s.whatsapp.net" }, registrationId: 222, advSecretKey: "NEW" } };
+  assert.equal(await resumeStatusDeliveries(g.sock, { delayMs: 0 }), 0);
+  for (let i = 0; i < 40 && fs.existsSync(process.env.STATUS_RESUME_FILE); i++) await new Promise((res) => setTimeout(res, 50));
+  assert.equal(fs.existsSync(process.env.STATUS_RESUME_FILE), false, "dropped, not continued");
+  assert.equal(g.relays.length, 0, "nothing sent after re-pairing");
+});
