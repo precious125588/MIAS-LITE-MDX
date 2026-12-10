@@ -1913,7 +1913,7 @@ export async function prewarmStatusRecipients(sock, jids, budgetMs = statusPrewa
 // 16 MB per frame (~50,000 devices), and encrypting for every device at once keeps every recipient's Signal
 // session in memory until the send is over, which ran the bot out of memory ("Ineffective mark-compacts near
 // heap limit") on small hosts. So the audience is delivered in parts of MIAS_STATUS_PART_SIZE people (default
-// 5,000), all with the SAME message id and the same uploaded media: it is still one status (one entry on your
+// 5,000; 4,000 on a Railway Free Trial / Free plan host, see isRailwayTrialHost), all with the SAME message id and the same uploaded media: it is still one status (one entry on your
 // phone, one view list), WhatsApp just receives it in several deliveries, exactly like its own retry resends.
 // The id is locked: no part is ever sent under another id, so the status can never show up twice. If WhatsApp
 // refuses a delivery, the remaining parts are stopped (not re-posted) and the owner is told who was not reached.
@@ -1921,16 +1921,47 @@ export async function prewarmStatusRecipients(sock, jids, budgetMs = statusPrewa
 // parts, so memory use stays flat whatever the audience size. The command confirms after the first part;
 // the rest follow in the background; the command's reply is edited live after every part (see createStatusLiveReport).
 const STATUS_PART_SIZE = 5000;
+// Railway's Free Trial (1 GB RAM per service) and Free plan (0.5 GB) are much smaller than Hobby/Pro (8 GB+), so
+// a status there goes out in smaller parts. Railway has no "plan" variable: the host counts as a Railway trial
+// when a RAILWAY_* variable is set AND the container's own memory limit (cgroup) is at most ~1 GB. Every other
+// host (Railway Hobby/Pro, Heroku, VPS, panels, ...) keeps 5,000.
+const STATUS_PART_SIZE_RAILWAY_TRIAL = 4000;
+const RAILWAY_TRIAL_MEMORY_MAX_BYTES = 1.25 * 1024 * 1024 * 1024;
+const RAILWAY_ENV_KEYS = ["RAILWAY_ENVIRONMENT", "RAILWAY_ENVIRONMENT_NAME", "RAILWAY_PROJECT_ID", "RAILWAY_SERVICE_ID", "RAILWAY_STATIC_URL"];
+let railwayTrialCache = null;
+
+function containerMemoryLimitBytes() {
+  try { return requireCjs("../hostMemory.cjs").readCgroupLimitBytes(); } catch { return null; }
+}
+
+/**
+ * True on a Railway Free Trial / Free plan service: running on Railway with a container memory limit of ~1 GB or
+ * less. Pass env / memoryLimitBytes to test; without them the real environment is read once and remembered.
+ */
+export function isRailwayTrialHost({ env, memoryLimitBytes } = {}) {
+  const live = env === undefined && memoryLimitBytes === undefined;
+  if (live && railwayTrialCache) return railwayTrialCache.trial;
+  const e = env || process.env;
+  const onRailway = RAILWAY_ENV_KEYS.some((k) => String(e[k] || "").trim());
+  const limit = onRailway ? (memoryLimitBytes !== undefined ? memoryLimitBytes : containerMemoryLimitBytes()) : null;
+  const trial = onRailway && Number.isFinite(limit) && limit > 0 && limit <= RAILWAY_TRIAL_MEMORY_MAX_BYTES;
+  if (live) {
+    railwayTrialCache = { trial };
+    if (trial) console.log(`[status] Railway Free Trial host detected (${Math.round(limit / 1048576)} MB memory limit): statuses go out in parts of ${STATUS_PART_SIZE_RAILWAY_TRIAL.toLocaleString("en-US")} people`);
+  }
+  return trial;
+}
 const STATUS_PART_GAP_MS = 1500;
 const STATUS_PART_SEND_MAX_MS = 5 * 60 * 1000;
 const STATUS_PART_ACK_MS = 60000;
 const STATUS_PART_PREWARM_MAX_MS = 90000;
 const STATUS_KEY_WRITE_WAIT_MS = 3 * 60 * 1000;
 
-/** People per delivery part (MIAS_STATUS_PART_SIZE overrides, at least 50). */
+/** People per delivery part: 4,000 on a Railway Free Trial host, 5,000 elsewhere (MIAS_STATUS_PART_SIZE overrides, at least 50). */
 export function statusPartSize() {
   const v = Number(process.env.MIAS_STATUS_PART_SIZE);
-  return Math.max(50, Math.floor(Number.isFinite(v) && v > 0 ? v : STATUS_PART_SIZE));
+  if (Number.isFinite(v) && v > 0) return Math.max(50, Math.floor(v));
+  return isRailwayTrialHost() ? STATUS_PART_SIZE_RAILWAY_TRIAL : STATUS_PART_SIZE;
 }
 
 /**
