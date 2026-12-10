@@ -1654,8 +1654,9 @@ export function describeStatusError(error) {
 }
 
 const STATUS_PREWARM_CHUNK = 150;
-// 5 parts at a time: a 25k-contact audience is ready in a few minutes instead of running past the cache lifetime.
-const STATUS_PREWARM_PARALLEL = 5;
+// 2 lookups at a time (was 5): thousands of device/key lookups fired in bursts from a linked device are the
+// most likely reason WhatsApp unlinks the bot (401 device_removed) during a big status post, so they are paced.
+const STATUS_PREWARM_PARALLEL = 2;
 // The preparation must finish while what it prepared is still cached by Baileys: device lists live
 // DEFAULT_CACHE_TTLS.USER_DEVICES and the in-memory Signal key cache DEFAULT_CACHE_TTLS.SIGNAL_STORE (both read
 // from the installed Baileys at runtime). What expires before the send is read again inside the send lock.
@@ -1967,7 +1968,9 @@ export function isRailwayTrialHost({ env, memoryLimitBytes } = {}) {
   }
   return trial;
 }
-const STATUS_PART_GAP_MS = 1500;
+// 15 s between delivery parts (was 1.5 s), for the same reason: a slower, steadier pace instead of back-to-back
+// bursts of thousands of recipients. MIAS_STATUS_PART_GAP_MS overrides.
+const STATUS_PART_GAP_MS = 15000;
 const STATUS_PART_SEND_MAX_MS = 5 * 60 * 1000;
 const STATUS_PART_ACK_MS = 60000;
 const STATUS_PART_PREWARM_MAX_MS = 90000;

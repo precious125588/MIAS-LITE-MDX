@@ -24077,23 +24077,9 @@ cmd(['sticker', 's'], {
   try {
     await react(_0x583515, _0x31b4d8, '🌀');
   } catch {}
-  // The progress note must never stop the sticker: if it can't be sent, carry on
-  // without it (that used to end the command with no reply at all).
-  let _0x4dfe1c = null;
-  try {
-    _0x4dfe1c = await _0x583515["sendMessage"](_0x5dcf49, {
-      'text': "✨ *MIAS MDX Sticker*\n\n⬡ Downloading media...\n◻ Converting to sticker..."
-    }, {
-      'quoted': _0x31b4d8
-    });
-  } catch (_stkNoteErr) {
-    console["warn"]("[sticker] progress note failed:", _stkNoteErr?.["message"] || _stkNoteErr);
-    try {
-      _0x4dfe1c = await _0x583515["sendMessage"](_0x5dcf49, {
-        'text': "✨ *MIAS MDX Sticker*\n\n⬡ Downloading media...\n◻ Converting to sticker..."
-      });
-    } catch {}
-  }
+  // No progress or "Done" note: the sticker itself and the 🌀 → ✅ reactions are the only output.
+  // A failure still gets a short reason reply (below).
+  const _0x4dfe1c = null;
   const _0x1f4602 = _0x4dfe1c?.['key'] || null;
   const _stkEdit = async (_s, _j, _k, _t) => {
     if (!_k) return false;
@@ -26488,7 +26474,8 @@ cmd(['setprefix', "prefix"], {
   } catch (_0x495860) {
     console["error"]("[setprefix] failed to persist bot prefix:", _0x495860?.["message"] || _0x495860);
   }
-  await sendReply(_0x103982, _0x2248ba, "✅ Prefix changed to: *" + _0x51d36c + "*\n\n" + (CONFIG['PREFIX'] ? 'Use: ' + CONFIG["PREFIX"] + "menu" : "Commands now work without a prefix, e.g. menu. Send setprefix . to go back."));
+  // Two lines only.
+  await sendReply(_0x103982, _0x2248ba, "✅ Prefix: *" + _0x51d36c + "*\n" + (CONFIG['PREFIX'] ? 'Use: ' + CONFIG["PREFIX"] + "menu" : "Use: menu · back: setprefix ."));
 });
 
 const {
