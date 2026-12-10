@@ -36419,13 +36419,13 @@ try {
 // Aza set automatically when one of these numbers connects. Applied once per
 // preset version: a later .setaza by the owner is kept and not overwritten.
 // "text" is the exact message the .aza card shows.
-const _AZA_PRESET_VERSION = 1;
+const _AZA_PRESET_VERSION = 2;
 const _AZA_PRESETS = {
   '2347065323234': {
     'bank': 'OPAY',
     'number': '8106079441',
     'name': 'SUCCESS',
-    'text': 'OPAY 8106079441 SUCCESS'
+    'text': '💳 *PAYMENT INFO*\n\n🏦 *Bank:* OPAY\n🔢 *Account:* `8106079441`\n👤 *Name:* SUCCESS\n\n📋 _Tap the number to copy_'
   },
   '2348101149491': {
     'bank': 'Moniepoint',
