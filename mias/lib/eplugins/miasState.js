@@ -709,6 +709,7 @@ export async function runScheduledStatus(id) {
     const result = await api.publishStatus(sock, content, {
       statusJidList: audience.jids,
       statusSetting: audience.statusSetting,
+      audienceMetadata: audience.audienceMetadata,
       onProgress: live ? live.progress : undefined,
       onComplete: live ? live.complete : undefined,
       onLate: (r) => {

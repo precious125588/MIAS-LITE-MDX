@@ -99,17 +99,46 @@ export function statusSettingFor(privacyType) {
 }
 // The privacy of the last audience built, so every caller of publishStatus gets the right label.
 let lastStatusSetting = null;
-// Turned off for this run if WhatsApp ever refuses a post that carried the node (MIAS_STATUS_META=0 turns it off).
+// Left off for a while if WhatsApp refuses a post that carried the node (MIAS_STATUS_META=0 turns it off for good,
+// MIAS_STATUS_META=force always sends it). WhatsApp also answers 479 for reasons that have nothing to do with the
+// node, so one refusal never strips it for the rest of the run: without it your phone cannot show the status's
+// audience. It is tried again after MIAS_STATUS_META_RETRY_MS (30 minutes), and at once if a post sent without it
+// is refused too (then the node was not the cause).
 let statusMetaRefused = false;
+let statusMetaRefusedAt = 0;
+const statusMetaRetryMs = () => Number(process.env.MIAS_STATUS_META_RETRY_MS) || 30 * 60 * 1000;
 export function statusMetaEnabled() {
-  return !statusMetaRefused && !/^(0|false|off|no)$/i.test(String(process.env.MIAS_STATUS_META ?? "").trim());
+  const env = String(process.env.MIAS_STATUS_META ?? "").trim();
+  if (/^force$/i.test(env)) return true;
+  if (/^(0|false|off|no)$/i.test(env)) return false;
+  if (statusMetaRefused && Date.now() - statusMetaRefusedAt >= statusMetaRetryMs()) {
+    statusMetaRefused = false;
+    console.log("[status] sending <meta status_setting> again (the earlier refusal has expired)");
+  }
+  return !statusMetaRefused;
 }
 /** The <meta status_setting> node for a status post, or null when it is turned off. */
 export function statusMetaNode(setting) {
   if (!statusMetaEnabled()) return null;
   return { tag: "meta", attrs: { status_setting: setting || lastStatusSetting || "contacts" }, content: undefined };
 }
-export function _resetStatusMetaForTests() { statusMetaRefused = false; lastStatusSetting = null; }
+export function _resetStatusMetaForTests() { statusMetaRefused = false; statusMetaRefusedAt = 0; lastStatusSetting = null; lastStatusAudienceMeta = null; }
+
+// ── contextInfo.statusAudienceMetadata ──
+// The official apps name a "Close friends" or custom audience on the status itself (audienceType CLOSE_FRIENDS = 1,
+// CUSTOM_LIST = 2 with the list's name and emoji), so your phone and your viewers' phones label it. Built from the
+// status privacy read right before the post; null for the other privacy settings, which carry no such field.
+let lastStatusAudienceMeta = null;
+export function statusAudienceMetadataFor(privacy) {
+  if (privacy?.type === "close") return { audienceType: 1 };
+  if (privacy?.type === "custom") {
+    const m = { audienceType: 2 };
+    if (privacy.listName) m.listName = String(privacy.listName);
+    if (privacy.listEmoji) m.listEmoji = String(privacy.listEmoji);
+    return m;
+  }
+  return null;
+}
 const STATUS_PRIVACY_TIMEOUT_MS = 15000;
 const STATUS_LID_LOOKUP_TIMEOUT_MS = 20000;
 
@@ -163,6 +192,7 @@ function plainStatusPrivacyAction(value) {
     customLists: (Array.isArray(value.customLists) ? value.customLists : []).map((l) => ({
       listId: String(l?.listId || ""),
       name: String(l?.name || ""),
+      emoji: String(l?.emoji || ""),
       isSelected: l?.isSelected === true,
       userJid: jidList(l?.userJid),
     })),
@@ -414,7 +444,7 @@ function privacyFromAction(action, source) {
       if (!chosen) {
         throw new StatusPostError("audience", "your status privacy is set to a custom audience, but WhatsApp did not say which one is selected. Nothing was posted, so your privacy setting is not bypassed.");
       }
-      return { type: "custom", list: [...new Set(chosen.userJid)], listName: chosen.name, source };
+      return { type: "custom", list: [...new Set(chosen.userJid)], listName: chosen.name, listEmoji: chosen.emoji || "", source };
     }
     default:
       return { type: "contacts", list: [], source };
@@ -573,13 +603,14 @@ export function getStatusSharing(sock) {
 }
 
 /** Puts the Allow sharing flag on a built status message (proto object), the way the phone app does. */
-export function applyStatusSharing(message, allow) {
+export function applyStatusSharing(message, allow, audienceMetadata = null) {
   const content = contentOf(message);
   if (!content) return message;
   const kind = Object.keys(content).find((k) => k !== "messageContextInfo" && content[k] && typeof content[k] === "object");
   if (!kind) return message;
   const inner = content[kind];
   inner.contextInfo = { ...(inner.contextInfo || {}), featureEligibilities: { ...(inner.contextInfo?.featureEligibilities || {}), canBeReshared: !!allow } };
+  if (audienceMetadata && typeof audienceMetadata === "object") inner.contextInfo.statusAudienceMetadata = { ...audienceMetadata };
   return message;
 }
 
@@ -1137,8 +1168,10 @@ export async function buildStatusAudience(sock, extra = []) {
   const jids = selfJid ? [...recipients, selfJid] : recipients;
   console.log(`[status] audience ready: ${recipients.length} recipients (${basis}) in ${Date.now() - audienceStartedAt}ms`);
   lastStatusSetting = statusSettingFor(privacy.type);
+  lastStatusAudienceMeta = statusAudienceMetadataFor(privacy);
   return {
     statusSetting: lastStatusSetting,
+    audienceMetadata: lastStatusAudienceMeta,
     jids,
     recipients: recipients.length,
     pn: recipients.filter((j) => j.endsWith("@s.whatsapp.net")).length,
@@ -1214,13 +1247,16 @@ export function statusColorArgb(hex) {
  *  - video: plays as a video, never as a GIF.
  * Returns { content, options } for sock.sendMessage.
  */
-export function shapeStatusMessage(content, statusJidList, metaNode = null, allowSharing = null) {
+export function shapeStatusMessage(content, statusJidList, metaNode = null, allowSharing = null, audienceMetadata = null) {
   const out = { ...(content || {}) };
   // A status always goes out as a fresh upload of the original file: the media cache could resend it from old
   // keys or as a forward, which drops Allow sharing and the video's size, length and preview.
   const options = { statusJidList, __miasNoMediaCache: true };
   if (typeof allowSharing === "boolean") {
     out.contextInfo = { ...(out.contextInfo || {}), featureEligibilities: { ...(out.contextInfo?.featureEligibilities || {}), canBeReshared: allowSharing } };
+  }
+  if (audienceMetadata && typeof audienceMetadata === "object") {
+    out.contextInfo = { ...(out.contextInfo || {}), statusAudienceMetadata: { ...audienceMetadata } };
   }
   if (metaNode) options.additionalNodes = [metaNode];
   const color = out.backgroundColor;
@@ -2513,10 +2549,16 @@ async function publishStatusOnce(sock, content, opts = {}) {
     const checkAck = (sentMsg, attrs) => {
       const id = sentMsg?.key?.id;
       if (attrs?.error) {
-        if (metaNode && String(attrs.error) === "479") {
+        if (metaNode && String(attrs.error) === "479" && !/^force$/i.test(String(process.env.MIAS_STATUS_META ?? "").trim())) {
           statusMetaRefused = true;
-          console.warn("[status] WhatsApp refused a status that carried <meta status_setting>; the next posts are sent without it");
+          statusMetaRefusedAt = Date.now();
+          console.warn("[status] WhatsApp refused a status that carried <meta status_setting>; the next post is sent without it to check whether it was the cause");
           throw new StatusPostError("rejected", `WhatsApp rejected the status (error ${attrs.error}). Nothing was posted. Send the command again: the next post uses the older format.`, { id, ack: attrs });
+        }
+        if (!metaNode && statusMetaRefused && String(attrs.error) === "479") {
+          // Refused without the node as well: the node was not the cause, so later posts carry it again.
+          statusMetaRefused = false;
+          console.warn("[status] WhatsApp refused a status without <meta status_setting> too; the node was not the cause and is sent again from now on");
         }
         throw new StatusPostError("rejected", `WhatsApp rejected the status (error ${attrs.error}).`, { id, ack: attrs });
       }
@@ -2582,7 +2624,10 @@ async function publishStatusOnce(sock, content, opts = {}) {
     let sendPromise;
     const sendStartedAt = Date.now();
     try {
-      const shaped = shapeStatusMessage(prepared.content, firstPart, metaNode, typeof opts.allowSharing === "boolean" ? opts.allowSharing : null);
+      // The audience name for Close friends / custom lists: given by the caller, else the one from the last
+      // audience built (only when it matches the privacy this post is labelled with).
+      const audienceMeta = opts.audienceMetadata !== undefined ? opts.audienceMetadata : (statusSetting === lastStatusSetting ? lastStatusAudienceMeta : null);
+      const shaped = shapeStatusMessage(prepared.content, firstPart, metaNode, typeof opts.allowSharing === "boolean" ? opts.allowSharing : null, audienceMeta);
       sendPromise = Promise.resolve().then(() => sock.sendMessage(STATUS_JID, shaped.content, shaped.options));
       let sendTimer;
       sent = await Promise.race([
@@ -3001,6 +3046,7 @@ export function createMessage({ sock, msg, session, text, host = {}, textFilter 
         const sent = await publishStatus(sock, content, {
           statusJidList: audience.jids,
           statusSetting: audience.statusSetting,
+          audienceMetadata: audience.audienceMetadata,
           onProgress: live ? live.progress : undefined,
           onComplete: live ? live.complete : undefined,
           onSlow: jid ? () => notify(`_Still posting your status to ${audience.recipients} ${audience.recipients === 1 ? "person" : "people"} (your status privacy: ${audience.privacyLabel}). Please wait._`) : undefined,
@@ -3018,15 +3064,35 @@ export function createMessage({ sock, msg, session, text, host = {}, textFilter 
       }
     }
     const self = me();
-    let contacts = [];
-    if (type === "contact") {
-      try {
-        const own = new Set([statusUserJid(self), statusUserJid(sock?.user?.lid)].filter(Boolean));
-        contacts = (await buildStatusAudience(sock)).jids.filter((j) => !own.has(j));
-      } catch {}
+    // Every post looks up your status settings first (privacy, its lists, Allow sharing), also on this older
+    // path: a failed lookup stops the post with the reason, and a list of people given by a plugin is cut down to
+    // the people your status privacy allows, so nobody you excluded ever gets the status.
+    const own = new Set([statusUserJid(self), statusUserJid(sock?.user?.lid)].filter(Boolean));
+    let audience;
+    try {
+      await checkStatusMemory(sock);
+      audience = await buildStatusAudience(sock);
+    } catch (error) {
+      note();
+      if (error instanceof StatusPostError) throw Object.assign(new Error(describeStatusError(error)), { stage: error.stage });
+      throw error;
     }
-    const list = type === "contact" ? contacts : (Array.isArray(jids) ? jids : []).filter(isUserJid);
-    if (list.length === 0 || (list.length === 1 && list.includes(self))) {
+    const allowed = audience.jids.filter((j) => !own.has(j));
+    let list;
+    if (type === "contact") {
+      list = allowed;
+    } else {
+      const wanted = (Array.isArray(jids) ? jids : []).filter(isUserJid).map((j) => statusUserJid(j)).filter((j) => j && !own.has(j));
+      const allowedSet = new Set(allowed);
+      const wantedLids = await lidMapFor(sock, wanted).catch(() => new Map());
+      list = [...new Set(wanted.map((j) => (allowedSet.has(j) ? j : (allowedSet.has(wantedLids.get(j)) ? wantedLids.get(j) : null))).filter(Boolean))];
+      if (wanted.length && !list.length) {
+        note();
+        throw new Error(`none of those people are allowed by your status privacy (${audience.privacyLabel}). Nothing was posted.`);
+      }
+      if (wanted.length > list.length) console.log(`[status] ${wanted.length - list.length} of the people given are not allowed by your status privacy (${audience.privacyLabel}) and were left out`);
+    }
+    if (list.length === 0) {
       throw new Error(type !== "contact" ? LANG.extra.missing_jid : LANG.extra.no_contacts);
     }
     const inner = quotedMsg?.reply_message?.message?.message || quotedMsg?.message?.message || quotedMsg;
@@ -3035,14 +3101,15 @@ export function createMessage({ sock, msg, session, text, host = {}, textFilter 
       ? baileys.generateWAMessageFromContent("status@broadcast", protoCopy(baileys, inner), { userJid: sock.user.id })
       : null;
     if (!built) throw new Error("setStatus is not available: the Baileys helpers were not provided.");
-    applyStatusSharing(built.message, getStatusSharing(sock).allow);
+    applyStatusSharing(built.message, getStatusSharing(sock).allow, audience.audienceMetadata);
     installStatusFrameGuard(sock);
-    const legacyMeta = statusMetaNode(lastStatusSetting || "contacts");
+    const legacyMeta = statusMetaNode(audience.statusSetting || "contacts");
+    const selfJid = audience.jids.find((j) => own.has(j)) || self;
     await sock.relayMessage("status@broadcast", built.message, {
       messageId: built.key.id,
       additionalAttributes: {},
       ...(legacyMeta ? { additionalNodes: [legacyMeta] } : {}),
-      statusJidList: [self, ...list],
+      statusJidList: [selfJid, ...list],
     });
     return list.length;
   }

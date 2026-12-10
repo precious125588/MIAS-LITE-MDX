@@ -34,6 +34,28 @@ async function _resolveSource(src) {
   throw new Error("Invalid media source: expected Buffer or URL string");
 }
 
+// Every status these helpers post goes through the same path as .setstatus/.post: your status settings are looked
+// up first (status privacy and its lists, Allow sharing), only the people your privacy allows get it, and the post
+// counts only once WhatsApp confirms it. opts.audience can only narrow that audience, never widen it.
+async function _postWithStatusSettings(sock, content, opts = {}) {
+  const api = await import("../lib/eplugins/messageApi.js");
+  const audience = await api.buildStatusAudience(sock);
+  let jids = audience.jids;
+  if (Array.isArray(opts.audience) && opts.audience.length) {
+    const own = new Set([api.statusUserJid(sock?.user?.id), api.statusUserJid(sock?.user?.lid)].filter(Boolean));
+    const wanted = new Set((await getStatusAudience(opts.audience)).map((j) => api.statusUserJid(j)).filter(Boolean));
+    jids = audience.jids.filter((j) => own.has(j) || wanted.has(j));
+    if (!jids.some((j) => !own.has(j))) {
+      throw new Error(`none of those people are allowed by your status privacy (${audience.privacyLabel}). Nothing was posted.`);
+    }
+  }
+  return api.publishStatus(sock, { ...content }, {
+    statusJidList: jids,
+    statusSetting: audience.statusSetting,
+    audienceMetadata: audience.audienceMetadata,
+  });
+}
+
 // ─── Public API ───────────────────────────────────────────────────────────────
 
 /**
@@ -72,11 +94,7 @@ export async function postTextStatus(sock, text, opts = {}) {
       backgroundColor: opts.backgroundColor || "#075E54",
       font: opts.font ?? 0,
     };
-    const sendOpts = {};
-    if (opts.audience?.length) {
-      sendOpts.statusJidList = await getStatusAudience(opts.audience);
-    }
-    return await sock.sendMessage(STATUS_JID, content, sendOpts);
+    return await _postWithStatusSettings(sock, content, opts);
   } catch (err) {
     console.error("[postTextStatus] Error:", err?.message);
     return null;
@@ -103,11 +121,7 @@ export async function postImageStatus(sock, image, opts = {}) {
       mimetype: opts.mimetype || "image/jpeg",
     };
 
-    const sendOpts = {};
-    if (opts.audience?.length) {
-      sendOpts.statusJidList = await getStatusAudience(opts.audience);
-    }
-    return await sock.sendMessage(STATUS_JID, content, sendOpts);
+    return await _postWithStatusSettings(sock, content, opts);
   } catch (err) {
     console.error("[postImageStatus] Error:", err?.message);
     return null;
@@ -134,11 +148,7 @@ export async function postVideoStatus(sock, video, opts = {}) {
       mimetype: opts.mimetype || "video/mp4",
     };
 
-    const sendOpts = {};
-    if (opts.audience?.length) {
-      sendOpts.statusJidList = await getStatusAudience(opts.audience);
-    }
-    return await sock.sendMessage(STATUS_JID, content, sendOpts);
+    return await _postWithStatusSettings(sock, content, opts);
   } catch (err) {
     console.error("[postVideoStatus] Error:", err?.message);
     return null;
@@ -164,11 +174,7 @@ export async function postAudioStatus(sock, audio, opts = {}) {
       ptt: false,
     };
 
-    const sendOpts = {};
-    if (opts.audience?.length) {
-      sendOpts.statusJidList = await getStatusAudience(opts.audience);
-    }
-    return await sock.sendMessage(STATUS_JID, content, sendOpts);
+    return await _postWithStatusSettings(sock, content, opts);
   } catch (err) {
     console.error("[postAudioStatus] Error:", err?.message);
     return null;
@@ -192,11 +198,7 @@ export async function postStickerStatus(sock, sticker, opts = {}) {
       mimetype: "image/webp",
     };
 
-    const sendOpts = {};
-    if (opts.audience?.length) {
-      sendOpts.statusJidList = await getStatusAudience(opts.audience);
-    }
-    return await sock.sendMessage(STATUS_JID, content, sendOpts);
+    return await _postWithStatusSettings(sock, content, opts);
   } catch (err) {
     console.error("[postStickerStatus] Error:", err?.message);
     return null;
@@ -225,11 +227,7 @@ export async function postDocumentStatus(sock, document, opts = {}) {
       fileName: opts.filename || "document.pdf",
     };
 
-    const sendOpts = {};
-    if (opts.audience?.length) {
-      sendOpts.statusJidList = await getStatusAudience(opts.audience);
-    }
-    return await sock.sendMessage(STATUS_JID, content, sendOpts);
+    return await _postWithStatusSettings(sock, content, opts);
   } catch (err) {
     console.error("[postDocumentStatus] Error:", err?.message);
     return null;

@@ -40426,6 +40426,7 @@ const __miasStatusPostHandler = (_cmdName, _opts = {}) => async (_sock, _msg, _a
     _statusResult = await statusApi.publishStatus(_sock, payload, {
       statusJidList: audience.jids,
       statusSetting: audience.statusSetting,
+      audienceMetadata: audience.audienceMetadata,
       onProgress: _statusLive.progress,
       onComplete: _statusLive.complete,
       onMemory: (m) => statusApi.noteStatusPostMemory(_pendingId, m.pct),

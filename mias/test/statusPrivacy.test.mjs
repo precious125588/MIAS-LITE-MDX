@@ -182,6 +182,8 @@ test("the phone's status privacy (app state) wins over the server answer", async
   let a = await buildStatusAudience(f.sock);
   assert.deepEqual(a.jids, ["222@s.whatsapp.net", "123@s.whatsapp.net"]);
   assert.equal(a.privacySource, "phone");
+  assert.equal(a.statusSetting, "allowlist");
+  assert.equal(a.audienceMetadata, null, "Only share with carries no audience metadata");
   assert.equal(f.queries.length, 0, "server not needed when the phone answered");
 
   // close friends
@@ -190,16 +192,24 @@ test("the phone's status privacy (app state) wins over the server answer", async
   a = await buildStatusAudience(f.sock);
   assert.deepEqual(new Set(a.jids), new Set(["111@s.whatsapp.net", "333@s.whatsapp.net", "123@s.whatsapp.net"]));
   assert.match(describeStatusAudience(a), /Close friends/);
+  assert.deepEqual(a.audienceMetadata, { audienceType: 1 });
 
   // a custom audience: only the selected one
   _resetAddressBooksForTests();
   f = sock({ contacts, phonePrivacy: { mode: 4, customLists: [
     { listId: "a", name: "Family", isSelected: false, userJid: ["111@s.whatsapp.net"] },
-    { listId: "b", name: "Work", isSelected: true, userJid: ["333@s.whatsapp.net"] },
+    { listId: "b", name: "Work", emoji: "💼", isSelected: true, userJid: ["333@s.whatsapp.net"] },
   ] } });
   a = await buildStatusAudience(f.sock);
   assert.deepEqual(a.jids, ["333@s.whatsapp.net", "123@s.whatsapp.net"]);
   assert.match(describeStatusAudience(a), /Audience "Work"/);
+  assert.deepEqual(a.audienceMetadata, { audienceType: 2, listName: "Work", listEmoji: "💼" });
+  // the post itself names the audience, like the official apps
+  const posted = await publishStatus(f.sock, { text: "for work" }, { statusJidList: a.jids, statusSetting: a.statusSetting, audienceMetadata: a.audienceMetadata, useDisk: false, prewarm: false, frameCheck: false });
+  assert.equal(posted.serverAck, true);
+  const sent = f.sends.find((x) => x.jid === "status@broadcast");
+  assert.deepEqual(sent.content.contextInfo.statusAudienceMetadata, { audienceType: 2, listName: "Work", listEmoji: "💼" });
+  assert.deepEqual(sent.opts.statusJidList, ["333@s.whatsapp.net", "123@s.whatsapp.net"]);
 
   // a custom audience with none selected: refused
   _resetAddressBooksForTests();
@@ -383,6 +393,72 @@ test("status posts carry <meta status_setting> for the privacy used, and can be 
   process.env.MIAS_STATUS_META = "0";
   assert.equal(api.statusMetaNode("contacts"), null);
   delete process.env.MIAS_STATUS_META;
+});
+
+// One 479 must not strip <meta status_setting> (and with it the audience your phone shows) for the rest of the run.
+test("a refused <meta status_setting> is retried: at once when a post without it is refused too, and after a while otherwise", async () => {
+  const api = await import("../lib/eplugins/messageApi.js");
+  api._resetStatusMetaForTests();
+  const mk = (error) => {
+    const ws = new EventEmitter();
+    const sends = [];
+    let n = 0;
+    return { sends, sock: { user: { id: "123:4@s.whatsapp.net" }, ws, sendMessage: async (jid, content, opts = {}) => {
+      const id = `M${++n}`; sends.push({ content, opts });
+      setTimeout(() => ws.emit("CB:ack,class:message", { attrs: error ? { id, class: "message", error } : { id, class: "message" } }), 1);
+      return { key: { id, remoteJid: jid, fromMe: true } };
+    } } };
+  };
+  const o = { statusJidList: ["9@s.whatsapp.net"], statusSetting: "allowlist", useDisk: false, prewarm: false, frameCheck: false, releaseMemory: false };
+  let f = mk("479");
+  await assert.rejects(api.publishStatus(f.sock, { text: "a" }, o), (e) => e.stage === "rejected");
+  assert.equal(f.sends[0].opts.additionalNodes?.[0]?.attrs?.status_setting, "allowlist");
+  assert.equal(api.statusMetaEnabled(), false, "the next post checks without it");
+  f = mk("479");
+  await assert.rejects(api.publishStatus(f.sock, { text: "b" }, o), (e) => e.stage === "rejected");
+  assert.equal(f.sends[0].opts.additionalNodes, undefined);
+  assert.equal(api.statusMetaEnabled(), true, "refused without it too: it was not the cause");
+  // refused once, then the retry window passes: sent again
+  f = mk("479");
+  await assert.rejects(api.publishStatus(f.sock, { text: "c" }, o));
+  assert.equal(api.statusMetaEnabled(), false);
+  process.env.MIAS_STATUS_META_RETRY_MS = "1";
+  await new Promise((r) => setTimeout(r, 5));
+  assert.equal(api.statusMetaEnabled(), true);
+  delete process.env.MIAS_STATUS_META_RETRY_MS;
+  process.env.MIAS_STATUS_META = "force";
+  assert.ok(api.statusMetaNode("contacts"));
+  delete process.env.MIAS_STATUS_META;
+  api._resetStatusMetaForTests();
+});
+
+// The older status helpers (globalThis.__MIAS_POST_STATUS_*) follow your status privacy too.
+test("status helpers look up the status privacy first and never widen it", async () => {
+  const fresh = () => { fs.rmSync(process.env.STATUS_ADDRESS_BOOK_FILE, { force: true }); fs.rmSync(process.env.STATUS_PRIVACY_FILE, { force: true }); _resetAddressBooksForTests(); };
+  fresh();
+  const { postTextStatus } = await import("../handlers/statusHandler.js");
+  const contacts = { "111@s.whatsapp.net": { name: "Ada" }, "222@s.whatsapp.net": { name: "Ben" }, "333@s.whatsapp.net": { name: "Cy" } };
+  // "My contacts except" Ben: a helper call that names Ben and Cy only reaches Cy
+  let f = sock({ contacts, phonePrivacy: { mode: 1, userJid: ["222@s.whatsapp.net"] } });
+  let r = await postTextStatus(f.sock, "hi", { audience: ["222@s.whatsapp.net", "333@s.whatsapp.net"] });
+  assert.equal(r?.serverAck, true);
+  let sent = f.sends.filter((x) => x.jid === "status@broadcast");
+  assert.equal(sent.length, 1);
+  assert.deepEqual(new Set(sent[0].opts.statusJidList), new Set(["333@s.whatsapp.net", "123@s.whatsapp.net"]));
+  assert.equal(sent[0].opts.additionalNodes?.[0]?.attrs?.status_setting, "denylist");
+  assert.equal(typeof sent[0].content.contextInfo?.featureEligibilities?.canBeReshared, "boolean");
+  // with no audience given: everyone the privacy allows (Ben still left out)
+  fresh();
+  f = sock({ contacts, phonePrivacy: { mode: 1, userJid: ["222@s.whatsapp.net"] } });
+  r = await postTextStatus(f.sock, "hi again");
+  sent = f.sends.filter((x) => x.jid === "status@broadcast");
+  assert.deepEqual(new Set(sent[0].opts.statusJidList), new Set(["111@s.whatsapp.net", "333@s.whatsapp.net", "123@s.whatsapp.net"]));
+  // only people the privacy excludes: nothing is posted
+  fresh();
+  f = sock({ contacts, phonePrivacy: { mode: 0, userJid: ["111@s.whatsapp.net"] } });
+  r = await postTextStatus(f.sock, "nope", { audience: ["222@s.whatsapp.net"] });
+  assert.equal(r, null);
+  assert.equal(f.sends.filter((x) => x.jid === "status@broadcast").length, 0);
 });
 
 // Video statuses: the original file is always posted (never converted); probe parsing reads its details and the post carries seconds/size/preview.
