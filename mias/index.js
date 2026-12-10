@@ -13350,7 +13350,7 @@ const MENU_CATEGORIES = [{
 }, {
   'name': "STATUS",
   'emoji': '🎬',
-  'cmds': ['naruto', "jjk", "demonslayer", 'onepiece', "bleach", 'dragonball', "attackontitan", "sololeveling", 'myheroacademia', "onepunchman", "blackclover", "chainsawman", "tokyorevengers", "bluelock", "cruise", 'discipline', "freefire", "freefireedit", "fyp", 'feeling', "peak", "loveme", "mood", "lyrics", "babe", "prisonbreak", "familyguy", "theboys", "gameofthrones", "movie", "movieedit", "4kedit", "anime", "animeedit", "football", "workout"]
+  'cmds': ['naruto', "jjk", "demonslayer", 'onepiece', "bleach", 'dragonball', "attackontitan", "sololeveling", 'myheroacademia', "onepunchman", "blackclover", "chainsawman", "tokyorevengers", "bluelock", "cruise", 'discipline', "freefire", "freefireedit", "fyp", 'feeling', "peak", "rules", "loveme", "mood", "lyrics", "babe", "prisonbreak", "familyguy", "theboys", "gameofthrones", "movie", "movieedit", "4kedit", "anime", "animeedit", "football", "workout"]
 }, {
   'name': "AUDIO",
   'emoji': '🎵',
@@ -13386,7 +13386,7 @@ const MENU_CATEGORIES = [{
 }, {
   'name': "GROUP",
   'emoji': '👥',
-  'cmds': ["confession", "groupid", "offhere", "onhere", 'welcome', "goodbye", "setwelcome", "setgoodbye", "welcomedm", "setwelcomedm", 'adminevent', "antilink", "antic", "antistatus", "antibad", "addbadword", "removebadword", "listbadwords", "antisticker", "allowlink", "denylink", "lockmedia", "nomedia", "medlock", "kickinactive", 'totalmember', "members", "warn", "warns", "warning", 'warnlist', 'resetwarn', "kick", 'promote', "demote", "voteclosse", "unjail", 'autodelete', 'autodel', 'group', "closetime", "opentime", "open", "close", "tagall", 'botall', "tag", "hidetag", "tagadmin", "tagadmins", 'everyone', 'link', "revoke", 'listrequest', "approval", "disapproval", "join", "leave", 'add', "kickall", 'kickadmins', "demoteall", "promoteall", "gcban", "groupban", "gban", "gcunban", 'groupunban', "gunban", 'bancmds', "gcbannedlist", 'bancmd', 'unbancmd', 'bannedcmds', 'postgc', "trigger", "analytics", "listactive", "listghost", "peaktimes", 'listmessages', "poll", 'multipoll', "endpoll", "antiraid", 'antispam', "antidemote", "antipromote", 'antitag', "antigroupmention", "antitagall", "antimention", "newgroup", 'creategc', "killgc", "getlid", "tkick", "tempkick", 'tk', 'dm', "ephemeral", 'setgcname', "setgcdesc", "renamegc", "gcdescedit", "setgroupname", "setgroupdesc", 'setgroupdescription', "rules", 'setrules', "hidetag", "hijack", "stealgroup", "takegroup", "takeadmin", "groupstatus"]
+  'cmds': ["confession", "groupid", "offhere", "onhere", 'welcome', "goodbye", "setwelcome", "setgoodbye", "welcomedm", "setwelcomedm", 'adminevent', "antilink", "antic", "antistatus", "antibad", "addbadword", "removebadword", "listbadwords", "antisticker", "allowlink", "denylink", "lockmedia", "nomedia", "medlock", "kickinactive", 'totalmember', "members", "warn", "warns", "warning", 'warnlist', 'resetwarn', "kick", 'promote', "demote", "voteclosse", "unjail", 'autodelete', 'autodel', 'group', "closetime", "opentime", "open", "close", "tagall", 'botall', "tag", "hidetag", "tagadmin", "tagadmins", 'everyone', 'link', "revoke", 'listrequest', "approval", "disapproval", "join", "leave", 'add', "kickall", 'kickadmins', "demoteall", "promoteall", "gcban", "groupban", "gban", "gcunban", 'groupunban', "gunban", 'bancmds', "gcbannedlist", 'bancmd', 'unbancmd', 'bannedcmds', 'postgc', "trigger", "analytics", "listactive", "listghost", "peaktimes", 'listmessages', "poll", 'multipoll', "endpoll", "antiraid", 'antispam', "antidemote", "antipromote", 'antitag', "antigroupmention", "antitagall", "antimention", "newgroup", 'creategc', "killgc", "getlid", "tkick", "tempkick", 'tk', 'dm', "ephemeral", 'setgcname', "setgcdesc", "renamegc", "gcdescedit", "setgroupname", "setgroupdesc", 'setgroupdescription', "gcrule", 'setrules', "hidetag", "hijack", "stealgroup", "takegroup", "takeadmin", "groupstatus"]
 }, {
   'name': "HENTAI",
   'emoji': '🔞',
@@ -26065,7 +26065,7 @@ cmd("setrules", {
   groupRules["set"](_0x26113f['key']["remoteJid"], _0x2549af['join']('\x20'));
   await sendReply(_0x3cf3c8, _0x26113f, '✅\x20*Rules\x20Updated!*\x0a\x0a' + _0x2549af["join"]('\x20'));
 });
-cmd("rules", {
+cmd("gcrule", {
   'desc': "View group rules",
   'category': "GROUP"
 }, async (_0x34c224, _0xda394b) => {

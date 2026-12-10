@@ -22,6 +22,7 @@
 //  more pages paste usernames (one per line) into edits/_usernames.txt.
 //  Hashtag search categories (.football = #footballedit, .workout = #workoutmotivation,
 //  .loveme, .movie …) pull live TikTok search results with 1k+ likes.
+//  .rules pulls only from the @joshquotes7 page (edits/creators/rules.txt overrides it).
 //  Category creators (Cruise, Discipline, Free Fire, FYP, Feeling): one username per
 //  line in edits/creators/<key>.txt (cruise.txt, discipline.txt, freefire.txt, fyp.txt,
 //  feeling.txt). Add or remove a line; the bot picks it up without a code change.
@@ -210,6 +211,14 @@ const CATEGORIES = {
                    aliases: ['peak'],
                    usernames: ['ridley_edit','haykalrz','norx.ae','drxpz.aepp','grmz.edits','krantixxq','polaris.aep0'],
                    tags: ['peak','edit','edits','viral','fyp','targetaudience','larping','larp','4k','120fps','movie','cinema','cinematic'] },
+  // Rules: videos come only from the @joshquotes7 page (no hashtag search), with the
+  // same no-repeat, 1k-likes and no-slideshow rules as every other status command.
+  rules:         { files: ['rules.txt'],                           label: 'Rules',
+                   directEditTerm: 'rulesedit',
+                   aliases: ['rules'],
+                   usernames: ['joshquotes7'],
+                   pagesOnly: true,
+                   tags: ['rules','quotes','mindset','discipline','selffocus','nonchalant','cold','motivation'] },
   loveme:        { files: ['loveme.txt'],                          label: 'Love Me',
                    directEditTerm: 'lovemeedit',
                    aliases: ['loveme'],
@@ -401,7 +410,7 @@ async function directTikTokSearch(term, page = 1) {
 }
 
 async function routeDirectSearch(cat) {
-  if (!cat) return [];
+  if (!cat || cat.pagesOnly) return [];
   const term = getDirectSearchTerm(cat);
   if (!term) return [];
 
@@ -748,7 +757,7 @@ function routeZip(cat) {
     return categoryCreators(cat).length ? true : matchesCat(i, cat);
   }).map(i => ({ ...i, src: 'zip', cid: 'zip_' + i.url }));
 }
-const NO_SHARED_CREATOR_FILES = new Set(['cruise.txt', 'discipline.txt', 'fyp.txt', 'freefire.txt', 'feeling.txt', 'peak.txt', 'loveme.txt', 'mood.txt', 'lyrics.txt', 'babe.txt', 'prisonbreak.txt', 'familyguy.txt', 'theboys.txt', 'gameofthrones.txt', 'movie.txt', '4k.txt', 'anime.txt', 'football.txt', 'workout.txt']);
+const NO_SHARED_CREATOR_FILES = new Set(['cruise.txt', 'discipline.txt', 'fyp.txt', 'freefire.txt', 'feeling.txt', 'peak.txt', 'loveme.txt', 'mood.txt', 'lyrics.txt', 'babe.txt', 'prisonbreak.txt', 'familyguy.txt', 'theboys.txt', 'gameofthrones.txt', 'movie.txt', '4k.txt', 'anime.txt', 'football.txt', 'workout.txt', 'rules.txt']);
 async function routePages(cat) {
   if (!CVS) return [];
   // Creator categories keep their own creator list exactly as before (no tag filter).
@@ -781,6 +790,8 @@ async function routePages(cat) {
   return [...fromCat, ...fromFile].filter(i => !avoidedByCat(i, cat));
 }
 async function routeSearch(cat) {
+  // Page-only categories (rules) never pull from TikTok search.
+  if (cat && cat.pagesOnly) return [];
   let kw;
   if (cat.key === 'loveme') {
     // 50:3 ratio for #lovemeedit vs #loveme
