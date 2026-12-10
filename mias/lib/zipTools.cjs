@@ -259,6 +259,7 @@ async function handlePickReply(sock, msg, deps) {
   if (pick.sender && senderOf(msg) !== pick.sender) return false;
   const sel = parseSelection(text, pick.items.length);
   if (!sel) return false;
+  if (await globalThis.__miasMaintenanceGate?.(sock, msg, text, 'reply')) return true;
   if (sel.error) { await deps.sendReply(sock, msg, sel.error); return true; }
   picks.delete(chat);
   await zipAndSend(sock, msg, sel.map((i) => pick.items[i]), deps);

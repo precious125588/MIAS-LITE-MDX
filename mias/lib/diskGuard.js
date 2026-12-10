@@ -30,7 +30,7 @@ const DEFAULT_MIN_FREE_MB = 128;
 // 5-60 MB, its cap is 300 MB). Reserve at most this much up front; the cap
 // itself is still enforced by each downloader's maxContentLength / maxBytes.
 const DEFAULT_RESERVE_MB = 100;
-const KNOWN_TEMP_PREFIXES = [
+export const KNOWN_TEMP_PREFIXES = [
   "mias-video-",
   "mv23_",
   "mias_",

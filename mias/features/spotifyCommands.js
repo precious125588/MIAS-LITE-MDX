@@ -445,6 +445,7 @@ export function installSpotifyCommands(ctx) {
           const who = String(getSender(m) || "");
           if (entry.user && who && chatKey(entry.user) !== chatKey(who)) continue;
           if (isPrivateBlocked && isPrivateBlocked(m)) continue;
+          if (await globalThis.__miasMaintenanceGate?.(sock, m, text, "reply")) continue;
           SPOT_PENDING.delete(id);
           try { await sock.sendMessage(jid, { react: { text: "⏳", key: m.key } }); } catch {}
           try {

@@ -228,7 +228,9 @@ import { prepareTikTokVideo, createTikTokSliderVideo, TT_VIDEO_ENCODE } from './
 import { installPlayCards, installPlayAudio, installPlayPickers, installPlaySearchPicker, installPlayOutputPicker, installPlayWrappers } from './features/playCommands.js';
 import { installSpotifyCommands } from './features/spotifyCommands.js';
 import { createExternalPluginSystem } from './lib/externalPlugins.js';
-import { getPersistencePool, EPLUGIN_JSON_FILE } from './database.js';
+import { getPersistencePool, EPLUGIN_JSON_FILE, DB_FILES } from './database.js';
+import { createMaintenanceEngine } from './lib/maintenanceEngine.js';
+import { getBusyStatus as __miasBusyStatus } from './lib/botBusy.mjs';
 import _0x2d6401 from 'node:fs';
 import { derivePersistenceScope } from './neonPersistence.js';
 const __filename = fileURLToPath(import.meta.url);
@@ -4982,6 +4984,8 @@ async function connectToWA(_0x4ec381 = ![]) {
       try {
         if (_0x5e577a?.["type"] === "notify" && __ext["hasEventPlugins"]()) {
           for (const _0x12c73a of _0x5e577a['messages'] || []) {
+            // During maintenance, plugin handlers don't run commands for ordinary users either.
+            if (__miasMaintenanceBlocksQuietly(_0x5ec14e, _0x12c73a)) continue;
             __ext["runEventPlugins"](_0x5ec14e, _0x12c73a)["catch"](() => {});
           }
         }
@@ -5709,6 +5713,11 @@ async function connectToWA(_0x4ec381 = ![]) {
             const _0xd2fa03 = _extractButtonCommand(_0x135b10);
             if (_0xd2fa03) {
               _0x135b10 = _0xd2fa03;
+            }
+            // Daily maintenance: one gate for commands, aliases, buttons and picker replies.
+            if (await __miasMaintenanceGate(_0x5ec14e, _0x1b3ecb, _0x135b10)) {
+              __replyTrace(_0x1b3ecb, 'maintenance-mode');
+              return;
             }
             try {
               const _0x1dfb6a = typeof __v31Unwrap === 'function' ? __v31Unwrap(_0x1b3ecb?.["message"] || {}) : _0x1b3ecb?.["message"] || {};
@@ -13410,7 +13419,7 @@ const MENU_CATEGORIES = [{
 }, {
   'name': "OWNER",
   'emoji': '🔐',
-  'cmds': ["autobio", "autoreact", "cmdreact", 'autoview', "autolike", "antivo", 'antiviewoncetoggle', "stealthvo", 'bcheck', "bancheck", "setcmd", 'removecmd', "listsetcmd", "inbox", "delentry", 'clearinbox', "mode", "restart", "broadcast", "slowmode", "safemode", "ghostmode", "ban", 'unban', "banuser", "listban", "checkban", 'isban', "isbanned", "setsudo", "delsudo", "listsudo", "autotyping", "autorecording", "tostatus", "togc", "checkupdate", 'update', "mygroups", "newgroup2", "antibomb", 'antibug', "anticall", 'antidial', "antifreeze", 'antihang', "autochat", "autoreply", "chatbotscope", 'chatscope', "smention", "statusmention", 'reactme', 'areact', "logs", "console", "debug2", 'buttonsmode', "buttons", "btnmode", "button", "buttonsui", "btnmenu", "btnlistmenu", "buttonmenu", "menumode", "menutoggle", 'togglemenu', "switchmenu", "smartmenu", "plaintextmenu", "textmenu", "radiomenu", "txmenu", 'listmenu', "listmenuui", "listui", "flowmenu", "flowui", 'interactivelist', "interactivemenu", "safemode"]
+  'cmds': ["autobio", "maintenance", "autoreact", "cmdreact", 'autoview', "autolike", "antivo", 'antiviewoncetoggle', "stealthvo", 'bcheck', "bancheck", "setcmd", 'removecmd', "listsetcmd", "inbox", "delentry", 'clearinbox', "mode", "restart", "broadcast", "slowmode", "safemode", "ghostmode", "ban", 'unban', "banuser", "listban", "checkban", 'isban', "isbanned", "setsudo", "delsudo", "listsudo", "autotyping", "autorecording", "tostatus", "togc", "checkupdate", 'update', "mygroups", "newgroup2", "antibomb", 'antibug', "anticall", 'antidial', "antifreeze", 'antihang', "autochat", "autoreply", "chatbotscope", 'chatscope', "smention", "statusmention", 'reactme', 'areact', "logs", "console", "debug2", 'buttonsmode', "buttons", "btnmode", "button", "buttonsui", "btnmenu", "btnlistmenu", "buttonmenu", "menumode", "menutoggle", 'togglemenu', "switchmenu", "smartmenu", "plaintextmenu", "textmenu", "radiomenu", "txmenu", 'listmenu', "listmenuui", "listui", "flowmenu", "flowui", 'interactivelist', "interactivemenu", "safemode"]
 }, {
   'name': "SEARCH",
   'emoji': '🔍',
@@ -16775,6 +16784,9 @@ async function _p2OnMsg(_0x2f0fda, _0xcfab0a) {
   }
   // Private mode: only owner/sudo can pick from a play card.
   if (_miasPrivateBlocks(_0xcfab0a, 'play')) {
+    return;
+  }
+  if (await __miasMaintenanceGate(_0x2f0fda, _0xcfab0a, _0x3964a4, 'reply')) {
     return;
   }
   if (_0x83c894 < 0x1 || _0x83c894 > 0x4) {
@@ -61830,6 +61842,9 @@ try {
     if (_0xa7c6d2["user"] && _0x3c7ea2 && _0xa7c6d2["user"] !== _0x3c7ea2 && !_JXSameChat(_0xa7c6d2["user"], _0x3c7ea2)) {
       return;
     }
+    if (await __miasMaintenanceGate(_0x5e6e89, _0x51b480, _0x302609, 'reply')) {
+      return;
+    }
     if (_0x1a26c3) {
       _JX_PENDING["delete"](_0x1a26c3);
     }
@@ -64918,6 +64933,9 @@ try {
           if (_0x2f274a['user'] && __rdlSender(_0x1b30e7) && _0x2f274a['user'] !== __rdlSender(_0x1b30e7) && !__rdlSame(_0x2f274a["user"], __rdlSender(_0x1b30e7))) {
             continue;
           }
+          if (await __miasMaintenanceGate(_0x2f8d5c, _0x1b30e7, _0x59fd5a, 'reply')) {
+            continue;
+          }
           __RDL_PENDING["delete"](_0x2f274a['id']);
           try {
             await _0x2f8d5c["sendMessage"](_0x3f069d, {
@@ -67658,6 +67676,116 @@ try {
 } catch (e) {
   console.warn("[adultCommands] registration error:", e?.message || e);
 }
+// ── Daily maintenance engine (02:00 Africa/Lagos) — see lib/maintenanceEngine.js ──
+function __miasMaintKind(_mSock, _mMsg, _mBody) {
+  const _parsed = parseCommandBody(String(_mBody || ''));
+  if (_parsed.isCommand) {
+    const _n = _parsed.name;
+    // Unknown words get no notice (they would get no reply anyway), but stay blocked.
+    return commands.has(_n) || aliases.has(_n) || customCmds.has(_n) ? 'command' : 'silent';
+  }
+  const _m = typeof __v31Unwrap === 'function' ? __v31Unwrap(_mMsg?.message || {}) : _mMsg?.message || {};
+  if (_m.buttonsResponseMessage || _m.listResponseMessage || _m.templateButtonReplyMessage || _m.interactiveResponseMessage) return 'reply';
+  if (/^\s*\d{1,3}\s*$/.test(String(_mBody || ''))) {
+    if (__miasHasPendingPicker(_mMsg?.key?.remoteJid)) return 'reply';
+    const _ctx = _m.extendedTextMessage?.contextInfo;
+    const _botNum = _cleanNum(_botJid || _mSock?.user?.id || '');
+    if (_ctx?.quotedMessage && _botNum && _cleanNum(resolveLid(_ctx.participant || '') || '') === _botNum) return 'reply';
+  }
+  return null;
+}
+function __miasMaintenanceBlocksQuietly(_mSock, _mMsg) {
+  const _eng = globalThis.__miasDailyMaintenance;
+  if (!_eng || !_eng.isActive()) return false;
+  try {
+    if (_mMsg?.key?.fromMe || _mMsg?.key?.remoteJid === 'status@broadcast') return false;
+    const _sender = getSender(_mMsg);
+    if (isOwner(_sender)) return false;
+    return !!__miasMaintKind(_mSock, _mMsg, getBody(_mMsg) || '');
+  } catch {
+    return false;
+  }
+}
+// Feature modules with their own reply listeners (zip, spotify) use this too.
+globalThis.__miasMaintenanceGate = (...a) => __miasMaintenanceGate(...a);
+async function __miasMaintenanceGate(_mSock, _mMsg, _mBody, _mKind) {
+  const _eng = globalThis.__miasDailyMaintenance;
+  if (!_eng || !_eng.isActive()) return false;
+  try {
+    const _k = _mKind || __miasMaintKind(_mSock, _mMsg, _mBody);
+    if (!_k) return false;
+    const _sender = getSender(_mMsg);
+    const _owner = Boolean(_mMsg?.key?.fromMe) || isOwner(_sender);
+    return await _eng.gate(_mSock, _mMsg, { kind: _k, sender: _sender, owner: _owner });
+  } catch (_e) {
+    console.warn("[maintenance] gate error:", _e?.message || _e);
+    return false;
+  }
+}
+try {
+  const __mtAppRoot = require("path").resolve(require("path").dirname(fileURLToPath(import.meta.url)), "..");
+  globalThis.__miasDailyMaintenance = createMaintenanceEngine({
+    appRoot: __mtAppRoot,
+    authDir: AUTH_DIR,
+    dbDir: DB_DIR,
+    hooks: {
+      getSock: () => sockGlobal,
+      isSocketOpen: _s => !_s.__retired && socketIsActive(_s),
+      getOwnerJid: () => getOwnerJid(),
+      getCommandCount: () => commands.size,
+      getBusy: () => __miasBusyStatus(),
+      storageMode: () => require("./lib/storageMode.cjs").storageMode(),
+      getPersistencePool: () => getPersistencePool(),
+      dbFiles: () => DB_FILES,
+      flushDatabase: async () => {
+        globalThis.__saveNowImmediate?.();
+        await flushPersistence();
+      }
+    }
+  }).start();
+} catch (e) {
+  console.warn("[maintenance] engine not started:", e?.message || e);
+}
+cmd(["maintenance"], {
+  'desc': "Daily maintenance — .maintenance [status | run | off | history]",
+  'category': "OWNER",
+  'ownerOnly': !![]
+}, async (_sock, _msg, _args) => {
+  const _sender = getSender(_msg);
+  if (!_msg?.key?.fromMe && !isOwner(_sender)) return;
+  const _eng = globalThis.__miasDailyMaintenance;
+  if (!_eng) return await sendReply(_sock, _msg, "🔧 Maintenance engine is not running on this bot.");
+  const _sub = String((Array.isArray(_args) ? _args[0] : _args) || 'status').toLowerCase();
+  const _tz = _eng.sched.timeZone;
+  const _at = _ms => _ms ? new Date(_ms).toLocaleString('en-GB', { timeZone: _tz, hour: 'numeric', minute: '2-digit', day: 'numeric', month: 'short', hour12: true }) : '—';
+  if (_sub === 'run' || _sub === 'start' || _sub === 'now') {
+    const _r = await _eng.run({ reason: 'started by owner', force: true });
+    if (!_r.started) return await sendReply(_sock, _msg, "🔧 Maintenance not started: " + (_r.reason === 'locked' ? 'another process is already running it.' : _r.reason + '.'));
+    return;
+  }
+  if (_sub === 'off' || _sub === 'stop' || _sub === 'resume') {
+    const _res = await _eng.forceOff('owner');
+    return await sendReply(_sock, _msg, _res === 'already off' ? "🔧 Maintenance mode is already OFF." : "🔧 Maintenance mode turned OFF by owner (" + _res + ").");
+  }
+  if (_sub === 'history') {
+    const _h = _eng.history().slice(-7).reverse();
+    if (!_h.length) return await sendReply(_sock, _msg, "🔧 No maintenance runs recorded yet.");
+    return await sendReply(_sock, _msg, "🔧 *Maintenance history*\n\n" + _h.map(_x => _x.type === 'missed' ? "• " + _x.slotId + " — missed (bot offline)" : "• " + _at(_x.startedAt) + " — " + _x.result + " (" + Math.max(1, Math.round((_x.finishedAt - _x.startedAt) / 1000)) + "s)").join("\n"));
+  }
+  const _st = _eng.status();
+  const _lines = ["🔧 *Maintenance*", "", "Mode: " + (_st.enabled ? _st.mode.toUpperCase() : 'DISABLED (MAINTENANCE=off)')];
+  if (_st.mode !== 'off') {
+    _lines.push("Started: " + _at(_st.startedAt));
+    if (_st.estimatedEndAt && _st.mode === 'active') _lines.push("Estimated completion: " + _at(_st.estimatedEndAt));
+    if (_st.currentTask) _lines.push("Working on: " + _st.currentTask);
+  }
+  _lines.push("Last result: " + (_st.lastResult || '—') + (_st.lastRunFinishedAt ? " (" + _at(_st.lastRunFinishedAt) + ")" : ''));
+  _lines.push("Next run: " + _at(_st.nextRunAt) + " (" + _tz + ")");
+  if (_st.capabilities) _lines.push("Host: " + _st.capabilities.platform + ", storage " + (_st.capabilities.stateWritable ? 'writable' : 'read-only') + ", " + _st.capabilities.persistence);
+  for (const [_id, _o] of Object.entries(_st.outcomes || {})) _lines.push("• " + _id + ": " + _o.status + (_o.summary ? " — " + String(_o.summary).slice(0, 120) : ''));
+  _lines.push("", "Use: .maintenance run | off | history");
+  return await sendReply(_sock, _msg, _lines.join("\n"));
+});
 __miasApplyMaintenance(commands, aliases, MENU_CATEGORIES);
 // Re-add aliases saved with .addalias (after every command is registered).
 try {
