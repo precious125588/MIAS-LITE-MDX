@@ -24680,16 +24680,30 @@ cmd(["tagall", 'everyone', "botall"], {
   _0x423c0a += "│  👤 Members: *" + _0x2bf8d5 + "*   👑 Admins: *" + _0x170e79 + '*\x0a';
   _0x423c0a += "╰──────────────────╯\n\n";
   const _0x5e802b = [];
+  try { updateLidMappingsFromMeta(_0x56e00a); } catch {}
   for (const _0x5caf17 of _0x56e00a['participants']) {
-    const _0x2516fa = _cleanNum(resolveLid(_0x5caf17['id']));
+    const _tagJid = _0x5caf17['id'];
+    // The @token in the text must be the user part of the exact JID in `mentions`
+    // (a LID stays a LID). Printing the resolved phone number while mentioning the
+    // LID broke the tag, so WhatsApp showed the raw number instead of the name.
+    const _tagToken = String(_tagJid || '').split('@')[0].split(':')[0];
+    const _phone = _cleanNum(resolveLid(_tagJid)) || _cleanNum(_0x5caf17['pn'] || '');
     const _0x49ab30 = _0x5caf17["admin"] === "superadmin";
     const _0x1a2cf7 = _0x5caf17["admin"] === "admin" || _0x49ab30;
     const _0x5005c9 = _0x49ab30 ? " 👑" : _0x1a2cf7 ? '\x20⭐' : '';
     const _0x5546b5 = _0x49ab30 ? " *(owner)*" : _0x1a2cf7 ? " *(admin)*" : '';
-    const _0xa1f286 = pushNameCache["get"](_cleanNum(_0x5caf17['id'])) || _0x5caf17["notify"] || '';
-    const _0xbbf882 = _0xa1f286 && !/^\d+$/["test"](_0xa1f286) ? " — " + _0xa1f286 : '';
-    _0x423c0a += '•\x20@' + _0x2516fa + _0x5005c9 + _0x5546b5 + _0xbbf882 + '\x0a\x0a';
-    _0x5e802b["push"](_0x5caf17['id']);
+    let _name = '';
+    for (const _cand of [
+      _phone && pushNameCache["get"](_phone),
+      pushNameCache["get"](_cleanNum(_tagJid)),
+      _0x5caf17["notify"], _0x5caf17["verifiedName"], _0x5caf17["name"],
+      (() => { try { return _phone ? getSavedContactName(_phone) : ''; } catch { return ''; } })(),
+      (() => { try { return isOwner(resolveLid(_tagJid)) ? (CONFIG["OWNER_NAME"] || '') : ''; } catch { return ''; } })(),
+    ]) {
+      if (_cand && isMeaningfulName(String(_cand).trim())) { _name = String(_cand).trim(); break; }
+    }
+    _0x423c0a += '•\x20' + (_name ? '*' + _name + '*\x20' : '') + '@' + _tagToken + _0x5005c9 + _0x5546b5 + '\x0a\x0a';
+    _0x5e802b["push"](_tagJid);
   }
   _0x423c0a += '';
   let _0x3e65a9 = null;
@@ -63301,8 +63315,6 @@ try {
           }
 
           const _meId = sock?.["authState"]?.["creds"]?.["me"]?.["id"] || sock?.["user"]?.["id"] || '';
-          const _msgId = (typeof generateMessageIDV2 === "function" && _meId ? generateMessageIDV2(_meId) : null)
-            || ('3EB0' + Math.random().toString(36).substring(2, 10).toUpperCase());
 
           const _mediaType = _msgContent?.["imageMessage"]
             ? "image"
@@ -63310,47 +63322,63 @@ try {
               ? (_msgContent["videoMessage"]["gifPlayback"] ? "gif" : "video")
               : (_msgContent?.["audioMessage"] ? "audio" : null));
 
-          const _protoBytes = proto.Message.encode(proto.Message.fromObject(_msgContent)).finish();
-
-          const _statusStanza = {
-            'tag': "status",
-            'attrs': {
-              'to': _jid,
-              'id': _msgId,
-              'type': _mediaType ? "media" : "text",
-              ...(_mediaType && _uploadedMediaHandle ? {'media_id': String(_uploadedMediaHandle)} : {})
-            },
-            'content': [
-              {
-                'tag': "plaintext",
-                'attrs': _mediaType ? {'mediatype': _mediaType} : {},
-                'content': _protoBytes
-              }
-            ]
-          };
-
           if (typeof sock["sendNode"] !== "function") {
             throw new Error("sendNode is not available on sock");
           }
 
-          const _ackPromise = typeof sock["waitForMessage"] === "function"
-            ? sock["waitForMessage"](_msgId, 10000).catch(() => null)
-            : null;
-
-          await sock["sendNode"](_statusStanza);
-
-          if (_ackPromise) {
+          // Publishes one status stanza and waits for the server's answer.
+          const _publish = async (_payload) => {
+            const _id = (typeof generateMessageIDV2 === "function" && _meId ? generateMessageIDV2(_meId) : null)
+              || ('3EB0' + Math.random().toString(36).substring(2, 10).toUpperCase());
+            const _stanza = {
+              'tag': "status",
+              'attrs': {
+                'to': _jid,
+                'id': _id,
+                'type': _mediaType ? "media" : "text",
+                ...(_mediaType && _uploadedMediaHandle ? {'media_id': String(_uploadedMediaHandle)} : {})
+              },
+              'content': [
+                {
+                  'tag': "plaintext",
+                  'attrs': _mediaType ? {'mediatype': _mediaType} : {},
+                  'content': proto.Message.encode(proto.Message.fromObject(_payload)).finish()
+                }
+              ]
+            };
+            const _ackPromise = typeof sock["waitForMessage"] === "function"
+              ? sock["waitForMessage"](_id, 10000).catch(() => null)
+              : null;
+            await sock["sendNode"](_stanza);
+            if (!_ackPromise) return null;
             const _ackNode = await _ackPromise;
-            const _nodeErr = _ackNode ? (
+            return _ackNode ? (
               _ackNode.tag === 'error' ? (_ackNode.attrs?.code || _ackNode.attrs?.text || 'error')
               : _ackNode.attrs?.error ? _ackNode.attrs.error
               : (_ackNode.attrs?.type === 'error' ? (_ackNode.attrs?.code || 'error') : null)
             ) : null;
+          };
+
+          // "Added by" on a channel status comes from the posting admin's profile
+          // (<meta><admin_profile> on the delivered status). The plain payload used
+          // before never produced it. WhatsApp's proto has a dedicated container for
+          // an admin's status, newsletterAdminProfileStatusMessage (field 126), so try
+          // that form first and fall back to the plain form if the server refuses it.
+          // Set CSTATUS_ADMIN_PROFILE=0 to always use the plain form.
+          let _nodeErr = null;
+          const _useAdminProfile = String(process.env.CSTATUS_ADMIN_PROFILE ?? '1') !== '0'
+            && !!proto?.Message?.FutureProofMessage;
+          if (_useAdminProfile) {
+            _nodeErr = await _publish({'newsletterAdminProfileStatusMessage': {'message': _msgContent}}).catch(e => String(e?.message || e));
             if (_nodeErr) {
-              _statusErr = new Error("Server rejected status: " + _nodeErr);
-            } else {
-              _statusPosted = true;
+              console.warn('[cstatus] admin-profile form refused (' + _nodeErr + '); sending the plain form');
             }
+          }
+          if (!_useAdminProfile || _nodeErr) {
+            _nodeErr = await _publish(_msgContent);
+          }
+          if (_nodeErr) {
+            _statusErr = new Error("Server rejected status: " + _nodeErr);
           } else {
             _statusPosted = true;
           }

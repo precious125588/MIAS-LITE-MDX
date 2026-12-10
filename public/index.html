@@ -654,9 +654,6 @@
           <div class="soundwave-bar"></div>
           <div class="soundwave-bar"></div>
         </div>
-        <a class="nav-link" href="/admin">
-          <span>⚡</span> Admin
-        </a>
       </div>
     </header>
 
@@ -695,69 +692,6 @@
       </div>
     </section>
 
-    <!-- Direct DM Pairing Section -->
-    <section class="pairing-card" id="pairing-section">
-      <div class="card-header">
-        <div class="card-title-group">
-          <h2 class="card-title"><span>🔗</span> Instant Session Link</h2>
-          <p class="card-sub">Generate a direct 8-digit linking code for your WhatsApp account.</p>
-        </div>
-        <div class="dm-only-tag">DIRECT DM LINK</div>
-      </div>
-
-      <form class="pair-form" id="pairForm" onsubmit="event.preventDefault(); requestPairingCode();">
-        <div class="input-row">
-          <div class="phone-input-wrap">
-            <input
-              type="tel"
-              id="phoneInput"
-              class="phone-input"
-              placeholder="e.g. 2348012345678 (with country code)"
-              autocomplete="tel"
-              required
-            >
-          </div>
-          <button type="submit" class="btn-submit" id="pairBtn">
-            <span>⚡</span> Get 8-Digit Code
-          </button>
-        </div>
-      </form>
-
-      <!-- Code Result Card -->
-      <div class="code-display-box" id="codeBox">
-        <div class="code-title">YOUR WHATSAPP PAIRING CODE</div>
-        <div class="code-digits" id="pairingCode">••••••••</div>
-        <div class="code-actions">
-          <button type="button" class="btn-copy" id="copyBtn" onclick="copyPairCode()">
-            <span id="copyIcon">📋</span> <span id="copyLabel">Copy Code</span>
-          </button>
-        </div>
-        <div class="stage-status" id="stageStatus">
-          <span>⏳</span> Waiting for you to enter code on WhatsApp...
-        </div>
-      </div>
-
-      <!-- Quick Steps -->
-      <div class="steps-guide">
-        <div class="step-item">
-          <div class="step-num">STEP 01</div>
-          <div class="step-text">Open WhatsApp on your phone and tap Settings.</div>
-        </div>
-        <div class="step-item">
-          <div class="step-num">STEP 02</div>
-          <div class="step-text">Select <strong>Linked Devices</strong> &gt; <strong>Link a device</strong>.</div>
-        </div>
-        <div class="step-item">
-          <div class="step-num">STEP 03</div>
-          <div class="step-text">Choose <strong>Link with phone number instead</strong>.</div>
-        </div>
-        <div class="step-item">
-          <div class="step-num">STEP 04</div>
-          <div class="step-text">Type the 8-digit code above. Linked instantly!</div>
-        </div>
-      </div>
-    </section>
-
     <!-- Bot Family (Rented Bots) -->
     <section class="family-section" id="family">
       <div class="family-header" id="family-title">🌿 BOT FAMILY · RENTED BOTS</div>
@@ -776,7 +710,6 @@
   <script>
     const $ = id => document.getElementById(id);
     const safeText = value => String(value ?? '');
-    let sseSource = null;
 
     // Status sync loop
     async function refreshStatus() {
@@ -826,85 +759,6 @@
         `;
         return card;
       }));
-    }
-
-    // Direct Pairing Code Logic
-    async function requestPairingCode() {
-      const input = $('phoneInput');
-      let num = input.value.replace(/[^0-9]/g, '');
-      if (!num) return;
-      if (num.length === 11 && num.startsWith('0')) num = '234' + num.slice(1);
-
-      const btn = $('pairBtn');
-      const box = $('codeBox');
-      const codeDigits = $('pairingCode');
-      const stage = $('stageStatus');
-
-      btn.disabled = true;
-      btn.innerHTML = '<span>⏳</span> Requesting...';
-      box.classList.add('active');
-      codeDigits.textContent = '••••••••';
-      stage.innerHTML = '<span>⚡</span> Initializing secure pairing session...';
-
-      if (sseSource) {
-        try { sseSource.close(); } catch {}
-        sseSource = null;
-      }
-
-      try {
-        const res = await fetch('/api/pair', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ number: num, mode: 'code', force: true })
-        });
-        const data = await res.json();
-
-        if (data.ok && data.code) {
-          codeDigits.textContent = data.code;
-          stage.innerHTML = '<span>✅</span> Code generated! Enter it on WhatsApp now.';
-          startStream(num);
-        } else {
-          stage.innerHTML = `<span>⚠️</span> ${data.error || 'Could not generate code. Please retry.'}`;
-        }
-      } catch (err) {
-        stage.innerHTML = `<span>❌</span> Connection failed: ${err.message}`;
-      } finally {
-        btn.disabled = false;
-        btn.innerHTML = '<span>⚡</span> Get 8-Digit Code';
-      }
-    }
-
-    function startStream(number) {
-      try {
-        sseSource = new EventSource(`/api/pair/stream/${number}`);
-        sseSource.onmessage = e => {
-          try {
-            const ev = JSON.parse(e.data);
-            if (ev.event === 'code' && ev.data?.code) {
-              $('pairingCode').textContent = ev.data.code;
-            } else if (ev.event === 'linking') {
-              $('stageStatus').innerHTML = '<span>🔄</span> Phone accepted code! Finalizing link...';
-            } else if (ev.event === 'paired' || ev.event === 'linked') {
-              $('stageStatus').innerHTML = '<span style="color:var(--green)">🎉 Successfully linked! Starting MIAS MDX...</span>';
-              if (sseSource) sseSource.close();
-              setTimeout(refreshStatus, 4000);
-            }
-          } catch (_) {}
-        };
-      } catch (_) {}
-    }
-
-    function copyPairCode() {
-      const code = $('pairingCode').textContent.trim();
-      if (!code || code.includes('•')) return;
-      navigator.clipboard.writeText(code).then(() => {
-        $('copyLabel').textContent = 'COPIED!';
-        $('copyIcon').textContent = '✅';
-        setTimeout(() => {
-          $('copyLabel').textContent = 'Copy Code';
-          $('copyIcon').textContent = '📋';
-        }, 2500);
-      });
     }
 
     refreshStatus();

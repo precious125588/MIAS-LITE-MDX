@@ -1,4 +1,28 @@
 'use strict';
+// TOP-LEVEL GUARD: this process supervises the web server and the bot. It had no
+// error handlers, so one stray error here (auto-update, keep-alive, port checks)
+// ended the whole container. Errors are now logged to .run/crash-history.log and
+// the supervisor keeps running; the server and bot underneath are restarted by it.
+(() => {
+  const nodeFs = require('node:fs');
+  const nodePath = require('node:path');
+  const logFile = nodePath.join(__dirname, '..', '.run', 'crash-history.log');
+  let recent = [];
+  const record = (kind, err) => {
+    const text = err instanceof Error ? (err.stack || err.message) : String(err);
+    const now = Date.now();
+    recent = recent.filter((t) => now - t < 60000);
+    recent.push(now);
+    if (recent.length > 20) return; // a burst is already on record
+    console.error('[GUARD:supervisor] ' + kind + ' (kept running): ' + text);
+    try {
+      nodeFs.mkdirSync(nodePath.dirname(logFile), { recursive: true });
+      nodeFs.appendFileSync(logFile, '=== ' + new Date().toISOString() + ' supervisor ' + kind + '\n' + text + '\n');
+    } catch (_) {}
+  };
+  process.on('uncaughtException', (err) => record('uncaughtException', err));
+  process.on('unhandledRejection', (err) => record('unhandledRejection', err));
+})();
 try { require('dotenv').config({ quiet: true }); } catch (_) {}
 const fs = require('node:fs');
 const path = require('node:path');
@@ -468,21 +492,34 @@ async function main() {
     console.warn('[session-startup] Auto memory configuration warning:', err && err.message);
   }
 
+  // Size the heaps to the container's real memory. A fixed 1536 MB heap for the
+  // web server on top of the bot's own heap let a small Railway container run out
+  // of memory, and the host then kills the whole container (shown as "Crashed").
+  let memPlan = null;
+  try {
+    memPlan = require('../mias/lib/hostMemory.cjs').autoDetectMemoryEnv({ env: process.env });
+    console.log(`[BOOT-GATE] memory: limit=${memPlan.limitMb}MB (${memPlan.source}) serverHeap=${memPlan.serverHeapMb}MB botHeap=${memPlan.botHeapMb}MB`);
+  } catch (err) {
+    console.warn('[BOOT-GATE] memory auto-size unavailable:', err && err.message);
+  }
+  const serverHeapMb = process.env.SERVER_HEAP_MB || process.env.NODE_HEAP_MB || (memPlan && memPlan.serverHeapMb) || '1024';
+
   const childEnv = {
     DOTENV_CONFIG_QUIET: 'true',
     KEEP_ALIVE_SUPERVISOR_ACTIVE: 'true',
     ...process.env,
     BOT_HTTP_SERVER_OFF: httpMode.enabled ? 'false' : 'true',
-    BOT_CHILD_HEAP_MB: process.env.BOT_CHILD_HEAP_MB,
-    BOT_MEMORY_LIMIT_MB: process.env.BOT_MEMORY_LIMIT_MB,
+    BOT_CHILD_HEAP_MB: process.env.BOT_CHILD_HEAP_MB || (memPlan ? String(memPlan.botHeapMb) : undefined),
+    BOT_MEMORY_LIMIT_MB: process.env.BOT_MEMORY_LIMIT_MB || (memPlan ? String(memPlan.limitMb) : undefined),
     // node:sqlite prints an experimental-feature warning on every start; it is expected here.
     NODE_OPTIONS: [
       process.env.NODE_OPTIONS,
       '--disable-warning=ExperimentalWarning',
       '--expose-gc',
-      '--max-old-space-size=' + (process.env.BOT_CHILD_HEAP_MB || process.env.NODE_HEAP_MB || process.env.SERVER_HEAP_MB || '1536')
+      '--max-old-space-size=' + serverHeapMb
     ].filter(Boolean).join(' '),
   };
+  for (const key of Object.keys(childEnv)) if (childEnv[key] === undefined) delete childEnv[key];
 
   if (httpMode.enabled) {
     try {

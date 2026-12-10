@@ -10,8 +10,9 @@ dockerfilePath = "Dockerfile"
 startCommand = "node scripts/start-with-session-migration.cjs"
 healthcheckPath = "/api/health"
 healthcheckTimeout = 300
-restartPolicyType = "ON_FAILURE"
-restartPolicyMaxRetries = 10
+# ALWAYS with no retry cap: ON_FAILURE stopped after 10 restarts and left the
+# service "Crashed" until someone redeployed it by hand.
+restartPolicyType = "ALWAYS"
 
 [[volumes]]
 mountPath = "/app/nexstore"
