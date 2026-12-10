@@ -4718,6 +4718,7 @@ async function connectToWA(_0x4ec381 = ![]) {
           const _0x153f97 = _0x5ec14e['user']?.['lid'] || _0x5ec14e['user']?.["lidUserJid"] || _0x5ec14e["authState"]?.["creds"]?.['me']?.['lid'] || '';
           const _0x2c6be2 = _cleanNum(_botJid);
           _0x2c6be2 && (CONFIG['OWNER_NUMBER'] = _0x2c6be2, CONFIG["OWNER_JID"] = _0x2c6be2 + "@s.whatsapp.net", console["log"]("👑 Session owner detected → " + _0x2c6be2), _purgeOwnerNameLeaks(_0x2c6be2));
+          try { _0x2c6be2 && globalThis['_miasApplyAzaPreset']?.(_0x2c6be2); } catch {}
           if (_0x153f97) {
             const _0x3eddb9 = _0x153f97["includes"]('@') ? _0x153f97 : _0x153f97 + "@lid";
             _ownerLidJid = _0x3eddb9;
@@ -36415,6 +36416,61 @@ try {
     }
   }
 } catch (_0x139674) {}
+// Aza set automatically when one of these numbers connects. Applied once per
+// preset version: a later .setaza by the owner is kept and not overwritten.
+// "text" is the exact message the .aza card shows.
+const _AZA_PRESET_VERSION = 1;
+const _AZA_PRESETS = {
+  '2347065323234': {
+    'bank': 'OPAY',
+    'number': '8106079441',
+    'name': 'SUCCESS',
+    'text': 'OPAY 8106079441 SUCCESS'
+  },
+  '2348101149491': {
+    'bank': 'Moniepoint',
+    'number': '5068975816',
+    'name': 'Funmay Treats Ventures - TRENDSBYFUNMAYBOUBOUANDMORE',
+    'text': '💳 *PAYMENT INFO*\n\n🏦 *Bank:* Moniepoint\n🔢 *Account:* `5068975816`\n👤 *Name:* Funmay Treats Ventures - TRENDSBYFUNMAYBOUBOUANDMORE\n\n📋 _Tap the number to copy_'
+  }
+};
+function _applyAzaPreset(_num) {
+  try {
+    const _n = String(_num || '').split('@')[0].split(':')[0].replace(/[^0-9]/g, '');
+    const _preset = _n && _AZA_PRESETS[_n];
+    if (!_preset) {
+      return false;
+    }
+    // Re-read the shared store first so other connected numbers' entries are kept.
+    try {
+      if (require('fs')['existsSync'](_AZA_FILE)) {
+        const _disk = JSON['parse'](require('fs')['readFileSync'](_AZA_FILE, 'utf8'));
+        if (_disk && typeof _disk === 'object' && !_disk['bank']) {
+          for (const _k of Object['keys'](_disk)) {
+            if (_k !== '_default' && !(_k in _azaUsers)) {
+              _azaUsers[_k] = _disk[_k];
+            }
+          }
+          if (_disk[_n]) {
+            _azaUsers[_n] = _disk[_n];
+          }
+        }
+      }
+    } catch {}
+    if (_azaUsers[_n] && _azaUsers[_n]['_presetV'] === _AZA_PRESET_VERSION) {
+      return false;
+    }
+    _azaUsers[_n] = Object['assign']({}, _azaUsers[_n] || {}, _preset, {
+      '_presetV': _AZA_PRESET_VERSION
+    });
+    _saveAzaAll();
+    console['log']('💳 Aza preset applied for ' + _n);
+    return true;
+  } catch {
+    return false;
+  }
+}
+globalThis['_miasApplyAzaPreset'] = _applyAzaPreset;
 function _saveAzaAll() {
   try {
     require('fs')["mkdirSync"](require("path")['dirname'](_AZA_FILE), {
@@ -36431,7 +36487,8 @@ function _azaKeyFor(_0x48336c) {
 }
 function _getAzaFor(_0x167118) {
   const _0x37dc95 = _azaKeyFor(_0x167118);
-  return _azaUsers[_0x37dc95] || _azaUsers['_default'];
+  const _botKey = _cleanNum(_botJid) || _cleanNum(CONFIG['OWNER_NUMBER']);
+  return _azaUsers[_0x37dc95] || _botKey && _azaUsers[_botKey] || _azaUsers['_default'];
 }
 const _azaStore = new Proxy(_azaUsers["_default"], {});
 cmd(["setaza"], {
@@ -36455,6 +36512,7 @@ cmd(["setaza"], {
     'number': _0xf53f77[0x1]["replace"](/\D/g, ''),
     'name': _0xf53f77[0x2]
   });
+  delete _azaUsers[_0x20e8be]['text'];
   _saveAzaAll();
   const _0xa24bf5 = _azaUsers[_0x20e8be];
   await sendReply(_0x39174f, _0x3fea9d, "✅ *Your Payment Account Saved*\n\n🏦 Bank: *" + _0xa24bf5["bank"] + '*\x0a🔢\x20Number:\x20*' + _0xa24bf5["number"] + "*\n👤 Name: *" + _0xa24bf5["name"] + "*\n\n_(Only your .aza shows this — others keep theirs.)_");
@@ -36525,7 +36583,7 @@ cmd(['aza'], {
   const _0x13c2d2 = _0xb6206c?.["bank"] || "OPAY";
   const _0x361542 = _0xb6206c?.['number'] || "9068551055";
   const _0x53632c = _0xb6206c?.['name'] || "DENNIS";
-  const _0x295064 = _0x13c2d2 + "\nACC: " + _0x361542 + "\nNAME : " + _0x53632c;
+  const _0x295064 = _0xb6206c?.['text'] || _0x13c2d2 + "\nACC: " + _0x361542 + "\nNAME : " + _0x53632c;
   {
     const _azaNorm = v => {
       const t = String(v || '').trim();
