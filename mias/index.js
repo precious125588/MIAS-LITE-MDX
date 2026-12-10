@@ -3254,6 +3254,25 @@ process['on']('SIGINT', () => {
 process['on']("SIGTERM", () => {
   void _shutdown("SIGTERM");
 });
+// Parent watch: this worker is started by the launcher inside server.js. If server.js is
+// gone (killed during an update or restart) this copy must not stay online next to the
+// new copy the next server starts: two live connections on one session make WhatsApp
+// unlink the device (401 device_removed). So when the parent disappears, shut down cleanly.
+(() => {
+  const _startPpid = process["ppid"];
+  if (!_startPpid || _startPpid === 1 || String(process.env.MIAS_PARENT_WATCH || '').toLowerCase() === 'off') return;
+  const _parentWatch = setInterval(() => {
+    let _gone = process["ppid"] !== _startPpid;
+    if (!_gone) {
+      try { process["kill"](_startPpid, 0); } catch (_e) { _gone = _e?.["code"] === "ESRCH"; }
+    }
+    if (!_gone) return;
+    clearInterval(_parentWatch);
+    console["error"]("[parent-watch] The server that started this bot has stopped; closing this copy's WhatsApp connection so it never runs next to a new copy.");
+    void _shutdown("parent-gone");
+  }, 2000);
+  _parentWatch["unref"]?.();
+})();
 let sockGlobal = null;
 let reconnectAttempts = 0x0;
 let unauthorizedStreak = 0x0;

@@ -33,7 +33,15 @@ const DEFAULT_STANDBY_MS = 30_000;
 // The saved owner may take the session back from a duplicate at most this many
 // times in the window; past that it pauses instead, so two copies on separate
 // servers (which cannot see each other's file) never ping-pong into a logout.
-const DEFAULT_RECLAIM_MAX = 3;
+// Default 0: a duplicate inside this container is already blocked by the runtime
+// lock and the supervisor, so a 440 "replaced" means a copy on another server,
+// panel or pairing site. Logging back in over it is exactly the back-and-forth
+// that makes WhatsApp unlink the device, so this copy steps back instead.
+// SESSION_LEASE_RECLAIM_MAX=3 brings back the old take-it-back behaviour.
+const DEFAULT_RECLAIM_MAX = (() => {
+  const n = Number(process.env.SESSION_LEASE_RECLAIM_MAX);
+  return Number.isFinite(n) && n >= 0 ? Math.floor(n) : 0;
+})();
 const DEFAULT_RECLAIM_WINDOW_MS = 10 * 60 * 1000;
 
 function sha(value) {

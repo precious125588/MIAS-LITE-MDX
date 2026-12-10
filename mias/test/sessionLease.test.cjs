@@ -114,9 +114,15 @@ test('release removes the owner file so a standby copy connects at once', async 
   assert.equal((await make('B', 'server-b', 22).tryAcquire()).acquired, true);
 });
 
-test('the owner takes the session back a few times, then stops fighting', () => {
-  const { make, clock } = setup();
+test('by default the owner never logs back in over a duplicate (no ping-pong into a logout)', () => {
+  const { make } = setup();
   const a = make('A', 'server-a', 11);
+  assert.equal(a.noteReclaim(), false, 'a 440 from a copy elsewhere: step back, do not fight');
+});
+
+test('with SESSION_LEASE_RECLAIM_MAX=3 the owner takes the session back a few times, then stops fighting', () => {
+  const { make, clock } = setup();
+  const a = make('A', 'server-a', 11, { reclaimMax: 3 });
   assert.equal(a.noteReclaim(), true);
   assert.equal(a.noteReclaim(), true);
   assert.equal(a.noteReclaim(), true);
