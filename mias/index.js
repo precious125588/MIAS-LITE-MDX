@@ -1396,6 +1396,20 @@ globalThis["__miasInstallProfilePicShim"] = __miasInstallProfilePicShim;
 const _origMakeWASocket = makeWASocket;
 makeWASocket = function __wrappedMakeWASocket(_0x277d1d) {
   const _0x3636e4 = _origMakeWASocket(_0x277d1d);
+  // The bot adds more than ten messages.upsert handlers on purpose (commands, status,
+  // anti-delete, logging ...). Node warns past ten on one event, which printed a false
+  // "memory leak" warning on every start. The library hides its event emitter, but
+  // ev.on() returns it, so a throwaway listener gives access to raise the limit.
+  try {
+    const _evProbe = () => {};
+    const _innerEv = _0x3636e4?.['ev']?.on?.('__mias_listener_limit_probe', _evProbe);
+    if (_innerEv && typeof _innerEv.setMaxListeners === 'function') {
+      _innerEv.removeListener?.('__mias_listener_limit_probe', _evProbe);
+      _innerEv.setMaxListeners(Math.max(50, _innerEv.getMaxListeners?.() || 0));
+    } else {
+      _0x3636e4?.['ev']?.off?.('__mias_listener_limit_probe', _evProbe);
+    }
+  } catch {}
   // WhatsApp now delivers contacts' statuses as a top-level <status> stanza instead of
   // <message from="status@broadcast">. The Baileys fork only ACKs that stanza and drops
   // its content, so auto view/react never saw those statuses. A <status> carrying an
