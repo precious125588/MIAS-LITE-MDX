@@ -520,7 +520,8 @@ async function getServerStatusPrivacy(sock) {
 // put it on EVERY status post as contextInfo.featureEligibilities.canBeReshared; Baileys never adds it, so every
 // status the bot posted came out unshareable even with Allow sharing turned on.
 // The setting itself is not synced to linked devices (no app-state action or privacy category holds it), so it is
-// read from the statuses your phone posts: each one says canBeReshared, and the newest one wins. It is kept on
+// read from the statuses your phone posts: each one says canBeReshared, and the newest one wins. Statuses your
+// phone posted while the bot was offline count too (they arrive as offline "append" messages). It is kept on
 // disk and looked up again right before every post (.setstatus, .scstatus, .reshare and scheduled posts).
 // Until your phone has posted a status the bot could see, WhatsApp's default (on) is used.
 // MIAS_STATUS_ALLOW_SHARING=on|off forces it either way.
@@ -568,19 +569,34 @@ export function rememberStatusSharing(sock, allow, at = Date.now(), source = "ph
 const STATUS_POST_KEYS = ["imageMessage", "videoMessage", "audioMessage", "extendedTextMessage", "conversation", "ptvMessage"];
 
 /**
- * Reads Allow sharing from a status your phone posted (messages.upsert "notify", status@broadcast, fromMe).
- * Statuses this bot posts arrive as "append" and are skipped, so the bot never learns from itself.
+ * A status id this bot (or another Baileys/web client on the account) made: "3EB0…" ids, with or without the
+ * STARFALL marker. Phones (Android/iOS) never use them, so these never teach the bot your Allow sharing.
+ */
+const isBotMadeStatusId = (id) => /^3EB0/i.test(String(id || "")) || /STARFALL/.test(String(id || ""));
+
+/**
+ * Reads Allow sharing from a status your phone posted (status@broadcast, fromMe).
+ * - "notify": posted while the bot was online. "history": from a history sync.
+ * - "append": posted while the bot was offline or reconnecting (WhatsApp delivers those as offline messages).
+ *   The bot's own posts also arrive as "append", so ids bots make (3EB0…/STARFALL) are always skipped.
+ * A status with no contextInfo at all (plain "conversation" text, very old app) says nothing and is skipped,
+ * so it never flips your setting off.
  * Returns the setting it read, or null.
  */
 export function learnStatusSharingFromMessage(sock, msg, upsertType = "notify") {
   try {
     if (!msg?.key || msg.key.remoteJid !== STATUS_JID || msg.key.fromMe !== true) return null;
-    if (upsertType !== "notify" && upsertType !== "history") return null;
+    if (upsertType !== "notify" && upsertType !== "history" && upsertType !== "append") return null;
+    // Never learn from a bot-made status (this bot's own posts, its old posts in history sync, or another bot
+    // linked to the same number): those carry whatever the bot guessed, not your phone's setting.
+    if (isBotMadeStatusId(msg.key.id)) return null;
     const content = contentOf(msg.message);
     const kind = content && STATUS_POST_KEYS.find((k) => content[k]);
     if (!kind) return null;
     const ci = kind === "conversation" ? null : content[kind]?.contextInfo;
-    const allow = ci?.featureEligibilities?.canBeReshared === true;
+    // No contextInfo at all (plain "conversation" text, very old app): the status says nothing, so it is skipped.
+    if (!ci || typeof ci !== "object") return null;
+    const allow = ci.featureEligibilities?.canBeReshared === true;
     const ts = Number(msg.messageTimestamp?.low ?? msg.messageTimestamp) || 0;
     rememberStatusSharing(sock, allow, ts ? ts * 1000 : Date.now(), "phone");
     return allow;
