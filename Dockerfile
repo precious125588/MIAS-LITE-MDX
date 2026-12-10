@@ -70,13 +70,14 @@ ENV npm_config_legacy_peer_deps=true \
 # Silence Node's SQLite ExperimentalWarning spam in Railway logs (bot still runs).
 ENV NODE_OPTIONS=--disable-warning=ExperimentalWarning
 
-# Root deps first so the layer caches
+# Root deps first so the layer caches. cox/ is a local package ("cox":
+# "file:./cox" in package.json), so it must be in place before the install.
 COPY package.json package-lock.json .npmrc ./
+COPY cox/ ./cox/
 COPY scripts/robust-install.sh ./scripts/robust-install.sh
 RUN bash scripts/robust-install.sh .
 
 # MIAS bot deps — manifest only, so editing bot source does not reinstall.
-COPY cox/ ./cox/
 COPY mias/package.json mias/package-lock.json mias/.npmrc* ./mias/
 RUN bash scripts/robust-install.sh mias
 
