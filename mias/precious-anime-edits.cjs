@@ -1356,6 +1356,31 @@ function hasHandledMsg(msg) {
   return false;
 }
 
+// Numbers that get no reply to hi / yo / yoo (the greeting). Digits only, with country code.
+const HI_LOCKED_NUMBERS = new Set(['2348101149491']);
+
+function _hiDigits(j) {
+  return String(j || '').split('@')[0].split(':')[0].replace(/[^0-9]/g, '');
+}
+
+async function isHiLocked(sock, msg) {
+  const k = msg?.key || {};
+  const ids = [k.remoteJid, k.remoteJidAlt, k.participant, k.participantAlt, k.participantPn, k.senderPn, msg?.participant]
+    .filter((j) => typeof j === 'string' && j);
+  for (const j of ids) {
+    if (!j.endsWith('@lid') && HI_LOCKED_NUMBERS.has(_hiDigits(j))) return true;
+  }
+  // Hidden (@lid) chats: ask WhatsApp's own mapping for the phone number.
+  for (const j of ids) {
+    if (!j.endsWith('@lid')) continue;
+    try {
+      const pn = await sock?.signalRepository?.lidMapping?.getPNForLID?.(j.split('@')[0]);
+      if (pn && HI_LOCKED_NUMBERS.has(_hiDigits(pn))) return true;
+    } catch {}
+  }
+  return false;
+}
+
 async function handleBotAudio(sock, msg, P = null, opts = {}) {
   const jid = msg?.key?.remoteJid;
   if (!sock || !jid) return;
@@ -1363,6 +1388,8 @@ async function handleBotAudio(sock, msg, P = null, opts = {}) {
   if (String(jid).endsWith('@g.us')) return;
   // bot and hi answer other people only; the bot owner gets no reply.
   if (isOwnerMessage(sock, msg)) return;
+  // Locked numbers get no reply to hi / yo / yoo.
+  if (opts.greet && await isHiLocked(sock, msg)) return;
   if (hasHandledMsg(msg)) return;
 
   await doReact(sock, msg, '🌀', P);
@@ -1454,6 +1481,7 @@ module.exports = {
   attachSocket,
   handleBotAudio,
   isOwnerMessage,
+  isHiLocked,
   getBotAudioBuffer,
   doReact,
   clearReactDelayed,
