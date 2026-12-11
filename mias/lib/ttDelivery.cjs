@@ -103,14 +103,8 @@ const HD_ARGS = (inPath, outPath, kbps = HD_REFERENCE_KBPS, opts = {}) => {
 
 function ensureWorkDir() {
   fs.mkdirSync(WORK_DIR, { recursive: true });
-  try {
-    const now = Date.now();
-    for (const name of fs.readdirSync(WORK_DIR)) {
-      if (!name.startsWith("tt_")) continue;
-      const file = path.join(WORK_DIR, name);
-      try { if (now - fs.statSync(file).mtimeMs > STALE_MS) fs.unlinkSync(file); } catch {}
-    }
-  } catch {}
+  // Shared safe rules: files in use by a running encode/send are kept.
+  try { require("./tempDir.cjs").sweepTempRoot(WORK_DIR, { olderThanMs: STALE_MS, prefixes: ["tt_"], dedicated: true }); } catch {}
 }
 
 function tempPath(tag, ext) {
@@ -378,7 +372,7 @@ async function deliverTikTokFile({
   if (effectiveCacheKey) keysToCheck.push(effectiveCacheKey);
   if (file?.path) {
     try {
-      const fileHash = mediaCache.computeFileHash(file.path);
+      const fileHash = await mediaCache.computeFileHashAsync(file.path);
       if (fileHash) keysToCheck.push(`sha256:${fileHash}`);
     } catch {}
   }

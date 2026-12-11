@@ -11,6 +11,15 @@
  *
  * Video notes ({ video, ptv: true }) take the same path: the temp file is sent
  * as a round video note (ptvMessage) and removed afterwards.
+ *
+ * Lifecycle guarantees:
+ * - every temp file is protected in the shared ownership registry from the
+ *   moment it is created until the send (including retries) has settled, so
+ *   no sweeper can delete it mid-upload;
+ * - a broken remote stream or a failed Buffer spill (e.g. ENOSPC) removes its
+ *   partial file before falling back to the original payload;
+ * - deletion is verified and logged with the operation id; a failed delete
+ *   is retried by the existing 5-minute cleaner.
  */
 
 const fs = require("fs");
@@ -19,6 +28,7 @@ const os = require("os");
 const path = require("path");
 const crypto = require("crypto");
 const { Readable } = require("stream");
+const tempOwnership = require("./tempDir.cjs");
 
 const DISK_KEYS = ["video", "document", "audio", "image", "sticker"];
 const TMP_PREFIX = "mais_vd_";
@@ -35,17 +45,16 @@ function defaultDir() {
   }
 }
 
+/* Leftovers of this wrapper (mais_vd_*) from a crash or restart. Uses the
+   shared safe rules: active, other-instance and open files are kept. */
 function sweepStale(dir) {
   try {
-    const cutoff = Date.now() - STALE_MS;
-    for (const name of fs.readdirSync(dir)) {
-      if (!name.startsWith(TMP_PREFIX)) continue;
-      const full = path.join(dir, name);
-      try {
-        if (fs.statSync(full).mtimeMs < cutoff) fs.unlinkSync(full);
-      } catch {}
-    }
-  } catch {}
+    return tempOwnership.sweepTempRoot(dir, { olderThanMs: STALE_MS, prefixes: [TMP_PREFIX], report: false }).removed;
+  } catch { return 0; }
+}
+
+function newTempPath(workDir, ext) {
+  return path.join(workDir, `${TMP_PREFIX}${tempOwnership.instanceTag()}_${crypto.randomBytes(8).toString("hex")}${ext}`);
 }
 
 function extensionFor(key, mimetype) {
@@ -69,9 +78,11 @@ function isVideoNote(content) {
   return !!content && content.ptv === true && !!content.video;
 }
 
-function unlinkQuiet(file) {
-  if (!file) return;
-  try { fs.unlinkSync(file); } catch {}
+/* Delete a temp file this wrapper created. Never throws; failures are
+   logged (basename + error code only) and queued for a bounded retry. */
+function unlinkQuiet(file, opId = "vd") {
+  if (!file) return "cleanup_already_absent";
+  try { return tempOwnership.removeOwnedTempSync(file, { opId }); } catch { return "cleanup_failed"; }
 }
 
 function extractRemoteUrl(val) {
@@ -80,6 +91,9 @@ function extractRemoteUrl(val) {
   return null;
 }
 
+/* Streams a URL to targetPath. On any failure the source is destroyed, the
+   writer is allowed to close, and the partial file is removed before the
+   error is re-thrown: no partial file is ever left or sent. */
 async function streamRemoteUrlToDisk(url, targetPath, timeoutMs = 60000) {
   const res = await fetch(url, {
     redirect: "follow",
@@ -90,15 +104,33 @@ async function streamRemoteUrlToDisk(url, targetPath, timeoutMs = 60000) {
     },
     signal: AbortSignal.timeout(timeoutMs)
   });
-  if (!res.ok || !res.body) throw new Error(`HTTP ${res.status} streaming media`);
+  if (!res.ok || !res.body) {
+    try { await res.body?.cancel?.(); } catch {}
+    throw new Error(`HTTP ${res.status} streaming media`);
+  }
   const out = fs.createWriteStream(targetPath);
+  const writerClosed = new Promise((r) => out.once("close", r));
   const nodeStream = typeof Readable.fromWeb === "function" ? Readable.fromWeb(res.body) : res.body;
-  await new Promise((resolve, reject) => {
-    nodeStream.pipe(out);
-    nodeStream.on("error", reject);
-    out.on("finish", resolve);
-    out.on("error", reject);
-  });
+  try {
+    await new Promise((resolve, reject) => {
+      let ended = false;
+      nodeStream.on("end", () => { ended = true; });
+      nodeStream.on("error", reject);
+      nodeStream.on("close", () => { if (!ended) reject(new Error("remote stream closed early")); });
+      out.on("finish", resolve);
+      out.on("error", reject);
+      nodeStream.pipe(out);
+    });
+  } catch (err) {
+    try { nodeStream.unpipe(out); } catch {}
+    try { nodeStream.destroy(); } catch {}
+    try { out.destroy(); } catch {}
+    await Promise.race([writerClosed, new Promise((r) => { const t = setTimeout(r, 5000); t.unref?.(); })]);
+    try { fs.unlinkSync(targetPath); } catch (e) {
+      if (e?.code !== "ENOENT") tempOwnership.removeOwnedTempSync(targetPath, { opId: "vd-partial" });
+    }
+    throw err;
+  }
   return targetPath;
 }
 
@@ -121,6 +153,7 @@ async function liveSocketFor(deadSock, waitMs = 20000) {
 function installVideoDiskSend(sock, { dir = null } = {}) {
   if (!sock || typeof sock.sendMessage !== "function" || sock.__miasVideoDiskSend) return sock;
   const workDir = dir || defaultDir();
+  tempOwnership.registerTempRoot(workDir, { dedicated: path.basename(workDir) === "tmp" && path.basename(path.dirname(workDir)) === "pipeline-work" });
   sweepStale(workDir);
   const rawSend = sock.sendMessage.bind(sock);
 
@@ -137,7 +170,17 @@ function installVideoDiskSend(sock, { dir = null } = {}) {
     }
 
     try { fs.mkdirSync(os.tmpdir(), { recursive: true }); } catch {}
+    const opId = tempOwnership.newOpId("vd");
     const written = [];
+    const releases = [];
+    const endSend = tempOwnership.beginSend(); // protects Baileys' <type>…-enc copies of this send
+    const hashes = new Map(); // file -> sha256 (one hash per file per send)
+    const hashOf = async (file) => {
+      if (hashes.has(file)) return hashes.get(file);
+      const h = await require("./mediaDeliveryCache.cjs").computeFileHashAsync(file);
+      hashes.set(file, h);
+      return h;
+    };
     const payload = { ...content };
     if (isVideoNote(content)) {
       payload.ptv = true;
@@ -155,25 +198,40 @@ function installVideoDiskSend(sock, { dir = null } = {}) {
           const mustSpill = (key === "video" || key === "document" || key === "audio") || val.length >= BUFFER_SPILL_MIN_BYTES;
           if (mustSpill && val.length > 0) {
             const ext = content.fileName ? path.extname(content.fileName) || extensionFor(key, content.mimetype) : extensionFor(key, content.mimetype);
-            const file = path.join(workDir, `${TMP_PREFIX}${crypto.randomBytes(8).toString("hex")}${ext}`);
-            fs.writeFileSync(file, val);
-            written.push(file);
-            payload[key] = { url: file };
+            const file = newTempPath(workDir, ext);
+            const release = tempOwnership.protect(file, opId);
+            try {
+              fs.writeFileSync(file, val);
+              written.push(file);
+              releases.push(release);
+              payload[key] = { url: file };
+            } catch (spillErr) {
+              // Disk full / write error: remove the partial file and send the
+              // original Buffer exactly as before (no extra copy is made).
+              release();
+              const state = unlinkQuiet(file, opId);
+              tempOwnership.logLifecycle("cleanup_after_spill_error", { opId, file, code: spillErr?.code || "ERR", detail: `cleanup=${state}; sending original buffer` });
+            }
           }
         }
         // 2. Remote URL: stream straight to disk
         else {
           const remoteUrl = extractRemoteUrl(val);
           if (remoteUrl) {
+            const ext = content.fileName ? path.extname(content.fileName) || extensionFor(key, content.mimetype) : extensionFor(key, content.mimetype);
+            const file = newTempPath(workDir, ext);
+            const release = tempOwnership.protect(file, opId);
             try {
-              const ext = content.fileName ? path.extname(content.fileName) || extensionFor(key, content.mimetype) : extensionFor(key, content.mimetype);
-              const file = path.join(workDir, `${TMP_PREFIX}${crypto.randomBytes(8).toString("hex")}${ext}`);
               await streamRemoteUrlToDisk(remoteUrl, file, 90000);
               written.push(file);
+              releases.push(release);
               payload[key] = { url: file };
             } catch (dlErr) {
-              // If remote fetch fails here, let Baileys handle the original URL or fail gracefully
-              console.warn(`[disk-send] remote stream fallback: ${dlErr?.message || dlErr}`);
+              // The partial file is already removed; let Baileys handle the
+              // original URL or fail gracefully, as before.
+              release();
+              const leftover = fs.existsSync(file) ? unlinkQuiet(file, opId) : "cleanup_already_absent";
+              console.warn(`[disk-send] remote stream fallback: ${dlErr?.message || dlErr} op=${opId} partial=${leftover}`);
             }
           }
         }
@@ -194,7 +252,7 @@ function installVideoDiskSend(sock, { dir = null } = {}) {
             || (typeof source === "string" && fs.existsSync(source) ? source : null);
           const sourceBuffer = Buffer.isBuffer(source) ? source : null;
           const sourceHash = localPath
-            ? mediaCache.computeFileHash(localPath)
+            ? await hashOf(localPath)
             : sourceBuffer ? crypto.createHash("sha256").update(sourceBuffer).digest("hex") : null;
           const cacheKey = sourceHash ? `sha256:${sourceHash}` : null;
 
@@ -253,7 +311,7 @@ function installVideoDiskSend(sock, { dir = null } = {}) {
             pathsToIndex.push(localPath);
           }
           for (const file of pathsToIndex) {
-            const h = mediaCache.computeFileHash(file);
+            const h = await hashOf(file);
             if (h) {
               mediaCache.recordSentMedia(`sha256:${h}`, result);
             }
@@ -279,7 +337,9 @@ function installVideoDiskSend(sock, { dir = null } = {}) {
       console.error(`[disk-send] send error: ${error?.message || error}`);
       throw error;
     } finally {
-      for (const file of written) unlinkQuiet(file);
+      endSend();
+      for (const release of releases) release();
+      for (const file of written) unlinkQuiet(file, opId);
     }
   };
 
@@ -288,4 +348,4 @@ function installVideoDiskSend(sock, { dir = null } = {}) {
   return sock;
 }
 
-module.exports = { installVideoDiskSend, isVideoNote, DISK_KEYS, TMP_PREFIX, defaultDir, sweepStale };
+module.exports = { installVideoDiskSend, isVideoNote, DISK_KEYS, TMP_PREFIX, defaultDir, sweepStale, streamRemoteUrlToDisk, unlinkQuiet };

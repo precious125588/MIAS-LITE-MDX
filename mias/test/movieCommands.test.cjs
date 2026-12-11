@@ -285,6 +285,43 @@ test('leftovers from a crash are swept, files in use are kept', () => {
   for (const f of [busy, other]) fs.unlinkSync(f);
 });
 
+test('upload wait timing out keeps the file until the real upload ends, then deletes it', async () => {
+  apiRoutes = { '/nkiri/download': () => ({ body: { success: true, filename: 'Slow.mkv', bytes: FILE.length, download_url: base + '/file.mkv' } }) };
+  const p = P();
+  let finishUpload; let seen = null;
+  const sock = { async sendMessage(jid, content) {
+    if (!content.document) return { key: { id: 'X' } };
+    seen = content.document.url;
+    await new Promise((r) => { finishUpload = r; }); // Baileys still uploading
+    return { key: { id: 'DOC' } };
+  } };
+  process.env.MOVIE_SEND_GUARD_MS = '60';
+  try {
+    await I.makeCommand(p, 'nkiri')(sock, msg('x'), ['https://downloadwella.com/z/Slow.mkv.html']);
+  } finally { delete process.env.MOVIE_SEND_GUARD_MS; }
+  assert.deepStrictEqual(p.reacts, ['🌀', '❌']);
+  assert.match(p.replies[0], /upload failed: upload timed out/);
+  assert.ok(seen && fs.existsSync(seen), 'file kept while the upload is still running');
+  const tempOwnership = require('../lib/tempDir.cjs');
+  assert.ok(tempOwnership.isProtected(seen), 'still protected from sweepers');
+  I.sweepTemp();
+  assert.ok(fs.existsSync(seen), 'movie sweep does not touch it');
+  finishUpload();
+  for (let i = 0; i < 50 && fs.existsSync(seen); i++) await new Promise((r) => setTimeout(r, 10));
+  assert.strictEqual(fs.existsSync(seen), false, 'deleted once the upload settled');
+  assert.strictEqual(I.ACTIVE.size, 0);
+});
+
+test('two downloads at once cannot both claim the same free space', () => {
+  const free = require('../lib/tempDir.cjs').freeBytes(I.workDir());
+  const size = Math.floor(free / 3); // each needs ~2x (file + encrypted copy)
+  const a = I.reserveMovieSpace(size, 0, 't1');
+  assert.ok(a, 'first fits');
+  const b = I.reserveMovieSpace(size, 0, 't2');
+  assert.strictEqual(b, null, 'second is refused while the first holds its room');
+  a.release();
+});
+
 test('disk check counts the encrypted copy made while sending', () => {
   assert.strictEqual(I.hasRoomFor(1024), true);
   assert.strictEqual(I.hasRoomFor(Number.MAX_SAFE_INTEGER / 4), false);

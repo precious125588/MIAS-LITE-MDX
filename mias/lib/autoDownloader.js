@@ -34,6 +34,7 @@ import {
 
 // Load @vreden/youtube_scraper (CommonJS) — same library used by .ytmp4/.ytmp3 commands
 const providerMedia = createRequire(import.meta.url)("./providerMedia.cjs");
+const tempOwnership = createRequire(import.meta.url)("./tempDir.cjs");
 let _ytdl = null;
 try {
   const _req = createRequire(import.meta.url);
@@ -75,16 +76,8 @@ function cleanupStaleTempFiles() {
     "mais_dl_", "mv23_", "_wm_in_", "_wm_out_",
     "dcjail_", "trace_", "sauce_",
   ];
-  const cutoff = Date.now() - 60 * 60 * 1000;
-  try {
-    for (const name of fs.readdirSync(os.tmpdir())) {
-      if (!prefixes.some((prefix) => name.startsWith(prefix))) continue;
-      const full = path.join(os.tmpdir(), name);
-      try {
-        if (fs.statSync(full).mtimeMs < cutoff) fs.unlinkSync(full);
-      } catch {}
-    }
-  } catch {}
+  // Shared safe rules (owner, open-file and active-operation checks).
+  try { tempOwnership.sweepTempRoot(os.tmpdir(), { olderThanMs: 60 * 60 * 1000, prefixes }); } catch {}
 }
 cleanupStaleTempFiles();
 

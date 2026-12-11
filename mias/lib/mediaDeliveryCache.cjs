@@ -120,11 +120,35 @@ function unwrapWaMessage(raw) {
   return m;
 }
 
+// Hashes are remembered per file identity (path + inode + size + mtime), so
+// one delivery never hashes the same file twice (cache lookup + indexing).
+const HASH_MEMO_MAX = 256;
+const _hashMemo = new Map();
+function _hashKey(filePath, stat) {
+  return `${filePath}|${stat.ino}|${stat.size}|${stat.mtimeMs}`;
+}
+function _memoGet(key) {
+  const v = _hashMemo.get(key);
+  if (v) { _hashMemo.delete(key); _hashMemo.set(key, v); }
+  return v || null;
+}
+function _memoSet(key, hex) {
+  _hashMemo.set(key, hex);
+  if (_hashMemo.size > HASH_MEMO_MAX) _hashMemo.delete(_hashMemo.keys().next().value);
+}
+// Files up to this size are still hashed synchronously by computeFileHash
+// (about 2 ms of CPU); larger files should use computeFileHashAsync, which
+// streams and never blocks the event loop.
+const SYNC_HASH_MAX_BYTES = 8 * 1024 * 1024;
+
 function computeFileHash(filePath) {
   try {
     if (!filePath || !fs.existsSync(filePath)) return null;
     const stat = fs.statSync(filePath);
     if (!stat.isFile() || stat.size === 0) return null;
+    const key = _hashKey(filePath, stat);
+    const known = _memoGet(key);
+    if (known) return known;
 
     const hash = crypto.createHash("sha256");
     const fd = fs.openSync(filePath, "r");
@@ -136,10 +160,40 @@ function computeFileHash(filePath) {
         hash.update(buf.subarray(0, bytesRead));
         pos += bytesRead;
       }
-      return hash.digest("hex");
+      const hex = hash.digest("hex");
+      _memoSet(key, hex);
+      return hex;
     } finally {
       fs.closeSync(fd);
     }
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Same result as computeFileHash (sha256 hex, null for missing/empty files),
+ * computed with a read stream so large files never block the event loop.
+ * The stream is always closed, also on error.
+ */
+async function computeFileHashAsync(filePath) {
+  try {
+    if (!filePath) return null;
+    const stat = await fs.promises.stat(filePath).catch(() => null);
+    if (!stat || !stat.isFile() || stat.size === 0) return null;
+    const key = _hashKey(filePath, stat);
+    const known = _memoGet(key);
+    if (known) return known;
+    if (stat.size <= 256 * 1024) return computeFileHash(filePath);
+    const hex = await new Promise((resolve, reject) => {
+      const hash = crypto.createHash("sha256");
+      const rs = fs.createReadStream(filePath, { highWaterMark: 1024 * 1024 });
+      rs.on("data", (c) => hash.update(c));
+      rs.once("error", (e) => { rs.destroy(); reject(e); });
+      rs.once("end", () => resolve(hash.digest("hex")));
+    });
+    _memoSet(key, hex);
+    return hex;
   } catch {
     return null;
   }
@@ -599,7 +653,7 @@ async function deliverWithMediaCache({
   if (cacheKey) keysToCheck.push(String(cacheKey));
   let fileHash = null;
   if (filePath) {
-    fileHash = computeFileHash(filePath);
+    fileHash = await computeFileHashAsync(filePath);
     if (fileHash) keysToCheck.push(`sha256:${fileHash}`);
   }
 
@@ -691,6 +745,8 @@ module.exports = {
   CACHE_TTL_MS,
   MAX_ENTRIES,
   computeFileHash,
+  computeFileHashAsync,
+  SYNC_HASH_MAX_BYTES,
   extractMediaKeys,
   getCachedMedia,
   getCacheStats,

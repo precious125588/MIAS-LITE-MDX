@@ -66,6 +66,60 @@ function hasMp4Signature(prefix) {
     && prefix.subarray(4, 8).toString("ascii") === "ftyp";
 }
 
+/**
+ * Classify the first bytes of a downloaded body. Returns "html" or "json"
+ * for obvious error pages / API error responses, "empty" for no bytes, or
+ * null when it may be real media. Deliberately loose about media formats:
+ * only clear text error bodies are flagged, never unknown binary formats.
+ */
+function classifyMediaPrefix(prefix) {
+  if (!Buffer.isBuffer(prefix) || prefix.length === 0) return "empty";
+  let head = prefix.subarray(0, Math.min(prefix.length, 512)).toString("utf8");
+  if (head.charCodeAt(0) === 0xfeff) head = head.slice(1);
+  head = head.trim().toLowerCase();
+  if (head.startsWith("<!doctype html") || head.startsWith("<!doctype") || head.startsWith("<html")
+    || head.startsWith("<head") || head.startsWith("<body")
+    || (head.startsWith("<") && head.includes("<html"))) return "html";
+  if (head.startsWith("{") || /^\[\s*[{"\]]/.test(head)) return "json";
+  return null;
+}
+
+/**
+ * Check a file on disk before it is handed to WhatsApp: exists, regular
+ * file, readable, not empty, and not an HTML/JSON error body (for media
+ * types). Reads at most 512 bytes. Documents whose name says they are
+ * HTML/JSON/text are accepted as they are.
+ * Resolves { ok, reason, bytes }.
+ */
+async function validateMediaFile(filePath, { type = "video", fileName = null } = {}) {
+  let st;
+  try { st = await fs.promises.lstat(filePath); } catch { return { ok: false, reason: "missing", bytes: 0 }; }
+  if (st.isSymbolicLink()) {
+    try { st = await fs.promises.stat(filePath); } catch { return { ok: false, reason: "missing", bytes: 0 }; }
+  }
+  if (!st.isFile()) return { ok: false, reason: "not a regular file", bytes: 0 };
+  if (st.size === 0) return { ok: false, reason: "empty file", bytes: 0 };
+  let fh;
+  let prefix;
+  try {
+    fh = await fs.promises.open(filePath, "r");
+    const buf = Buffer.alloc(Math.min(512, st.size));
+    const { bytesRead } = await fh.read(buf, 0, buf.length, 0);
+    prefix = buf.subarray(0, bytesRead);
+  } catch {
+    return { ok: false, reason: "unreadable", bytes: st.size };
+  } finally {
+    if (fh) await fh.close().catch(() => {});
+  }
+  const textName = /\.(html?|json|txt|xml|csv|md|js|css)$/i.test(String(fileName || ""));
+  if (type === "document" && textName) return { ok: true, reason: null, bytes: st.size };
+  const kind = classifyMediaPrefix(prefix);
+  if (kind === "html") return { ok: false, reason: "HTML error page instead of media", bytes: st.size };
+  if (kind === "json") return { ok: false, reason: "JSON error response instead of media", bytes: st.size };
+  if (kind === "empty") return { ok: false, reason: "empty file", bytes: st.size };
+  return { ok: true, reason: null, bytes: st.size };
+}
+
 function createTikTokFileName(title, extension = ".mp4") {
   const requestedExtension = String(extension || ".mp4").toLowerCase();
   const safeExtension = /^\.[a-z0-9]{1,8}$/.test(requestedExtension)
@@ -126,8 +180,8 @@ async function fetchVideoCandidate(url, {
       fs.closeSync(fd);
     }
 
-    const head = prefix.toString("utf8").trim().toLowerCase();
-    if (head.startsWith("<!doctype") || head.startsWith("<html") || head.startsWith("{")) {
+    const bodyKind = classifyMediaPrefix(prefix);
+    if (bodyKind === "html" || bodyKind === "json") {
       await cleanup();
       return null;
     }
@@ -217,6 +271,8 @@ async function sendDocumentFromDisk(sock, jid, filePath, fileName, caption, msg,
 
 module.exports = {
   assertWhatsAppVideoSize,
+  classifyMediaPrefix,
+  validateMediaFile,
   createTikTokFileName,
   fetchVideoCandidate,
   hasMp4Signature,

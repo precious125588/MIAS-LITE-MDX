@@ -44,16 +44,8 @@ function removeFile(file) {
 }
 
 function sweepStaleFiles() {
-  try {
-    const now = Date.now();
-    for (const name of fs.readdirSync(WORK_DIR)) {
-      if (!name.startsWith("tt4k_")) continue;
-      const file = path.join(WORK_DIR, name);
-      try {
-        if (now - fs.statSync(file).mtimeMs > STALE_MS) fs.unlinkSync(file);
-      } catch {}
-    }
-  } catch {}
+  // Shared safe rules: files in use by a running encode/send are kept.
+  try { require("./tempDir.cjs").sweepTempRoot(WORK_DIR, { olderThanMs: STALE_MS, prefixes: ["tt4k_"], dedicated: true }); } catch {}
 }
 
 // Lanczos 4K scaling: 2160p on the primary axis (3840x2160 for landscape, 2160x3840 for portrait),

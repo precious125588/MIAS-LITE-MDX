@@ -11,7 +11,8 @@ import path from "path";
 import { createRequire } from "module";
 
 const require = createRequire(import.meta.url);
-const { applyBestTempDir } = require("./tempDir.cjs");
+const tempOwnership = require("./tempDir.cjs");
+const { applyBestTempDir } = tempOwnership;
 
 // Move temp files to the roomiest disk before any download runs. On VPS
 // panels /tmp is often tiny while the bot folder has plenty of space.
@@ -79,31 +80,30 @@ export function getDiskSpace(target = os.tmpdir()) {
   }
 }
 
+/**
+ * Remove stale bot temp files from one folder.
+ *
+ * Uses the shared safety rules in tempDir.cjs (the same principles as the
+ * daily maintenance engine): lstat only, no symlinks, owner check, strict
+ * names in shared folders (generic prefixes such as tmp_/dl_ only count in
+ * the bot's own folders), files protected by a running operation or owned by
+ * another live bot instance are kept, open files are kept (6 h minimum age
+ * when /proc is unavailable), and every removal is verified.
+ * Returns the number of items removed (unchanged contract).
+ */
 export function cleanupKnownTempFiles({
   directory = os.tmpdir(),
   olderThanMs = 30 * 60 * 1000,
   prefixes = KNOWN_TEMP_PREFIXES,
+  dedicated,
+  report = false,
 } = {}) {
-  let removed = 0;
-  const cutoff = Date.now() - olderThanMs;
   try {
-    for (const name of fs.readdirSync(directory)) {
-      if (!prefixes.some((prefix) => name.startsWith(prefix))) continue;
-      const fullPath = path.join(directory, name);
-      try {
-        const stat = fs.statSync(fullPath);
-        if (stat.mtimeMs < cutoff) {
-          fs.rmSync(fullPath, { recursive: true, force: true });
-          removed++;
-        }
-      } catch {
-        // A concurrent request may have removed it already.
-      }
-    }
+    return tempOwnership.sweepTempRoot(directory, { olderThanMs, prefixes, dedicated, report }).removed;
   } catch {
     // Cleanup is best-effort and must never break a download by itself.
+    return 0;
   }
-  return removed;
 }
 
 export function getDownloadReserveBytes() {
@@ -125,6 +125,11 @@ export function ensureDiskSpace(requiredBytes = getMediaLimitBytes(), {
   // without demanding the full cap for files that are almost always smaller.
   const wanted = Math.max(0, Number(requiredBytes) || 0);
   const needed = Math.min(wanted, Math.max(0, reserveBytes)) + minFreeBytes;
+  // Space other running downloads have already reserved is not free for us.
+  try {
+    const reserved = tempOwnership.reservedBytes(dir);
+    if (reserved > 0) space = { ...space, freeBytes: Math.max(0, space.freeBytes - reserved), reservedBytes: reserved };
+  } catch {}
 
   if (space.freeBytes < needed && usingDefaultDir) {
     // The current temp folder is full or tiny: switch to a roomier one.
@@ -133,7 +138,11 @@ export function ensureDiskSpace(requiredBytes = getMediaLimitBytes(), {
       if (picked.changed) {
         dir = os.tmpdir();
         cleanupKnownTempFiles({ directory: dir });
-        space = getDiskSpace(dir) || space;
+        const fresh = getDiskSpace(dir);
+        if (fresh) {
+          const r2 = tempOwnership.reservedBytes(dir);
+          space = r2 > 0 ? { ...fresh, freeBytes: Math.max(0, fresh.freeBytes - r2), reservedBytes: r2 } : fresh;
+        }
       }
     } catch {}
   }
@@ -157,39 +166,99 @@ export function isNoSpaceError(error) {
 }
 
 
-export function cleanupAllTempDirs({ olderThanMs = 20 * 60 * 1000 } = {}) {
-  const dirs = [
-    os.tmpdir(),
-    "/tmp",
-    path.join(process.cwd(), "pipeline-work", "tmp"),
-    path.join(process.cwd(), "tmp"),
-    path.join(process.cwd(), ".tmp"),
-    path.join(process.cwd(), "mias", "tmp"),
-    path.join(process.cwd(), "mias", ".cache"),
-    path.join(process.cwd(), ".cache"),
-    path.join(os.tmpdir(), "mias_stream_dl"),
+/** Every folder the bot writes temporary media into, with how to treat it. */
+export function tempRootList() {
+  const cwd = process.cwd();
+  const t = os.tmpdir();
+  return [
+    // name-pattern folders (shared ones get strict bot-only names)
+    { dir: t },
+    { dir: "/tmp" },
+    { dir: path.join(cwd, "tmp") },
+    { dir: path.join(cwd, ".tmp") },
+    { dir: path.join(cwd, "mias", "tmp") },
+    { dir: path.join(cwd, "mias", ".cache") },
+    { dir: path.join(cwd, ".cache") },
+    // folders only the bot writes into: any regular file there is a bot temp file
+    { dir: path.join(cwd, "pipeline-work", "tmp"), dedicated: true },
+    { dir: path.join(cwd, "pipeline-work", "in"), dedicated: true },
+    { dir: path.join(cwd, "pipeline-work", "out"), dedicated: true },
+    { dir: path.join(cwd, "pipeline-work", "card"), dedicated: true },
+    { dir: path.join(t, "mias_stream_dl"), dedicated: true },
+    { dir: path.join(t, "tt-hd-work"), dedicated: true },
+    { dir: path.join(t, "tt4k-work"), dedicated: true },
+    { dir: process.env.DOWNLOAD_DIR || path.join(t, "p2-dl"), dedicated: true },
   ];
+}
 
+export function cleanupAllTempDirs({ olderThanMs = 20 * 60 * 1000, report = false, details = false } = {}) {
+  const seen = new Set();
   let totalRemoved = 0;
-  for (const dir of dirs) {
+  const perRoot = [];
+  const openFiles = tempOwnership.openFilesCached();
+  const live = tempOwnership.liveInstances();
+  for (const { dir, dedicated = false } of tempRootList()) {
+    let real;
+    try { real = fs.realpathSync(dir); } catch { continue; }
+    if (seen.has(real)) continue;
+    seen.add(real);
     try {
-      if (fs.existsSync(dir)) {
-        totalRemoved += cleanupKnownTempFiles({ directory: dir, olderThanMs });
-      }
+      if (dedicated) tempOwnership.registerTempRoot(dir, { dedicated: true });
+      const r = tempOwnership.sweepTempRoot(dir, { olderThanMs, prefixes: KNOWN_TEMP_PREFIXES, dedicated, openFiles, live, report });
+      totalRemoved += r.removed;
+      if (details) perRoot.push({ dir: path.basename(dir), ...r });
     } catch (_) {}
   }
-  return totalRemoved;
+  // Movie downloads live in per-instance folders: sweep this instance's
+  // leftovers and folders of instances that are no longer running.
+  try {
+    const key = require.resolve("../movie-dl.cjs");
+    const movies = require.cache[key] ? require.cache[key].exports : null; // only once the bot loaded it
+    const removed = movies?._internals?.sweepTemp ? movies._internals.sweepTemp({ olderThanMs, quiet: !report }) : 0;
+    totalRemoved += Number(removed) || 0;
+  } catch (_) {}
+  return details ? { removed: totalRemoved, roots: perRoot } : totalRemoved;
 }
 
 let _periodicTimer = null;
-export function startPeriodicTempCleanup({ intervalMs = 5 * 60 * 1000, olderThanMs = 15 * 60 * 1000 } = {}) {
+let _startupTimer = null;
+/**
+ * The existing 5-minute temp cleaner. Each tick also refreshes this
+ * instance's lease, drains failed-deletion retries and checks free space.
+ * Startup recovery is its first, delayed run (it never blocks the WhatsApp
+ * connection) and logs a full report.
+ */
+export function startPeriodicTempCleanup({ intervalMs = 5 * 60 * 1000, olderThanMs = 15 * 60 * 1000, startupDelayMs = 45 * 1000 } = {}) {
   if (_periodicTimer) clearInterval(_periodicTimer);
-  _periodicTimer = setInterval(() => {
-    try {
-      cleanupAllTempDirs({ olderThanMs });
-    } catch (_) {}
-  }, intervalMs);
+  if (_startupTimer) clearTimeout(_startupTimer);
+  try { tempOwnership.touchLease(true); } catch (_) {}
+  const tick = () => {
+    try { tempOwnership.touchLease(true); } catch (_) {}
+    try { tempOwnership.drainCleanupRetries(); } catch (_) {}
+    try { cleanupAllTempDirs({ olderThanMs }); } catch (_) {}
+    try { tempOwnership.checkDiskSpace({ dirs: [os.tmpdir(), path.join(process.cwd(), "pipeline-work")] }); } catch (_) {}
+  };
+  _periodicTimer = setInterval(tick, intervalMs);
   if (_periodicTimer.unref) _periodicTimer.unref();
+  _startupTimer = setTimeout(() => {
+    try { runStartupTempRecovery({ olderThanMs }); } catch (_) {}
+  }, startupDelayMs);
+  if (_startupTimer.unref) _startupTimer.unref();
+}
+
+/** Startup orphan recovery: one bounded, safe pass with a logged report. */
+export function runStartupTempRecovery({ olderThanMs = 15 * 60 * 1000 } = {}) {
+  const r = cleanupAllTempDirs({ olderThanMs, report: true, details: true });
+  const kept = { active: 0, otherInstance: 0, young: 0, open: 0, symlink: 0, foreign: 0, uncertain: 0 };
+  let inspected = 0, failed = 0;
+  for (const root of r.roots) {
+    inspected += root.inspected; failed += root.failed;
+    for (const k of Object.keys(kept)) kept[k] += root.kept[k] || 0;
+  }
+  try {
+    console.log(`[temp-recovery] inspected=${inspected} removed=${r.removed} failed=${failed} kept_active=${kept.active + kept.open} kept_other_instance=${kept.otherInstance} kept_recent=${kept.young} skipped_unsafe=${kept.symlink + kept.foreign + kept.uncertain}`);
+  } catch (_) {}
+  return { ...r, inspected, failed, kept };
 }
 
 export default {
@@ -201,4 +270,6 @@ export default {
   isNoSpaceError,
   cleanupAllTempDirs,
   startPeriodicTempCleanup,
+  runStartupTempRecovery,
+  tempRootList,
 };

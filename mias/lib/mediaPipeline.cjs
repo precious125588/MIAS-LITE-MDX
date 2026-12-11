@@ -35,6 +35,13 @@ const DIR_OUT = path.join(ROOT, 'out');
 const DIR_TMP = path.join(ROOT, 'tmp');
 const DIR_CARD = path.join(ROOT, 'card');
 
+const tempOwnership = require('./tempDir.cjs');
+for (const d of [DIR_IN, DIR_OUT, DIR_TMP, DIR_CARD]) tempOwnership.registerTempRoot(d, { dedicated: true });
+// Files handed to command code are protected from sweepers until their
+// cleanup() runs; this bounds ownership if a caller never calls it.
+const HANDOFF_HOLD_MS = 6 * 60 * 60 * 1000;
+const _releases = new Map(); // file -> release()
+
 const MAX_FILE = Number(process.env.MIAS_PIPELINE_MAX_BYTES || 200 * 1024 * 1024);
 const BUF_TO_DISK = Number(process.env.MIAS_PIPELINE_BUF_MAX || 2 * 1024 * 1024);
 const TTL_MS = Number(process.env.MIAS_PIPELINE_TTL_MS || 30 * 60 * 1000);
@@ -44,26 +51,35 @@ function ensureDirs() {
     try { fs.mkdirSync(d, { recursive: true }); } catch {}
   }
 }
-function tmpFile(dir, ext) {
+/* Temp names carry this process's instance tag (-mi<id>-) so another bot
+   process sharing the folder never treats them as its own leftovers. */
+function tmpFile(dir, ext, { opId = null, holdMs = HANDOFF_HOLD_MS } = {}) {
   ensureDirs();
-  return path.join(dir, Date.now().toString(36) + '-' + crypto.randomBytes(6).toString('hex') + (ext || ''));
+  const file = path.join(dir, Date.now().toString(36) + '-' + tempOwnership.instanceTag() + '-' + crypto.randomBytes(6).toString('hex') + (ext || ''));
+  _releases.set(file, tempOwnership.protect(file, opId, { maxHoldMs: holdMs }));
+  return file;
 }
-async function safeUnlink(p) { try { if (p) await fsp.unlink(p); } catch {} }
+function releaseOwnership(p) {
+  const r = _releases.get(p);
+  if (r) { _releases.delete(p); r(); }
+}
+/* Release the file's ownership, delete it, verify. Never throws. Resolves to
+   the cleanup state (failed deletions are retried by the 5-minute cleaner). */
+async function safeUnlink(p, opId) {
+  if (!p) return 'cleanup_already_absent';
+  releaseOwnership(p);
+  try { return await tempOwnership.removeOwnedTemp(p, { opId: opId || '-' }); } catch { return 'cleanup_failed'; }
+}
 
 /* ── TTL sweeper: disk can never grow unbounded ─────────────────────────── */
+/* Uses the shared safe rules: files protected by a running operation, owned
+   by another live bot process, or still open are never removed. */
 function sweep() {
-  const now = Date.now();
+  let removed = 0;
   for (const dir of [DIR_IN, DIR_OUT, DIR_TMP, DIR_CARD]) {
-    let names = [];
-    try { names = fs.readdirSync(dir); } catch { continue; }
-    for (const n of names) {
-      const p = path.join(dir, n);
-      try {
-        const st = fs.statSync(p);
-        if (st.isFile() && now - st.mtimeMs > TTL_MS) fs.unlink(p, () => {});
-      } catch {}
-    }
+    try { removed += tempOwnership.sweepTempRoot(dir, { olderThanMs: TTL_MS, dedicated: true }).removed; } catch {}
   }
+  return removed;
 }
 try { ensureDirs(); sweep(); } catch {}
 try {
@@ -100,17 +116,32 @@ function engineReport() {
 }
 
 /* ── Stream helpers ─────────────────────────────────────────────────────── */
+/* On any failure (source error, early close, writer error such as ENOSPC,
+   size cap) the source is destroyed, the writer is allowed to close, and
+   only then the partial file is deleted. */
 async function streamToDisk(readable, file, cap = MAX_FILE) {
   await fsp.mkdir(path.dirname(file), { recursive: true });
   return new Promise((resolve, reject) => {
-    let total = 0, done = false;
+    let total = 0, done = false, ended = false;
     const out = fs.createWriteStream(file);
-    const fail = (e) => { if (done) return; done = true; try { out.destroy(); } catch {} safeUnlink(file).finally(() => reject(e)); };
+    const writerClosed = new Promise((r) => out.once('close', r));
+    const fail = (e) => {
+      if (done) return;
+      done = true;
+      try { readable.unpipe?.(out); } catch {}
+      try { readable.destroy?.(); } catch {}
+      try { out.destroy(); } catch {}
+      const settle = Promise.race([writerClosed, new Promise((r) => { const t = setTimeout(r, 5000); t.unref?.(); })]);
+      settle.then(() => safeUnlink(file)).finally(() => reject(e));
+    };
     readable.on('data', (c) => {
       total += c.length || 0;
       if (total > cap) fail(new Error('file exceeds pipeline size cap (' + Math.round(cap / 1048576) + ' MB)'));
     });
+    readable.on('end', () => { ended = true; });
     readable.on('error', fail);
+    readable.on('aborted', () => fail(new Error('download aborted')));
+    readable.on('close', () => { if (!ended) fail(new Error('download stream closed early')); });
     out.on('error', fail);
     out.on('finish', () => { if (done) return; done = true; resolve({ path: file, bytes: total }); });
     readable.pipe(out);
@@ -164,10 +195,33 @@ async function fetchToDisk(url, opts = {}) {
 }
 
 /* Spill a big Buffer to disk and hand back a stream reference for sending. */
+/* The read stream is created only when a caller actually reads
+   payload.stream, so no file descriptor is left open on a deleted file. If
+   writing fails (e.g. ENOSPC) the partial file is removed and the error is
+   thrown. */
 function bufferToStreamPayload(buf, ext) {
   const file = tmpFile(DIR_TMP, ext || '.bin');
-  fs.writeFileSync(file, buf);
-  return { payload: { stream: fs.createReadStream(file) }, file, cleanup: () => safeUnlink(file) };
+  try {
+    fs.writeFileSync(file, buf);
+  } catch (e) {
+    releaseOwnership(file);
+    try { tempOwnership.removeOwnedTempSync(file, { opId: 'spill' }); } catch {}
+    throw e;
+  }
+  let stream = null;
+  const payload = {};
+  Object.defineProperty(payload, 'stream', {
+    enumerable: true,
+    get() { if (!stream) stream = fs.createReadStream(file); return stream; },
+  });
+  return {
+    payload,
+    file,
+    cleanup: () => {
+      if (stream && !stream.destroyed) { try { stream.destroy(); } catch {} }
+      return safeUnlink(file);
+    },
+  };
 }
 
 /* ── Video normalize (premium, portable mp4) — ffmpeg, disk-to-disk ─────── */
@@ -304,24 +358,30 @@ async function deliverMediaWithDiskTemp(sock, jid, media, {
   headers = null,
   timeout = 120000,
 } = {}) {
+  const opId = tempOwnership.newOpId('dlv');
   let tmpPath = null;
   let mustUnlink = false;
+  let releaseCaller = null;
   try {
     if (typeof media === "string" && fs.existsSync(media)) {
       tmpPath = media;
+      // the caller's file: keep it safe from sweepers while we send it
+      releaseCaller = tempOwnership.protect(media, opId);
     } else if (Buffer.isBuffer(media)) {
       const ext = type === "audio" ? ".mp3" : type === "image" ? ".jpg" : ".mp4";
+      mustUnlink = true;
       const spilled = bufferToStreamPayload(media, ext);
       tmpPath = spilled.file;
-      mustUnlink = true;
     } else if (media && typeof media.pipe === "function") {
       const ext = type === "audio" ? ".mp3" : type === "image" ? ".jpg" : ".mp4";
-      const target = tmpFile(DIR_TMP, ext);
+      const target = tmpFile(DIR_TMP, ext, { opId });
+      tempOwnership.logLifecycle('download_started', { opId, file: target, detail: 'stream' });
       const streamed = await streamToDisk(media, target);
       tmpPath = streamed.path;
       mustUnlink = true;
     } else if (typeof media === "string" && /^https?:\/\//i.test(media)) {
       const ext = type === "audio" ? ".mp3" : type === "image" ? ".jpg" : ".mp4";
+      tempOwnership.logLifecycle('download_started', { opId, detail: 'url' });
       const fetched = await fetchToDisk(media, { ext, timeout, headers });
       tmpPath = fetched.path;
       mustUnlink = true;
@@ -330,16 +390,28 @@ async function deliverMediaWithDiskTemp(sock, jid, media, {
     if (!tmpPath || !fs.existsSync(tmpPath)) {
       throw new Error("No media file available on disk for delivery");
     }
-
-    const stat = await fsp.stat(tmpPath).catch(() => null);
-    const size = stat?.size || 0;
-    const isLarge = size > 90 * 1024 * 1024; // >90MB route as document
+    tempOwnership.logLifecycle('temp_created', { opId, file: tmpPath });
 
     const defName = fileName || (type === "audio" ? `audio_${Date.now()}.mp3` : `video_${Date.now()}.mp4`);
     const mime = mimetype || (type === "audio" ? "audio/mpeg" : type === "image" ? "image/jpeg" : "video/mp4");
 
+    // Never hand an empty file or an HTML/JSON error page to WhatsApp.
+    const { validateMediaFile } = require('./tiktokDiskDelivery.cjs');
+    const check = await validateMediaFile(tmpPath, { type, fileName: defName });
+    if (!check.ok) {
+      tempOwnership.logLifecycle('validation_failed', { opId, file: tmpPath, detail: check.reason });
+      const err = new Error(`Downloaded media is not usable (${check.reason}).`);
+      err.code = "INVALID_MEDIA";
+      throw err;
+    }
+    tempOwnership.logLifecycle('validation_ok', { opId, file: tmpPath });
+
+    const size = check.bytes || 0;
+    const isLarge = size > 90 * 1024 * 1024; // >90MB route as document
+
     const deliveryType = isLarge || type === "document" ? "document" : type;
-    return await mediaCache.deliverWithMediaCache({
+    tempOwnership.logLifecycle('delivery_started', { opId, file: tmpPath });
+    const result = await mediaCache.deliverWithMediaCache({
       sock,
       jid,
       filePath: tmpPath,
@@ -391,9 +463,15 @@ async function deliverMediaWithDiskTemp(sock, jid, media, {
         }
       },
     });
+    tempOwnership.logLifecycle('delivery_succeeded', { opId, file: tmpPath });
+    return result;
+  } catch (error) {
+    tempOwnership.logLifecycle('delivery_failed', { opId, file: tmpPath, code: error?.code || null, detail: String(error?.message || error).slice(0, 100) });
+    throw error;
   } finally {
+    if (releaseCaller) releaseCaller();
     if (mustUnlink && tmpPath) {
-      await safeUnlink(tmpPath);
+      await safeUnlink(tmpPath, opId);
     }
   }
 }

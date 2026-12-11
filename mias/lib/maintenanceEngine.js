@@ -23,6 +23,7 @@ import { execFile } from 'child_process';
 import { KNOWN_TEMP_PREFIXES } from './diskGuard.js';
 
 const require = createRequire(import.meta.url);
+const tempOwnership = require('./tempDir.cjs');
 
 // In a temp folder shared with other programs (e.g. /tmp on a VPS) only names
 // that are clearly this bot's own are touched; generic ones like tmp_ or dl_
@@ -344,6 +345,10 @@ export async function cleanTempRoots({ useCtime = true, roots, sharedRoots = [],
       if (ownerUid !== null && st.uid !== ownerUid) { out.kept.foreign++; continue; } // another user's file
       if (now - stamp(st) < retentionMs) { out.kept.young++; continue; }
       if (refs.has(p)) { out.kept.referenced++; continue; }
+      // Same ownership rules as the 5-minute cleaner: never a file a running
+      // operation holds, nor one tagged by another live bot process.
+      if (tempOwnership.isProtected(p, { now: Date.now() })) { (out.kept.active = (out.kept.active || 0) + 1); continue; }
+      { const tag = tempOwnership.tagOf(ent.name); if (tag && tag !== tempOwnership.instanceId() && tempOwnership.liveInstances().has(tag)) { (out.kept.active = (out.kept.active || 0) + 1); continue; } }
       if (st.isFile()) {
         if (openFiles?.has(p)) { out.kept.open++; continue; }
         if (dryRun) { out.removed++; out.bytes += st.size; continue; }
@@ -351,6 +356,7 @@ export async function cleanTempRoots({ useCtime = true, roots, sharedRoots = [],
           // Re-check right before deleting: same inode, still old.
           const again = await fsp.lstat(p);
           if (again.ino !== st.ino || again.isSymbolicLink() || now - stamp(again) < retentionMs) { out.kept.young++; continue; }
+          if (tempOwnership.isProtected(p)) { out.kept.active = (out.kept.active || 0) + 1; continue; }
           await fsp.unlink(p);
           let gone = false;
           try { await fsp.lstat(p); } catch (e) { gone = e?.code === 'ENOENT'; }

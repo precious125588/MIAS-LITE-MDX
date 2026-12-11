@@ -288,6 +288,7 @@ async function deliverVideoHd13(sock, jid, media, { caption = '', fileName = 'vi
 
   let sourcePath = null;
   let mustCleanSource = false;
+  let releaseSource = null;
   let encoded = null;
 
   try {
@@ -295,14 +296,16 @@ async function deliverVideoHd13(sock, jid, media, { caption = '', fileName = 'vi
       sourcePath = media;
     } else if (Buffer.isBuffer(media)) {
       sourcePath = path.join(os.tmpdir(), `hd13_src_${Date.now()}_${Math.random().toString(36).slice(2, 8)}.mp4`);
-      await fsp.writeFile(sourcePath, media);
+      releaseSource = require('./lib/tempDir.cjs').protect(sourcePath, 'hd13');
       mustCleanSource = true;
+      await fsp.writeFile(sourcePath, media);
     } else if (media && typeof media.path === 'string' && fs.existsSync(media.path)) {
       sourcePath = media.path;
     } else if (media && Buffer.isBuffer(media.buffer)) {
       sourcePath = path.join(os.tmpdir(), `hd13_src_${Date.now()}_${Math.random().toString(36).slice(2, 8)}.mp4`);
-      await fsp.writeFile(sourcePath, media.buffer);
+      releaseSource = require('./lib/tempDir.cjs').protect(sourcePath, 'hd13');
       mustCleanSource = true;
+      await fsp.writeFile(sourcePath, media.buffer);
     } else {
       throw new Error('Invalid media passed to deliverVideoHd13');
     }
@@ -317,7 +320,7 @@ async function deliverVideoHd13(sock, jid, media, { caption = '', fileName = 'vi
     if (cacheKey) cached = mediaCache.getCachedMedia(cacheKey);
     if (!cached && sourcePath) {
       try {
-        const h = mediaCache.computeFileHash(sourcePath);
+        const h = await mediaCache.computeFileHashAsync(sourcePath);
         if (h) cached = mediaCache.getCachedMedia(`sha256:${h}`);
       } catch {}
     }
@@ -372,7 +375,7 @@ async function deliverVideoHd13(sock, jid, media, { caption = '', fileName = 'vi
     if (sent?.key?.id) {
       if (cacheKey) try { mediaCache.recordSentMedia(cacheKey, sent); } catch {}
       try {
-        const ph = mediaCache.computeFileHash(finalPath);
+        const ph = await mediaCache.computeFileHashAsync(finalPath);
         if (ph) mediaCache.recordSentMedia(`sha256:${ph}`, sent);
       } catch {}
     }
@@ -382,8 +385,9 @@ async function deliverVideoHd13(sock, jid, media, { caption = '', fileName = 'vi
     if (encoded && !encoded.untouched && !encoded.fallback && typeof encoded.cleanup === 'function') {
       try { await encoded.cleanup(); } catch {}
     }
+    if (releaseSource) releaseSource();
     if (mustCleanSource && sourcePath) {
-      try { await fsp.unlink(sourcePath); } catch {}
+      try { await require('./lib/tempDir.cjs').removeOwnedTemp(sourcePath, { opId: 'hd13' }); } catch {}
     }
   }
 }
