@@ -15,11 +15,19 @@ const FILE = Buffer.alloc(3 * 1024 * 1024, 7);
 let server, base;
 const apiCalls = [];
 let apiRoutes = {};
+// Free sites (thenkiri.com, net9ja.tv, downloadwella, dldownload). Unset routes answer 404,
+// so tests without free routes exercise the David Cyril fallback.
+const freeCalls = [];
+let freeRoutes = {};
 
 test.before(async () => {
   server = http.createServer((req, res) => {
     if (req.url.startsWith('/file')) {
       res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': FILE.length, 'content-disposition': 'attachment; filename="Some.Movie.2024.(TheNkiri.com).mkv"' });
+      return res.end(FILE);
+    }
+    if (req.url.startsWith('/d/')) {
+      res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': FILE.length });
       return res.end(FILE);
     }
     if (req.url === '/dead') { res.writeHead(200, { 'content-type': 'text/html' }); return res.end('<html>gone</html>'); }
@@ -45,6 +53,13 @@ test.before(async () => {
       const fn = apiRoutes[p.pathname];
       const out = fn ? fn(p.searchParams) : { status: 404, body: { success: false, error: 'not found' } };
       return new Response(JSON.stringify(out.body), { status: out.status || 200, headers: { 'content-type': 'application/json' } });
+    }
+    if (/^https:\/\/(thenkiri\.com|www\.net9ja\.tv|downloadwella\.com|dldownload\.com\.ng)\//.test(u)) {
+      const p = new URL(u);
+      freeCalls.push({ at: p.hostname + p.pathname, method: opts?.method || 'GET', body: opts?.body, q: Object.fromEntries(p.searchParams) });
+      const fn = freeRoutes[p.hostname + p.pathname];
+      const out = fn ? fn(p, opts || {}) : { status: 404, body: 'not here' };
+      return new Response(typeof out.body === 'string' ? out.body : JSON.stringify(out.body), { status: out.status || 200, headers: out.headers || {} });
     }
     u = u.replace('https://wildshare.net', base + '/ws');
     return realFetch(u, opts);
@@ -289,4 +304,97 @@ test('movie server hiccup (500) is retried once', async () => {
   await I.makeCommand(p2, 'nkiri')(fakeSock(), msg('x'), ['avatar']);
   assert.strictEqual(calls, 2);
   assert.strictEqual(p2.replies[0], '❌ Movie server timed out. Try again later.');
+});
+
+/* ── free sources are primary, David Cyril only falls back ─────────────── */
+const wpPost = (title, link, html, img) => ({ title: { rendered: title }, link, content: { rendered: html }, _embedded: img ? { 'wp:featuredmedia': [{ source_url: img }] } : {} });
+
+test('nkiri uses the free thenkiri.com search + free Downloadwella, no paid API call', async () => {
+  apiCalls.length = 0; freeCalls.length = 0; apiRoutes = {};
+  const dwPage = 'downloadwella.com/abcd1234efgh/Gladiator.2000.(THENKIRI.COM).mkv.html';
+  freeRoutes = {
+    'thenkiri.com/wp-json/wp/v2/posts': () => ({ headers: { 'content-type': 'application/json' }, body: [
+      wpPost('Dead-End Job S01 (Complete) | Korean Drama', 'https://thenkiri.com/dead-end', '<a href="https://downloadwella.com/zzzz1111yyyy/Dead.End.S01E01.mkv.html">x</a>'),
+      wpPost('Upcoming: Gladiator III | Download Hollywood Movie', 'https://thenkiri.com/up', '<a href="https://downloadwella.com/qqqq2222wwww/G3.mkv.html">x</a>'),
+      wpPost('Gladiator (2000) | Download Hollywood Movie', 'https://thenkiri.com/gladiator', '<a href="https://' + dwPage + '">Download</a><a href="https://thenkiri.com/how-to-download/">help</a>', base + '/nope.webp')
+    ] }),
+    [dwPage.replace(/^downloadwella\.com/, 'downloadwella.com')]: (p, o) => (o.method === 'POST'
+      ? { status: 302, headers: { location: base + '/d/tok/Gladiator.2000.(THENKIRI.COM).mkv', 'content-type': 'text/html' }, body: '' }
+      : { headers: { 'content-type': 'text/html', 'set-cookie': 'xfss=1; path=/' }, body: '<form name="F1" method="POST" action=""><input type="hidden" name="op" value="download2"><input type="hidden" name="id" value="abcd1234efgh"><input type="hidden" name="rand" value=""></form>' })
+  };
+  const p = P(); const sock = fakeSock();
+  await I.makeCommand(p, 'nkiri')(sock, msg('.nkiri gladiator'), ['gladiator']);
+  assert.deepStrictEqual(p.reacts, ['🌀', '✅']);
+  const cap = sock.sent[0].content.caption || sock.sent[0].content.text;
+  assert.match(cap, /\*1\.\* Gladiator \(2000\) · _Hollywood Movie_/);
+  assert.ok(!/Dead-End|Upcoming|Gladiator III/.test(cap), 'unrelated and upcoming posts are skipped');
+  assert.strictEqual(freeCalls[0].q.search, 'gladiator');
+  const p2 = P();
+  await I.handleNumberReply(p2, sock, msg('1', 'CARD1'), '1');
+  assert.deepStrictEqual(p2.reacts, ['🌀', '✅']);
+  const doc = sock.sent[1];
+  assert.strictEqual(doc.docExists, true);
+  assert.strictEqual(doc.docSize, FILE.length);
+  assert.strictEqual(doc.content.fileName, 'Gladiator.2000.mkv');
+  const post = freeCalls.find((c) => c.method === 'POST');
+  assert.match(String(post.body), /op=download2&id=abcd1234efgh/);
+  assert.strictEqual(apiCalls.length, 0, 'no David Cyril call');
+  assert.deepStrictEqual(fs.readdirSync(I.workDir()), [], 'temp cleared');
+});
+
+test('netnaija uses the free net9ja.tv search → dldownload → Wildshare, no paid API call', async () => {
+  apiCalls.length = 0; freeCalls.length = 0; apiRoutes = {}; I.resetNet9ja();
+  freeRoutes = {
+    'www.net9ja.tv/wp-json/wp/v2/posts': () => ({ headers: { 'content-type': 'application/json' }, body: [
+      wpPost('Upcoming: Naija Film 2 (2026)', 'https://www.net9ja.tv/up', '<a href="https://t.me/x">tg</a>'),
+      wpPost('Naija Film (2025)', 'https://www.net9ja.tv/naija-film-2025/', '<a href="https://t.me/net9jacomng">tg</a><a href="https://dldownload.com.ng/sdm_downloads/naija-film-2025/">DOWNLOAD</a>')
+    ] }),
+    'dldownload.com.ng/sdm_downloads/naija-film-2025/': () => ({ headers: { 'content-type': 'text/html' }, body: '<a class="sdm_download green" href="https://wildshare.net/abc">Download</a>' })
+  };
+  const p = P(); const sock = fakeSock();
+  await I.makeCommand(p, 'netnaija')(sock, msg('.netnaija naija film'), ['naija', 'film']);
+  assert.deepStrictEqual(p.reacts, ['🌀', '✅']);
+  const cap = sock.sent[0].content.caption || sock.sent[0].content.text;
+  assert.match(cap, /\*1\.\* Naija Film \(2025\)/);
+  assert.ok(!/Upcoming|Film 2/.test(cap));
+  const p2 = P();
+  await I.handleNumberReply(p2, sock, msg('1', 'CARD1'), '1');
+  assert.deepStrictEqual(p2.reacts, ['🌀', '✅']);
+  assert.strictEqual(sock.sent[1].content.fileName, 'Naija.Film.2025.mp4');
+  assert.strictEqual(sock.sent[1].docSize, FILE.length);
+  assert.strictEqual(apiCalls.length, 0, 'no David Cyril call');
+  assert.deepStrictEqual(fs.readdirSync(I.workDir()), []);
+});
+
+test('free site down → David Cyril fallback; upcoming fallback results skipped too', async () => {
+  apiCalls.length = 0; I.resetNet9ja();
+  freeRoutes = { 'thenkiri.com/wp-json/wp/v2/posts': () => ({ status: 503, body: 'down' }) };
+  apiRoutes = { '/movies/search': () => ({ body: { success: true, results: [
+    { title: 'Upcoming: Avatar 4', url: 'https://thenkiri.com/a4', downloadLinks: [] },
+    { title: 'Avatar (2009) | Download Hollywood Movie', url: 'https://thenkiri.com/avatar', downloadLinks: ['https://downloadwella.com/a/Avatar.mkv.html'] }
+  ] } }) };
+  const p = P(); const sock = fakeSock();
+  await I.makeCommand(p, 'nkiri')(sock, msg('x'), ['avatar']);
+  assert.deepStrictEqual(p.reacts, ['🌀', '✅']);
+  const cap = sock.sent[0].content.caption || sock.sent[0].content.text;
+  assert.match(cap, /\*1\.\* Avatar \(2009\)/);
+  assert.ok(!/Upcoming/.test(cap));
+  assert.strictEqual(apiCalls[0].path, '/movies/search');
+});
+
+test('free site answered with no match + fallback over quota → plain "no results"', async () => {
+  freeRoutes = { 'thenkiri.com/wp-json/wp/v2/posts': () => ({ headers: { 'content-type': 'application/json' }, body: [wpPost('Other Show | TV Series', 'https://thenkiri.com/o', '<a href="https://downloadwella.com/zzzz1111yyyy/O.mkv.html">x</a>')] }) };
+  apiRoutes = { '/movies/search': () => ({ status: 429, body: { success: false, error: 'Rate limit exceeded' } }) };
+  const p = P();
+  await I.makeCommand(p, 'nkiri')(fakeSock(), msg('x'), ['zzzz']);
+  assert.strictEqual(p.replies[0], '❌ No results for "zzzz" on Nkiri.');
+  freeRoutes = {};
+});
+
+test('title ranking helpers', () => {
+  assert.strictEqual(I.matchScore('Squid Game S02 (Complete)', 'squid game'), 1);
+  assert.strictEqual(I.matchScore('Dead-End Job S01', 'squid game'), 0);
+  assert.strictEqual(I.isUpcoming('Upcoming: Zootopia 2 (2025)'), true);
+  assert.strictEqual(I.isUpcoming('Venom (2018)'), false);
+  assert.deepStrictEqual(I.hosterLinks('<a href="https://t.me/x"></a><a href="https://wildshare.net/a1">x</a><a href="https://dldownload.com.ng/sdm_downloads/y/">y</a>'), ['https://wildshare.net/a1', 'https://dldownload.com.ng/sdm_downloads/y/']);
 });

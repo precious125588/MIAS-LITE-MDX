@@ -1,6 +1,9 @@
 'use strict';
 /* ══════════════════════════════════════════════════════════════════════════
-   movie-dl.cjs — .nkiri and .netnaija movie commands (David Cyril API)
+   movie-dl.cjs — .nkiri and .netnaija movie commands
+   Free sources first: thenkiri.com and net9ja.tv WordPress search APIs,
+   free Downloadwella / dldownload / Wildshare link resolving. The David
+   Cyril API is only the fallback when a free source fails or finds nothing.
    ──────────────────────────────────────────────────────────────────────────
    .nkiri <title>      → image card with numbered results (quote it with a
    .netnaija <title>     number to download). Series ask for the episode.
@@ -191,7 +194,146 @@ function normResult(r, source) {
 
 const _net9jaDead = { until: 0 };
 
+/* ── free sources (no key, no quota) ───────────────────────────────────── */
+const FREE_SITES = { nkiri: 'https://thenkiri.com', net9ja: 'https://www.net9ja.tv' };
+// Links the bot can turn into a file without any paid API.
+const HOSTER_RE = /^https?:\/\/(?:www\.)?(?:downloadwella\.com\/[a-z0-9]{8,}\/|wildshare\.net\/|dldownload\.com\.ng\/sdm_downloads\/)/i;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/* GET/POST with one retry on network errors and 5xx/429. Returns the
+   Response (maybe not ok) or null when the site never answered. */
+async function freeGet(url, opts = {}) {
+  for (let i = 0; i < 2; i++) {
+    let res = null;
+    try {
+      res = await _fetch(url, {
+        method: opts.method || 'GET', body: opts.body,
+        headers: { 'User-Agent': UA, ...(opts.headers || {}) },
+        redirect: opts.redirect || 'follow', signal: AbortSignal.timeout(opts.timeout || 25000)
+      });
+    } catch {}
+    if (res && (res.ok || (res.status < 500 && res.status !== 429))) return res;
+    if (i === 0) await sleep(1200);
+    else return res;
+  }
+  return null;
+}
+
+function hosterLinks(html) {
+  const out = [];
+  for (const m of String(html || '').matchAll(/href=["']([^"']+)["']/gi)) {
+    const l = m[1].replace(/&amp;|&#038;/g, '&').trim();
+    if (HOSTER_RE.test(l) && !out.includes(l)) out.push(l);
+  }
+  return out;
+}
+
+function words(s) {
+  return cleanTitle(s).toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '')
+    .replace(/&/g, ' and ').replace(/[^a-z0-9]+/g, ' ').trim().split(' ').filter(Boolean);
+}
+// Share of the searched words found in the title (1 = every word).
+function matchScore(title, q) {
+  const tw = words(title);
+  const qw = words(q).filter((w) => w.length > 1 || /\d/.test(w));
+  if (!qw.length) return 1;
+  return qw.filter((w) => tw.includes(w)).length / qw.length;
+}
+/* Site search also matches post text, so keep only real title matches,
+   skip "Upcoming:" teasers and posts without a usable download link. */
+// "Upcoming: X" / "X [Upcoming]" posts are teasers with nothing to download.
+const isUpcoming = (t) => /\bupcoming\b/i.test(String(t || ''));
+function rankResults(list, q) {
+  const ok = list.filter((r) => r.links.length && !isUpcoming(r.title)).map((r) => ({ r, s: matchScore(r.title, q) }));
+  const full = ok.filter((x) => x.s === 1);
+  const pick = full.length ? full : ok.filter((x) => x.s >= 0.5).sort((a, b) => b.s - a.s);
+  return pick.map((x) => x.r).slice(0, MAX_RESULTS);
+}
+
+/* WordPress REST search: /wp-json/wp/v2/posts?search=… (free, keyless).
+   Returns null when the site is down, [] when it answered with nothing. */
+async function wpSearch(site, q) {
+  const u = FREE_SITES[site] + '/wp-json/wp/v2/posts?search=' + encodeURIComponent(q) +
+    '&per_page=20&_embed=wp:featuredmedia&_fields=title,link,content,_links,_embedded';
+  const res = await freeGet(u, { headers: { Accept: 'application/json' } });
+  if (!res || !res.ok) return null;
+  let list;
+  try { list = await res.json(); } catch { return null; }
+  if (!Array.isArray(list)) return null;
+  const source = site === 'nkiri' ? 'nkiri' : 'netnaija';
+  return list.map((p) => {
+    const raw = String(p?.title?.rendered || '');
+    const suffix = (raw.match(/\|\s*([^|]+)$/) || [])[1] || '';
+    const cat = suffix.replace(/&#\d+;|&amp;/g, ' ').replace(/\bdownloads?\b/ig, ' ').replace(/\s+/g, ' ').trim();
+    const media = p?._embedded?.['wp:featuredmedia']?.[0];
+    return {
+      source,
+      title: cleanTitle(raw.replace(/\s*\|[^|]*$/, '')) || cleanTitle(raw) || 'Untitled',
+      url: p?.link || '',
+      thumb: media?.source_url || '',
+      category: cat ? cat.replace(/\b\w/g, (c) => c.toUpperCase()) : '',
+      links: hosterLinks(p?.content?.rendered),
+      via: site
+    };
+  });
+}
+
+async function freePageLinks(url) {
+  const res = await freeGet(url);
+  if (!res || !res.ok) return [];
+  return hosterLinks(await res.text().catch(() => ''));
+}
+
+/* Downloadwella free flow: page → POST its download form → direct file link. */
+function dwDirect(html) {
+  const m = String(html || '').match(/https?:\/\/[a-z0-9.-]*downloadwella\.com\/d\/[^"'\s<>]+/i);
+  return m ? m[0].replace(/&amp;/g, '&') : null;
+}
+async function freeDownloadwella(page) {
+  const jar = new Map();
+  const r1 = await freeGet(page);
+  if (!r1 || !r1.ok) return null;
+  const cookie = cookieHeader(r1, jar);
+  const html = await r1.text();
+  const first = dwDirect(html);
+  if (first) return first;
+  const form = html.match(/<form[^>]*name=["']F1["'][\s\S]*?<\/form>/i);
+  if (!form) return null;
+  const fields = new URLSearchParams();
+  for (const m of form[0].matchAll(/<input[^>]*>/gi)) {
+    const n = (m[0].match(/name=["']([^"']+)["']/i) || [])[1];
+    if (n) fields.set(n, (m[0].match(/value=["']([^"']*)["']/i) || [])[1] || '');
+  }
+  if (!fields.get('op')) return null;
+  const r2 = await freeGet(page, {
+    method: 'POST', body: fields.toString(), redirect: 'manual',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded', Referer: page, Cookie: cookie }
+  });
+  if (!r2) return null;
+  const loc = r2.headers.get('location');
+  if (loc && /\/d\//.test(loc)) return new URL(loc, page).toString();
+  if (!r2.ok) return null;
+  return dwDirect(await r2.text().catch(() => ''));
+}
+
 async function searchSource(source, q) {
+  // 1) free site search
+  const free = await wpSearch(source === 'nkiri' ? 'nkiri' : 'net9ja', q).catch(() => null);
+  if (free) {
+    const list = rankResults(free, q);
+    if (list.length) return list;
+  }
+  // 2) David Cyril fallback. If the free site answered but had no match,
+  //    a fallback error just means "no results".
+  try {
+    return (await searchDavidCyril(source, q)).filter((r) => !isUpcoming(r.title));
+  } catch (e) {
+    if (free) return [];
+    throw e;
+  }
+}
+
+async function searchDavidCyril(source, q) {
   if (source === 'nkiri') {
     const body = await api('/movies/search', { q, limit: MAX_RESULTS });
     return pickList(body).map((r) => normResult(r, 'nkiri')).filter((r) => r.url || r.links.length);
@@ -215,8 +357,14 @@ async function searchSource(source, q) {
    [{ name, hoster }] where hoster is a downloadwella / wildshare / direct URL. */
 async function resolvePage(url, via) {
   const h = hostOf(url);
-  if (/downloadwella\.com$/.test(h) || /wildshare\.net$/.test(h)) return [{ name: fileNameFromUrl(url), hoster: url }];
+  if (/downloadwella\.com$/.test(h) || /wildshare\.net$/.test(h) || HOSTER_RE.test(url)) return [{ name: fileNameFromUrl(url), hoster: url }];
+  const freeEntries = async () => {
+    const links = await freePageLinks(url).catch(() => []);
+    return links.map((l) => ({ name: fileNameFromUrl(l), hoster: l }));
+  };
   if (/(^|\.)(the)?nkiri\.com$/.test(h)) {
+    const fe = await freeEntries();
+    if (fe.length) return fe;
     const body = await api('/movies/info', { url });
     const res = body.result || body.data || body;
     let links = res.downloadLinks || res.download_links || res.links || res.downloads || [];
@@ -232,9 +380,11 @@ async function resolvePage(url, via) {
     return [{ name: r.title || '', hoster: r.download_url }];
   }
   if (/net9ja\.|netnaija\./.test(h) || via === 'net9ja') {
+    const fe = await freeEntries();
+    if (fe.length) return fe;
     const body = await api('/movies/net9ja/info', { url });
     const r = body.result || body.data || body;
-    let links = r.download_url || r.downloadUrl || r.download_link || r.downloadLinks || r.links || [];
+    let links = r.download_url || r.downloadUrl || r.download_link || r.downloadLinks || r.links || r.download?.url || r.download?.page || [];
     if (!Array.isArray(links)) links = [links];
     links = links.map((l) => (typeof l === 'string' ? l : l?.url || l?.link)).filter(isUrl);
     if (!links.length) throw uerr('❌ No download link on that NetNaija page.');
@@ -254,7 +404,14 @@ function cookieHeader(res, jar) {
 /* Hoster link → direct file URL (+ known name/size when the hoster tells us). */
 async function directLink(hoster) {
   const h = hostOf(hoster);
+  if (/dldownload\.com\.ng$/.test(h) && /\/sdm_downloads\//.test(hoster)) {
+    const next = (await freePageLinks(hoster).catch(() => [])).find((l) => !/dldownload\.com\.ng/i.test(l));
+    if (!next) throw uerr('❌ That file was removed from the host. Try another result.');
+    return directLink(next);
+  }
   if (/downloadwella\.com$/.test(h) && /\.html?$/i.test(new URL(hoster).pathname)) {
+    const free = await freeDownloadwella(hoster).catch(() => null);
+    if (free) return { url: free, name: fileNameFromUrl(free), size: 0, headers: { Referer: hoster } };
     const body = await api('/nkiri/download', { url: hoster });
     if (!isUrl(body.download_url)) throw uerr('❌ Could not get the file link. Try another result.');
     return { url: body.download_url, name: body.filename || '', size: Number(body.bytes) || 0, headers: {} };
@@ -610,6 +767,7 @@ module.exports = {
     api, searchSource, resolvePage, directLink, downloadToDisk, deliver, handleNumberReply, makeCommand,
     buildCaption, buildFilesCaption, cleanTitle, episodeLabel, safeFileName, mimeFor, fileNameFromUrl,
     CARDS, hasPending, quotedId, UserError, MAX_BYTES, API_KEY, ACTIVE, sweepTemp, hasRoomFor, workDir,
+    wpSearch, rankResults, isUpcoming, matchScore, hosterLinks, freeDownloadwella,
     setFetch(f) { _fetch = f; }, resetNet9ja() { _net9jaDead.until = 0; }
   }
 };
