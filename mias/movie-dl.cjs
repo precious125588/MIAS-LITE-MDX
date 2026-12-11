@@ -1,9 +1,11 @@
 'use strict';
 /* ══════════════════════════════════════════════════════════════════════════
-   movie-dl.cjs — .nkiri and .netnaija movie commands
+   movie-dl.cjs — .nkiri, .netnaija, .naijaprey and .9jarocks movie commands
    Free sources first: thenkiri.com and net9ja.tv WordPress search APIs,
    free Downloadwella / dldownload / Wildshare link resolving. The David
    Cyril API is only the fallback when a free source fails or finds nothing.
+   .naijaprey / .9jarocks: WordPress /wp/v2/search (+ mirror, RSS feeds),
+   np-downloader → Wildshare and loadedfiles.net link resolving, free.
    ──────────────────────────────────────────────────────────────────────────
    .nkiri <title>      → image card with numbered results (quote it with a
    .netnaija <title>     number to download). Series ask for the episode.
@@ -33,7 +35,7 @@ const MAX_RESULTS = 10;
 const NET9JA_DEAD_MS = 30 * 60 * 1000;          // skip an empty Net9ja for a while (saves quota)
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
 
-const SOURCES = { nkiri: 'Nkiri', netnaija: 'NetNaija' };
+const SOURCES = { nkiri: 'Nkiri', netnaija: 'NetNaija', naijaprey: 'NaijaPrey', '9jarocks': '9jaRocks' };
 const DISK_MARGIN = 100 * 1024 * 1024;          // keep 100 MB free on top of the file
 const SEND_GUARD_MS = UPLOAD_TIMEOUT_MS + 5 * 60 * 1000; // stop waiting on a send that never returns
 const ENC_STALE_MS = 2 * 60 * 60 * 1000;        // WhatsApp's encrypted copies older than this are leftovers
@@ -110,6 +112,7 @@ function prettyFileName(n) {
     .replace(/\.html?$/i, '')
     .replace(/[.\s_-]*[(\[]?(downloaded[.\s_-]*from[.\s_-]*)?(the)?nkiri\.com[)\]]?/ig, '')
     .replace(/[.\s_-]*\[?naijaprey\.(com|tv)_?\]?/ig, '')
+    .replace(/[.\s_-]*\[?9jarocks\.(com|net)_?\]?/ig, '')
     .replace(/\.{2,}/g, '.').replace(/\s{2,}/g, ' ').replace(/^[.\s_-]+/, '').trim();
 }
 function safeFileName(n, fallbackExt) {
@@ -197,7 +200,7 @@ const _net9jaDead = { until: 0 };
 /* ── free sources (no key, no quota) ───────────────────────────────────── */
 const FREE_SITES = { nkiri: 'https://thenkiri.com', net9ja: 'https://www.net9ja.tv' };
 // Links the bot can turn into a file without any paid API.
-const HOSTER_RE = /^https?:\/\/(?:www\.)?(?:downloadwella\.com\/[a-z0-9]{8,}\/|wildshare\.net\/|dldownload\.com\.ng\/sdm_downloads\/)/i;
+const HOSTER_RE = /^https?:\/\/(?:www\.)?(?:downloadwella\.com\/[a-z0-9]{8,}\/|wildshare\.net\/|dldownload\.com\.ng\/sdm_downloads\/|vdl\.np-downloader\.com\/sdm_downloads\/|loadedfiles\.net\/[a-z0-9]{12,})/i;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /* GET/POST with one retry on network errors and 5xx/429. Returns the
@@ -316,7 +319,227 @@ async function freeDownloadwella(page) {
   return dwDirect(await r2.text().catch(() => ''));
 }
 
+/* ── NaijaPrey / 9jaRocks (free WordPress sites) ───────────────────────────
+   Search order per source, stopping at the first one that answers:
+   /wp/v2/search (best title accuracy) → posts?search (NaijaPrey only;
+   switched off on 9jaRocks) → search RSS feed → ?s= RSS feed, then the
+   same on the mirror. The full post (download links + poster) comes from
+   posts?include (NaijaPrey) or posts/<id> (9jaRocks, where the posts list
+   route is off). David Cyril is the fallback when every free route fails. */
+const WP_SITES = {
+  naijaprey: { bases: ['https://www.naijaprey.tv'], postsList: true },
+  '9jarocks': { bases: ['https://www.9jarocks.net', 'https://www.my9jarocks.bz'], postsList: false }
+};
+const POST_FIELDS = 'id,title,link,content,_links,_embedded';
+
+function decodeEntities(s) {
+  return String(s || '')
+    .replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n)))
+    .replace(/&#x([0-9a-f]+);/gi, (_, n) => String.fromCodePoint(parseInt(n, 16)))
+    .replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+    .replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&');
+}
+function stripTags(s) { return decodeEntities(String(s || '').replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim(); }
+
+/* Download links of a post with a readable name for the episode card:
+   the file name when the link has one, else the button text ("Episode 1"),
+   else the label just above the button (9jaRocks: <em>EPISODE 1</em>). */
+function hosterEntries(html) {
+  const s = String(html || '');
+  const out = [];
+  const seen = new Set();
+  for (const m of s.matchAll(/<a\b[^>]*?href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi)) {
+    const l = decodeEntities(m[1]).trim();
+    if (!HOSTER_RE.test(l) || seen.has(l)) continue;
+    seen.add(l);
+    const text = stripTags(m[2]);
+    // "DOWNLOAD VIDEO 540p" → "540p"; "[SERVER 1]" / "DOWNLOAD" say nothing.
+    const short = text.replace(/^\[?\s*d[o0]wnl[o0]ad\s*(video|movie|file|now|episode)?\s*:?\s*/i, '').replace(/[\[\]]/g, '').trim();
+    const generic = !short || /^(server|mirror|link|click here|here)\b/i.test(short) || /^\d+$/.test(short);
+    let label = generic ? '' : short;
+    if (!label) {
+      const before = s.slice(Math.max(0, m.index - 400), m.index);
+      const tags = [...before.matchAll(/<(em|strong|b|h[1-6])\b[^>]*>([\s\S]*?)<\/\1>/gi)];
+      const prev = tags.length ? stripTags(tags[tags.length - 1][2]) : '';
+      label = prev && !/^d[o0]wnl[o0]ad links?$/i.test(prev) ? prev : (short || text);
+    }
+    const fname = fileNameFromUrl(l);
+    out.push({ name: /\.[a-z0-9]{2,4}$/i.test(fname) ? fname : (label || fname), hoster: l });
+  }
+  return out;
+}
+function firstImg(html) {
+  const m = String(html || '').match(/<img\b[^>]*?src=["'](https?:\/\/[^"']+)["']/i);
+  return m ? decodeEntities(m[1]) : '';
+}
+function wpPost(p, source, base) {
+  const content = p?.content?.rendered || '';
+  const entries = hosterEntries(content);
+  const media = p?._embedded?.['wp:featuredmedia']?.[0];
+  return {
+    source,
+    title: cleanTitle(decodeEntities(p?.title?.rendered || p?.title || '')) || 'Untitled',
+    url: p?.link || p?.url || '',
+    thumb: media?.source_url || p?.jetpack_featured_media_url || firstImg(content),
+    category: '',
+    links: entries.map((e) => e.hoster),
+    entries,
+    via: source,
+    site: base
+  };
+}
+async function getJson(url) {
+  const res = await freeGet(url, { headers: { Accept: 'application/json' } });
+  if (!res || !res.ok) return null;
+  try { return await res.json(); } catch { return null; }
+}
+// Title-only filter used before fetching full posts (saves requests).
+function preRank(list, q) {
+  const ok = list.filter((r) => !isUpcoming(r.title)).map((r) => ({ r, s: matchScore(r.title, q) }));
+  const full = ok.filter((x) => x.s === 1);
+  const pick = full.length ? full : ok.filter((x) => x.s >= 0.5).sort((a, b) => b.s - a.s);
+  return pick.map((x) => x.r);
+}
+
+/* /wp/v2/search → full posts. null = route failed, [] = no match. */
+async function wpSearchRoute(source, base, q) {
+  const hits = await getJson(base + '/wp-json/wp/v2/search?search=' + encodeURIComponent(q) + '&per_page=20&type=post');
+  if (!Array.isArray(hits)) return null;
+  const cands = preRank(hits.filter((h) => h && h.id && (!h.type || h.type === 'post'))
+    .map((h) => ({ id: h.id, title: cleanTitle(decodeEntities(h.title || '')), url: h.url || '' })), q).slice(0, MAX_RESULTS + 4);
+  if (!cands.length) return [];
+  let posts = null;
+  if (WP_SITES[source].postsList) {
+    const list = await getJson(base + '/wp-json/wp/v2/posts?include=' + cands.map((c) => c.id).join(',') +
+      '&per_page=' + cands.length + '&_embed=wp:featuredmedia&_fields=' + POST_FIELDS);
+    if (Array.isArray(list)) posts = list;
+  }
+  if (!posts) {
+    posts = (await Promise.all(cands.map((c) => getJson(base + '/wp-json/wp/v2/posts/' + c.id +
+      '?_embed=wp:featuredmedia&_fields=' + POST_FIELDS).catch(() => null)))).filter((p) => p && p.id);
+  }
+  if (!posts.length) return null; // search worked but posts did not: let the RSS feed try
+  const byId = new Map(posts.map((p) => [p.id, p]));
+  return cands.filter((c) => byId.has(c.id)).map((c) => wpPost(byId.get(c.id), source, base));
+}
+/* /wp/v2/posts?search= (NaijaPrey). null = route failed. */
+async function wpPostsRoute(source, base, q) {
+  const list = await getJson(base + '/wp-json/wp/v2/posts?search=' + encodeURIComponent(q) +
+    '&per_page=20&_embed=wp:featuredmedia&_fields=' + POST_FIELDS);
+  if (!Array.isArray(list)) return null;
+  return list.map((p) => wpPost(p, source, base));
+}
+/* Search RSS feeds carry the full post HTML in <content:encoded>. */
+function parseRss(xml, source, base) {
+  const items = [];
+  for (const m of String(xml || '').matchAll(/<item>([\s\S]*?)<\/item>/gi)) {
+    const it = m[1];
+    const tag = (n) => {
+      const t = it.match(new RegExp('<' + n + '>([\\s\\S]*?)<\\/' + n + '>', 'i'));
+      return t ? t[1].replace(/^\s*<!\[CDATA\[/, '').replace(/\]\]>\s*$/, '') : '';
+    };
+    const content = tag('content:encoded') || tag('description');
+    items.push(wpPost({ title: { rendered: tag('title') }, link: decodeEntities(tag('link')).trim(), content: { rendered: content } }, source, base));
+  }
+  return items;
+}
+async function rssRoute(source, base, q) {
+  for (const u of [base + '/search/' + encodeURIComponent(q) + '/feed/rss2/', base + '/?s=' + encodeURIComponent(q) + '&feed=rss2']) {
+    const res = await freeGet(u, { headers: { Accept: 'application/rss+xml, application/xml, text/xml' } });
+    if (!res || !res.ok) continue;
+    const xml = await res.text().catch(() => '');
+    if (!/<rss[\s>]/i.test(xml)) continue;
+    return parseRss(xml, source, base);
+  }
+  return null;
+}
+/* Free search for NaijaPrey / 9jaRocks. null = every route failed. */
+async function wpSiteSearch(source, q) {
+  const cfg = WP_SITES[source];
+  for (const base of cfg.bases) {
+    const routes = [wpSearchRoute];
+    if (cfg.postsList) routes.push(wpPostsRoute);
+    routes.push(rssRoute);
+    for (const route of routes) {
+      const list = await route(source, base, q).catch(() => null);
+      if (list) return list;
+    }
+  }
+  return null;
+}
+async function freePageEntries(url) {
+  const res = await freeGet(url);
+  if (!res || !res.ok) return [];
+  return hosterEntries(await res.text().catch(() => ''));
+}
+
+/* loadedfiles.net (same "nova" file-host script as Wildshare): page →
+   "Proceed" ?pt= link → page whose Alpine button holds link:'…?pt=…' (the
+   20 s countdown is only in the browser) → 302 to the file. Cookies and
+   Referer are kept the whole way; every ?pt= token works once. */
+function novaNext(html, base) {
+  const host = hostOf(base);
+  const js = String(html).match(/\blink:\s*'([^']+)'/);
+  if (js) {
+    try { return new URL(JSON.parse('"' + js[1].replace(/"/g, '\\"') + '"'), base).toString(); } catch {}
+  }
+  const wl = String(html).match(/window\.location(?:\.href)?\s*=\s*'([^']*\?pt=[^']+)'/);
+  if (wl) return new URL(wl[1].replace(/&amp;/g, '&'), base).toString();
+  for (const m of String(html).matchAll(/href=["']([^"']*\?pt=[^"']+)["']/gi)) {
+    const next = new URL(m[1].replace(/&amp;/g, '&'), base).toString();
+    if (hostOf(next) === host) return next;
+  }
+  return null;
+}
+async function novaDirect(hoster) {
+  const jar = new Map();
+  let url = hoster;
+  let referer = hoster;
+  let name = '';
+  for (let hop = 0; hop < 6; hop++) {
+    const r = await _fetch(url, {
+      headers: { 'User-Agent': UA, Referer: referer, Cookie: [...jar.values()].join('; ') },
+      redirect: 'manual', signal: AbortSignal.timeout(45000)
+    }).catch(() => null);
+    if (!r) throw uerr('❌ File host is not responding. Try again later.');
+    cookieHeader(r, jar);
+    const loc = r.headers.get('location');
+    if (r.status >= 300 && r.status < 400 && loc) {
+      const next = new URL(loc, url).toString();
+      if (hostOf(next) === hostOf(hoster) && !/download_token=/i.test(next)) { referer = url; url = next; continue; }
+      return { url: next, name, size: 0, headers: { Referer: hoster } };
+    }
+    if (r.status === 404 || r.status === 410) throw uerr('❌ That file was removed from the host. Try another result.');
+    if (!r.ok) throw uerr('❌ File host refused the download. Try again later.');
+    if (!/text\/html/i.test(String(r.headers.get('content-type') || ''))) {
+      try { await r.body?.cancel(); } catch {}
+      return { url, name, size: 0, headers: { Referer: hoster } };
+    }
+    const html = await r.text();
+    const nameM = html.match(/class="nv-dl__name">([^<]+)</);
+    if (nameM && !name) name = decodeEntities(nameM[1]).trim();
+    const next = novaNext(html, url);
+    if (!next) throw uerr('❌ That file was removed from the host. Try another result.');
+    referer = url;
+    url = next;
+  }
+  throw uerr('❌ File host refused the download. Try again later.');
+}
+
 async function searchSource(source, q) {
+  if (WP_SITES[source]) {
+    const free = await wpSiteSearch(source, q).catch(() => null);
+    if (free) {
+      const list = rankResults(free, q);
+      if (list.length) return list;
+    }
+    try {
+      return (await searchDavidCyril(source, q)).filter((r) => !isUpcoming(r.title));
+    } catch (e) {
+      if (free) return [];
+      throw e;
+    }
+  }
   // 1) free site search
   const free = await wpSearch(source === 'nkiri' ? 'nkiri' : 'net9ja', q).catch(() => null);
   if (free) {
@@ -334,6 +557,12 @@ async function searchSource(source, q) {
 }
 
 async function searchDavidCyril(source, q) {
+  // NaijaPrey has its own David Cyril route. David Cyril has no 9jaRocks
+  // route, so 9jaRocks falls back to the same NaijaPrey search.
+  if (source === 'naijaprey' || source === '9jarocks') {
+    const body = await api('/naijaprey/search', { q, limit: MAX_RESULTS });
+    return pickList(body).map((r) => ({ ...normResult(r, source), via: 'naijaprey' })).filter((r) => r.url);
+  }
   if (source === 'nkiri') {
     const body = await api('/movies/search', { q, limit: MAX_RESULTS });
     return pickList(body).map((r) => normResult(r, 'nkiri')).filter((r) => r.url || r.links.length);
@@ -373,7 +602,14 @@ async function resolvePage(url, via) {
     if (!links.length) throw uerr('❌ No download links on that Nkiri page.');
     return links.map((l) => ({ name: fileNameFromUrl(l), hoster: l }));
   }
+  if (/(^|\.)(my)?9jarocks\./.test(h)) {
+    const fe = await freePageEntries(url).catch(() => []);
+    if (!fe.length) throw uerr('❌ No download links on that 9jaRocks page.');
+    return fe;
+  }
   if (/naijaprey\./.test(h) || via === 'naijaprey') {
+    const fe = /naijaprey\./.test(h) ? await freePageEntries(url).catch(() => []) : [];
+    if (fe.length) return fe;
     const body = await api('/naijaprey/info', { url });
     const r = body.result || body;
     if (!isUrl(r.download_url)) throw uerr('❌ No download link on that page.');
@@ -404,8 +640,9 @@ function cookieHeader(res, jar) {
 /* Hoster link → direct file URL (+ known name/size when the hoster tells us). */
 async function directLink(hoster) {
   const h = hostOf(hoster);
-  if (/dldownload\.com\.ng$/.test(h) && /\/sdm_downloads\//.test(hoster)) {
-    const next = (await freePageLinks(hoster).catch(() => [])).find((l) => !/dldownload\.com\.ng/i.test(l));
+  if (/loadedfiles\.net$/.test(h)) return novaDirect(hoster);
+  if (/(dldownload\.com\.ng|np-downloader\.com)$/.test(h) && /\/sdm_downloads\//.test(hoster)) {
+    const next = (await freePageLinks(hoster).catch(() => [])).find((l) => !/dldownload\.com\.ng|np-downloader\.com/i.test(l));
     if (!next) throw uerr('❌ That file was removed from the host. Try another result.');
     return directLink(next);
   }
@@ -721,7 +958,9 @@ async function handleNumberReply(P, sock, msg, body) {
       await react(P, sock, msg, '✅');
       return true;
     }
-    const entries = item.links && item.links.length
+    const entries = item.entries && item.entries.length
+      ? item.entries
+      : item.links && item.links.length
       ? item.links.map((l) => ({ name: fileNameFromUrl(l), hoster: l }))
       : await resolvePage(item.url, item.via);
     await runEntries(P, sock, msg, card.source, item.title, entries);
@@ -737,6 +976,8 @@ function install(P) {
   sweepTemp(); // nothing is downloading at boot: clear files a crash or restart left behind
   P.cmd(['nkiri'], { desc: 'Search & download movies/series from Nkiri', category: 'DOWNLOAD' }, makeCommand(P, 'nkiri'));
   P.cmd(['netnaija'], { desc: 'Search & download movies from NetNaija', category: 'DOWNLOAD' }, makeCommand(P, 'netnaija'));
+  P.cmd(['naijaprey'], { desc: 'Search & download movies/series from NaijaPrey', category: 'DOWNLOAD' }, makeCommand(P, 'naijaprey'));
+  P.cmd(['9jarocks', '9jarock'], { desc: 'Search & download movies/series from 9jaRocks', category: 'DOWNLOAD' }, makeCommand(P, '9jarocks'));
 
   // Number replies: run before the other pickers / settings consumer.
   const prev = globalThis.__miasHandleBareNumberReply;
@@ -757,7 +998,7 @@ function install(P) {
     set(k, v) { try { if (prevPP && typeof prevPP.set === 'function') prevPP.set(k, v); } catch {} return this; },
     delete(k) { try { return prevPP && typeof prevPP.delete === 'function' ? prevPP.delete(k) : false; } catch { return false; } }
   };
-  return { nkiri: true, netnaija: true };
+  return { nkiri: true, netnaija: true, naijaprey: true, '9jarocks': true };
 }
 
 module.exports = {
@@ -768,6 +1009,7 @@ module.exports = {
     buildCaption, buildFilesCaption, cleanTitle, episodeLabel, safeFileName, mimeFor, fileNameFromUrl,
     CARDS, hasPending, quotedId, UserError, MAX_BYTES, API_KEY, ACTIVE, sweepTemp, hasRoomFor, workDir,
     wpSearch, rankResults, isUpcoming, matchScore, hosterLinks, freeDownloadwella,
+    wpSiteSearch, hosterEntries, novaDirect, novaNext, parseRss, WP_SITES, SOURCES,
     setFetch(f) { _fetch = f; }, resetNet9ja() { _net9jaDead.until = 0; }
   }
 };

@@ -54,7 +54,7 @@ test.before(async () => {
       const out = fn ? fn(p.searchParams) : { status: 404, body: { success: false, error: 'not found' } };
       return new Response(JSON.stringify(out.body), { status: out.status || 200, headers: { 'content-type': 'application/json' } });
     }
-    if (/^https:\/\/(thenkiri\.com|www\.net9ja\.tv|downloadwella\.com|dldownload\.com\.ng)\//.test(u)) {
+    if (/^https:\/\/(thenkiri\.com|www\.net9ja\.tv|downloadwella\.com|dldownload\.com\.ng|(www\.)?naijaprey\.tv|www\.9jarocks\.net|www\.my9jarocks\.bz|loadedfiles\.net|vdl\.np-downloader\.com)\//.test(u)) {
       const p = new URL(u);
       freeCalls.push({ at: p.hostname + p.pathname, method: opts?.method || 'GET', body: opts?.body, q: Object.fromEntries(p.searchParams) });
       const fn = freeRoutes[p.hostname + p.pathname];
@@ -231,7 +231,7 @@ test('install registers both commands and chains the number-reply hook', async (
   globalThis.__miasHandleBareNumberReply = async (...a) => { prevCalls.push(a); return 'prev'; };
   const p = P(); p.cmd = (n) => names.push(...n);
   M.install(p);
-  assert.deepStrictEqual(names, ['nkiri', 'netnaija']);
+  assert.deepStrictEqual(names, ['nkiri', 'netnaija', 'naijaprey', '9jarocks', '9jarock']);
   const r = await globalThis.__miasHandleBareNumberReply(fakeSock(), msg('3', 'NOT_OURS'), '3');
   assert.strictEqual(r, 'prev');
   assert.strictEqual(typeof globalThis.__miasPlayPickers.get, 'function');
@@ -397,4 +397,110 @@ test('title ranking helpers', () => {
   assert.strictEqual(I.isUpcoming('Upcoming: Zootopia 2 (2025)'), true);
   assert.strictEqual(I.isUpcoming('Venom (2018)'), false);
   assert.deepStrictEqual(I.hosterLinks('<a href="https://t.me/x"></a><a href="https://wildshare.net/a1">x</a><a href="https://dldownload.com.ng/sdm_downloads/y/">y</a>'), ['https://wildshare.net/a1', 'https://dldownload.com.ng/sdm_downloads/y/']);
+});
+
+/* ── .naijaprey / .9jarocks ─────────────────────────────────────────────── */
+const json = (body) => ({ body, headers: { 'content-type': 'application/json' } });
+
+test('naijaprey: free /wp/v2/search → posts?include → np-downloader → Wildshare; upcoming skipped; no paid API call', async () => {
+  apiCalls.length = 0; freeCalls.length = 0;
+  freeRoutes = {
+    'www.naijaprey.tv/wp-json/wp/v2/search': () => json([
+      { id: 11, title: 'Upcoming: Naija Film 2', url: 'https://www.naijaprey.tv/upcoming-naija-film-2/', type: 'post' },
+      { id: 12, title: 'Naija Film (2025)', url: 'https://www.naijaprey.tv/naija-film-2025/', type: 'post' },
+      { id: 13, title: 'Batman Returns', url: 'https://www.naijaprey.tv/batman/', type: 'post' }
+    ]),
+    'www.naijaprey.tv/wp-json/wp/v2/posts': (u) => {
+      assert.strictEqual(u.searchParams.get('include'), '12');
+      return json([{ id: 12, title: { rendered: 'Naija Film (2025)' }, link: 'https://www.naijaprey.tv/naija-film-2025/',
+        content: { rendered: '<a class="se-button" href="https://vdl.np-downloader.com/sdm_downloads/download-naija-film-2025/">Download</a>' },
+        _embedded: { 'wp:featuredmedia': [{ source_url: '' }] } }]);
+    },
+    'vdl.np-downloader.com/sdm_downloads/download-naija-film-2025/': () => ({ body: '<a href="https://wildshare.net/abc">Download</a>' })
+  };
+  const p = P(); const sock = fakeSock();
+  await I.makeCommand(p, 'naijaprey')(sock, msg('.naijaprey naija film'), ['naija', 'film']);
+  assert.deepStrictEqual(p.reacts, ['🌀', '✅']);
+  const cap = sock.sent[0].content.text || sock.sent[0].content.caption;
+  assert.match(cap, /NaijaPrey\* — naija film\n\n\*1\.\* Naija Film \(2025\)\n\n↩️/);
+  const p2 = P();
+  await I.handleNumberReply(p2, sock, msg('1', 'CARD1'), '1');
+  assert.deepStrictEqual(p2.reacts, ['🌀', '✅']);
+  assert.strictEqual(sock.sent[1].content.fileName, 'Naija.Film.2025.mp4');
+  assert.strictEqual(sock.sent[1].docSize, FILE.length);
+  assert.strictEqual(apiCalls.length, 0);
+  assert.strictEqual(I.ACTIVE.size, 0);
+});
+
+test('9jarocks: /wp/v2/search → posts/<id> → series card with episode labels → loadedfiles 3-step → file', async () => {
+  apiCalls.length = 0;
+  const lf = 'https://loadedfiles.net/aaaabbbbccccdddd';
+  freeRoutes = {
+    'www.9jarocks.net/wp-json/wp/v2/search': () => json([{ id: 7, title: 'Rock Show Season 1 (Complete)', url: 'https://www.9jarocks.net/videodownload/rock-show-id7.html', type: 'post' }]),
+    'www.9jarocks.net/wp-json/wp/v2/posts/7': () => json({ id: 7, title: { rendered: 'Rock Show Season 1 (Complete)' }, link: 'https://www.9jarocks.net/videodownload/rock-show-id7.html',
+      content: { rendered: '<p><strong>DOWNLOAD LINKS</strong></p><p><em>EPISODE 1</em><br /><a href="' + lf + '">[SERVER 1]</a></p><p><em>EPISODE 2</em><br /><a href="https://loadedfiles.net/eeeeffff00001111">[SERVER 1]</a></p><a href="https://www.mirrored.to/files/X">mirror</a>' } }),
+    'loadedfiles.net/aaaabbbbccccdddd': (u, o) => {
+      const pt = u.searchParams.get('pt');
+      if (!pt) return { body: '<div class="nv-dl__name">Rock.Show.S01E01.[9jaRocks.Com].mkv</div><a href="https://hai8g.com/ad">Fast</a><a href="' + lf + '?pt=ONE">Proceed To Download Page</a>', headers: { 'content-type': 'text/html', 'set-cookie': 'fs=1; path=/' } };
+      if (!/fs=1/.test(o.headers?.Cookie || '')) return { status: 403, body: 'no cookie' };
+      if (pt === 'ONE') return { body: "<div x-data=\"{ link: 'https\\u003A\\/\\/loadedfiles.net\\/aaaabbbbccccdddd\\u003Fpt\\u003DTWO', start() {} }\"></div>", headers: { 'content-type': 'text/html' } };
+      if (pt === 'TWO') return { status: 302, body: '', headers: { location: base + '/file.mkv?download_token=x' } };
+      return { status: 404, body: '' };
+    }
+  };
+  const p = P(); const sock = fakeSock();
+  await I.makeCommand(p, '9jarocks')(sock, msg('.9jarocks rock show'), ['rock', 'show']);
+  assert.deepStrictEqual(p.reacts, ['🌀', '✅']);
+  assert.match(sock.sent[0].content.text || sock.sent[0].content.caption, /9jaRocks\* — rock show\n\n\*1\.\* Rock Show Season 1 \(Complete\)/);
+  await I.handleNumberReply(P(), sock, msg('1', 'CARD1'), '1');
+  assert.strictEqual(sock.sent[1].content.text, '📺 *Rock Show Season 1 (Complete)*\n\n*1.* Episode 1\n*2.* Episode 2\n\n↩️ Reply with the number to download');
+  const p3 = P();
+  await I.handleNumberReply(p3, sock, msg('1', 'CARD2'), '1');
+  assert.deepStrictEqual(p3.reacts, ['🌀', '✅']);
+  assert.strictEqual(sock.sent[2].content.fileName, 'Rock.Show.S01E01.mkv');
+  assert.strictEqual(sock.sent[2].docSize, FILE.length);
+  assert.strictEqual(apiCalls.length, 0);
+  assert.strictEqual(I.ACTIVE.size, 0);
+});
+
+test('9jarocks: main site down → mirror; search routes down → RSS feed', async () => {
+  freeRoutes = {
+    'www.my9jarocks.bz/wp-json/wp/v2/search': () => ({ status: 404, body: 'off' }),
+    'www.my9jarocks.bz/search/rock%20film/feed/rss2/': () => ({ body: '<?xml version="1.0"?><rss version="2.0"><channel><item><title>Rock Film (2024)</title><link>https://www.my9jarocks.bz/videodownload/rock-film-id9.html</link><content:encoded><![CDATA[<img src="https://www.my9jarocks.bz/p.jpg"><a href="https://loadedfiles.net/1234567890abcdef">DOWNLOAD</a>]]></content:encoded></item><item><title>Upcoming: Rock Film 2</title><link>x</link><content:encoded><![CDATA[<a href="https://loadedfiles.net/ffffffffffffffff">D</a>]]></content:encoded></item></channel></rss>' })
+  };
+  const list = await I.searchSource('9jarocks', 'rock film');
+  assert.strictEqual(list.length, 1);
+  assert.strictEqual(list[0].title, 'Rock Film (2024)');
+  assert.strictEqual(list[0].thumb, 'https://www.my9jarocks.bz/p.jpg');
+  assert.deepStrictEqual(list[0].links, ['https://loadedfiles.net/1234567890abcdef']);
+});
+
+test('naijaprey / 9jarocks: every free route down → David Cyril NaijaPrey fallback (upcoming skipped)', async () => {
+  freeRoutes = {}; apiCalls.length = 0;
+  apiRoutes = {
+    '/naijaprey/search': () => ({ body: { success: true, results: [
+      { title: 'Upcoming: Naija Film 3', url: 'https://www.naijaprey.tv/u/' },
+      { title: 'Naija Film (2025)', url: 'https://www.naijaprey.tv/naija-film-2025/' }] } })
+  };
+  for (const src of ['naijaprey', '9jarocks']) {
+    const list = await I.searchSource(src, 'naija film');
+    assert.deepStrictEqual(list.map((r) => [r.title, r.via, r.source]), [['Naija Film (2025)', 'naijaprey', src]]);
+  }
+  assert.strictEqual(apiCalls.filter((c) => c.path === '/naijaprey/search').length, 2);
+  // free site answered with no match + fallback error → plain "no results"
+  freeRoutes = { 'www.naijaprey.tv/wp-json/wp/v2/search': () => json([]) };
+  apiRoutes = { '/naijaprey/search': () => ({ status: 429, body: { success: false, error: 'limit' } }) };
+  const p = P();
+  await I.makeCommand(p, 'naijaprey')(fakeSock(), msg('x'), ['zzzz']);
+  assert.strictEqual(p.replies[0], '❌ No results for "zzzz" on NaijaPrey.');
+  const p2 = P();
+  await I.makeCommand(p2, '9jarocks')(fakeSock(), msg('.9jarocks'), []);
+  assert.strictEqual(p2.replies[0], 'Usage: .9jarocks <movie title or link>');
+});
+
+test('hosterEntries labels and novaNext parsing', () => {
+  const e = I.hosterEntries('<a href="https://vdl.np-downloader.com/sdm_downloads/x-episode-3/">Episode 3</a><a href="https://loadedfiles.net/1111222233334444">DOWNLOAD VIDEO 1080p</a><a href="https://loadedfiles.net/5555666677778888/Show.S01E02.mkv">DOWNLOAD</a>');
+  assert.deepStrictEqual(e.map((x) => x.name), ['Episode 3', '1080p', 'Show.S01E02.mkv']);
+  assert.strictEqual(I.novaNext("link: 'https\\u003A\\/\\/h.net\\/a\\u003Fpt\\u003DX\\u00253D'", 'https://h.net/a'), 'https://h.net/a?pt=X%3D');
+  assert.strictEqual(I.novaNext('<a href="https://ad.com/x?pt=1">ad</a>', 'https://h.net/a'), null);
 });
