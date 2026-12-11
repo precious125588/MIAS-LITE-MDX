@@ -10,6 +10,12 @@
    .nkiri <title>      → image card with numbered results (quote it with a
    .netnaija <title>     number to download). Series ask for the episode.
    .nkiri <link>       → download straight from a page / hoster link.
+   .nkiri <show> s1    → card with that season's posts only; pick a number →
+                         that season's episode list → pick → file.
+   .nkiri <show> s1 ep2 → card where each line is that exact episode (or the
+                         full-season file when the site has no single
+                         episodes); pick a number → file. Also understood:
+                         s01e02, s1e2, season 1 episode 2, 1x02.
    .netnaija <link>
    Status is shown with reactions only: 🌀 working, ✅ delivered, ❌ failed
    (failures also get one clear error line). Files always go out as
@@ -198,9 +204,13 @@ function normResult(r, source) {
 const _net9jaDead = { until: 0 };
 
 /* ── free sources (no key, no quota) ───────────────────────────────────── */
-const FREE_SITES = { nkiri: 'https://thenkiri.com', net9ja: 'https://www.net9ja.tv' };
+// net9jaseries.com is NetNaija's series site: net9ja.tv series posts only link there.
+const FREE_SITES = { nkiri: 'https://thenkiri.com', net9ja: 'https://www.net9ja.tv', net9jaseries: 'https://net9jaseries.com' };
 // Links the bot can turn into a file without any paid API.
-const HOSTER_RE = /^https?:\/\/(?:www\.)?(?:downloadwella\.com\/[a-z0-9]{8,}\/|wildshare\.net\/|dldownload\.com\.ng\/sdm_downloads\/|vdl\.np-downloader\.com\/sdm_downloads\/|loadedfiles\.net\/[a-z0-9]{12,})/i;
+// Also season / subtitle ZIPs the movie sites host themselves (direct files).
+const HOSTER_RE = /^https?:\/\/(?:www\.)?(?:downloadwella\.com\/[a-z0-9]{8,}\/|wildshare\.net\/|dldownload\.com\.ng\/sdm_downloads\/|vdl\.np-downloader\.com\/sdm_downloads\/|loadedfiles\.(?:net|st)\/[a-z0-9]{12,}|[a-z0-9.-]*(?:np-downloader\.com|naijaprey\.[a-z]+|9jarocks\.[a-z]+|nkiri\.com|net9ja\.[a-z]+|dldownload\.com\.ng)\/[^"'\s<>]*\.(?:zip|rar|7z)(?:\?[^"'\s<>]*)?$)/i;
+const isArchive = (e) => /\.(zip|rar|7z)(\?|$)/i.test(String(e?.hoster || '')) || /\.(zip|rar|7z)$/i.test(String(e?.name || ''));
+const isSubs = (e) => /\bsub(s|titles?)?\b|engsubs?/i.test(String(e?.name || '') + ' ' + String(e?.label || '') + ' ' + fileNameFromUrl(e?.hoster || ''));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /* GET/POST with one retry on network errors and 5xx/429. Returns the
@@ -246,11 +256,178 @@ function matchScore(title, q) {
    skip "Upcoming:" teasers and posts without a usable download link. */
 // "Upcoming: X" / "X [Upcoming]" posts are teasers with nothing to download.
 const isUpcoming = (t) => /\bupcoming\b/i.test(String(t || ''));
-function rankResults(list, q) {
+function rankResults(list, q, want) {
   const ok = list.filter((r) => r.links.length && !isUpcoming(r.title)).map((r) => ({ r, s: matchScore(r.title, q) }));
   const full = ok.filter((x) => x.s === 1);
-  const pick = full.length ? full : ok.filter((x) => x.s >= 0.5).sort((a, b) => b.s - a.s);
-  return pick.map((x) => x.r).slice(0, MAX_RESULTS);
+  // Season / episode searches only take posts with every word of the show name.
+  const pick = full.length || hasWant(want) ? full : ok.filter((x) => x.s >= 0.5).sort((a, b) => b.s - a.s);
+  const out = wantFilter(pick.map((x) => x.r), want).slice(0, MAX_RESULTS);
+  out.showHits = full.length + (list.showHits || 0); // posts of the show, any season
+  return out;
+}
+
+/* ── season / episode search ──────────────────────────────────────────────
+   "game of thrones s1 ep2" → { show: 'game of thrones', season: 1, episode: 2 }.
+   The site is searched with the show name only (no title contains "s1"),
+   then posts are kept by the season / episode in their title, and inside a
+   post the wanted episode is found by file name or link label. */
+const pad2 = (n) => String(n).padStart(2, '0');
+function parseQuery(input) {
+  const raw = String(input || '').replace(/[\u2013\u2014]/g, '-').trim();
+  let q = ' ' + raw + ' ';
+  let season = null;
+  let episode = null;
+  const take = (re, fn) => {
+    const m = q.match(re);
+    if (!m) return false;
+    fn(m);
+    q = q.slice(0, m.index) + ' ' + q.slice(m.index + m[0].length);
+    return true;
+  };
+  // s01e02 / s1 e2 / s1 ep2 / s1.ep.2 / season 1 episode 2
+  take(/(?<![\w'\u2019])(?:s|season\s*)\.?0*(\d{1,2})[\s._-]*(?:e|ep|eps|episode)[\s.]*0*(\d{1,3})(?![\w])/i,
+    (m) => { season = +m[1]; episode = +m[2]; }) ||
+  // 1x02
+  take(/(?<![\w'\u2019])0*(\d{1,2})x0*(\d{1,3})(?![\w])/i, (m) => { season = +m[1]; episode = +m[2]; });
+  if (season === null) take(/(?<![\w'\u2019])(?:s\.?0*(\d{1,2})|season\s*0*(\d{1,2}))(?![\w])/i, (m) => { season = +(m[1] || m[2]); });
+  if (episode === null) take(/(?<![\w'\u2019])(?:e|ep|eps)\.?\s*0*(\d{1,3})(?![\w])|(?<![\w'\u2019])episode\s*0*(\d{1,3})(?![\w])/i, (m) => { episode = +(m[1] || m[2]); });
+  const show = q.replace(/[\s-]+$/, '').replace(/^[\s-]+/, '').replace(/\s+/g, ' ').trim();
+  if (!show || (season === null && episode === null)) return { show: raw, season: null, episode: null };
+  return { show, season, episode };
+}
+const hasWant = (w) => !!(w && (w.season !== null || w.episode !== null));
+function wantLabel(w) {
+  if (!hasWant(w)) return '';
+  if (w.season !== null && w.episode !== null) return `S${pad2(w.season)}E${pad2(w.episode)}`;
+  return w.season !== null ? `Season ${w.season}` : `Episode ${w.episode}`;
+}
+/* Seasons a post title covers: "S03", "Season 1", "Season 1 - 8",
+   "S01-S03", "Seasons 1 & 2". null = the title names no season. */
+function titleSeasons(title) {
+  const t = decodeEntities(String(title || '')).replace(/[\u2013\u2014]/g, '-');
+  let m = t.match(/\bseasons?\s*0*(\d{1,2})\s*(?:-|to|&|and)\s*(?:season\s*)?0*(\d{1,2})\b/i) ||
+    t.match(/\bS0*(\d{1,2})\s*-\s*S0*(\d{1,2})\b/i);
+  if (m) return { from: Math.min(+m[1], +m[2]), to: Math.max(+m[1], +m[2]) };
+  m = t.match(/\bS0*(\d{1,2})(?=E\d|\b)/i) || t.match(/\bseason\s*0*(\d{1,2})\b/i);
+  return m ? { from: +m[1], to: +m[1] } : null;
+}
+/* A single-episode post: "S08E01", "Season 8 Episode 1". Not
+   "(Episode 8 Added)" or "Episode 1 - 8", which list several. */
+function titleEpisode(title) {
+  const t = decodeEntities(String(title || '')).replace(/[\u2013\u2014]/g, '-');
+  const m = t.match(/\bS\d{1,2}\s*E0*(\d{1,3})\b(?!\s*(?:-|&|to)\s*E?\d)/i) ||
+    t.match(/\bseason\s*\d{1,2}\s*,?\s*episode\s*0*(\d{1,3})\b(?!\s*(?:-|&|to|and)\s*\d|\s*added)/i);
+  return m ? +m[1] : null;
+}
+// Title before its season / year / bracket part: "Game of Thrones Season 1 (Complete)" → "Game of Thrones".
+function baseName(title) {
+  return cleanTitle(decodeEntities(String(title || '')))
+    .split(/\s+(?=S\d{1,2}(?:E\d+)?\b|seasons?\b|complete\b|episode\b|\(|\[)|\s+[|\u2013\u2014-]\s+/i)[0].trim();
+}
+function sameShow(title, show) {
+  const a = words(baseName(title)).filter((w) => w !== 'the');
+  const b = words(show).filter((w) => w !== 'the');
+  return a.length > 0 && a.join(' ') === b.join(' ');
+}
+/* Keep posts that hold the wanted season / episode, best first:
+   exact show name, then one-season posts before multi-season ones. */
+function wantFilter(list, want) {
+  if (!hasWant(want)) return list;
+  const scored = [];
+  list.forEach((r, i) => {
+    const se = titleSeasons(r.title);
+    const ep = titleEpisode(r.title);
+    if (want.season !== null && se && (want.season < se.from || want.season > se.to)) return;
+    if (want.season !== null && !se) return; // no season in the title: not the season asked for
+    if (ep !== null && (want.episode === null || ep !== want.episode)) return; // a different single episode
+    let score = 0;
+    if (sameShow(r.title, want.show)) score += 4;
+    if (se && se.from === se.to) score += 2;
+    if (ep !== null) score += 1;
+    scored.push({ r, score, i });
+  });
+  return scored.sort((a, b) => b.score - a.score || a.i - b.i).map((x) => x.r);
+}
+/* Season / episode of one file: from its name, link or label. */
+function entrySE(entry) {
+  const se = entrySE0(entry);
+  if (se.season === null && entry && Number.isInteger(entry.season)) se.season = entry.season; // from a "SEASON 2" heading
+  return se;
+}
+function entrySE0(entry) {
+  const t = decodeEntities(String(entry?.name || '') + ' ' + fileNameFromUrl(entry?.hoster || '')).replace(/[_]+/g, ' ');
+  let m = t.match(/\bS0*(\d{1,2})[\s.-]*E0*(\d{1,3})\b/i) || t.match(/\b0*(\d{1,2})x0*(\d{1,3})\b/);
+  if (m) return { season: +m[1], episode: +m[2], pack: false };
+  m = t.match(/\bseason[\s.-]*0*(\d{1,2})[\s.,-]*(?:episode|ep)[\s.-]*0*(\d{1,3})\b/i);
+  if (m) return { season: +m[1], episode: +m[2], pack: false };
+  const ep = t.match(/(?:^|[^a-z])(?:episode|ep|eps)[\s.-]*0*(\d{1,3})\b/i);
+  const se = t.match(/\b(?:season|s)[\s.-]*0*(\d{1,2})\b/i);
+  if (ep) return { season: se ? +se[1] : null, episode: +ep[1], pack: false };
+  if (se) return { season: +se[1], episode: null, pack: true }; // a whole-season file
+  return { season: null, episode: null, pack: false };
+}
+/* Season / episode of every file of a post. In a multi-season post the
+   files above the first "SEASON N" heading belong to its first season. */
+function tagEntries(entries, postTitle) {
+  const post = titleSeasons(postTitle);
+  const tagged = entries.map((e) => ({ e, se: entrySE(e) }));
+  if (post && post.from !== post.to && tagged.some((x) => Number.isInteger(x.e.season))) {
+    for (const x of tagged) if (x.se.season === null && !Number.isInteger(x.e.season)) x.se.season = post.from;
+  }
+  return tagged;
+}
+/* Files of a post that belong to the wanted season (multi-season posts),
+   sorted by episode number when every file has one. */
+function seasonEntries(entries, want, postTitle) {
+  if (!hasWant(want) || want.season === null) return entries;
+  const tagged = tagEntries(entries, postTitle);
+  const post = titleSeasons(postTitle);
+  const named = tagged.filter((x) => x.se.season !== null);
+  let keep = tagged;
+  const onlyThis = post && post.from === post.to && post.from === want.season;
+  if (named.length) keep = tagged.filter((x) => x.se.season === want.season || (x.se.season === null && (onlyThis || (isArchive(x.e) && !post))));
+  else if (post && !onlyThis) keep = []; // can't tell which file is which season
+  // episodes in order, ZIPs (season pack / subtitles) listed after them
+  const eps = keep.filter((x) => !isArchive(x.e));
+  const zips = keep.filter((x) => isArchive(x.e));
+  if (eps.length > 1 && eps.every((x) => x.se.episode !== null)) eps.sort((a, b) => a.se.episode - b.se.episode);
+  return eps.concat(zips).map((x) => x.e);
+}
+/* The wanted episode inside a post, else that season's full-season file.
+   → { entry, pack } or null. */
+function pickEpisode(entries, want, postTitle) {
+  if (!hasWant(want) || want.episode === null) return null;
+  const post = titleSeasons(postTitle);
+  const postEp = titleEpisode(postTitle);
+  const oneSeason = want.season === null || (post && post.from === post.to && post.from === want.season) || (!post && want.season === 1);
+  const tagged = tagEntries(entries, postTitle).filter((x) => !(isArchive(x.e) && isSubs(x.e))); // subtitle ZIPs are never the episode
+  const hit = tagged.find((x) => !isArchive(x.e) && x.se.episode === want.episode && (x.se.season === want.season || (x.se.season === null && oneSeason) || want.season === null));
+  if (hit) return { entry: hit.e, pack: false };
+  // a single-episode post ("Season 1 Episode 2") whose files are just qualities / servers
+  if (postEp === want.episode && tagged.length && tagged.every((x) => x.se.episode === null || x.se.episode === want.episode)) return { entry: tagged[0].e, pack: false };
+  const pack = tagged.find((x) => x.se.pack && x.se.season === want.season);
+  if (pack) return { entry: pack.e, pack: true };
+  if (want.season !== null && tagged.length === 1 && post && post.from === post.to && post.from === want.season && tagged[0].se.episode === null) return { entry: tagged[0].e, pack: true };
+  return null;
+}
+function knownEntries(r) {
+  if (r.entries && r.entries.length) return r.entries;
+  if (r.links && r.links.length) return r.links.map((l) => ({ name: fileNameFromUrl(l), hoster: l }));
+  return null;
+}
+/* Turn post results into episode lines for the card: each line carries the
+   one file to send. Posts without that episode are dropped; posts whose
+   files are unknown yet (fallback API) stay and are resolved on pick. */
+function episodeItems(results, want) {
+  const out = [];
+  for (const r of results) {
+    const entries = knownEntries(r);
+    if (!entries) { out.push({ ...r, want }); continue; }
+    const hit = pickEpisode(entries, want, r.title);
+    if (!hit) continue;
+    out.push({ ...r, entries: [hit.entry], links: [hit.entry.hoster], want, pack: hit.pack });
+  }
+  return out;
 }
 
 /* WordPress REST search: /wp-json/wp/v2/posts?search=… (free, keyless).
@@ -364,7 +541,12 @@ function hosterEntries(html) {
       label = prev && !/^d[o0]wnl[o0]ad links?$/i.test(prev) ? prev : (short || text);
     }
     const fname = fileNameFromUrl(l);
-    out.push({ name: /\.[a-z0-9]{2,4}$/i.test(fname) ? fname : (label || fname), hoster: l });
+    // multi-season posts: the last "SEASON 2 COMPLETE" style heading above the link
+    const heads = [...s.slice(0, m.index).matchAll(/<(strong|b|em|h[1-6])\b[^>]*>\s*season\s*0*(\d{1,2})\b[^<]*<\/\1>/gi)];
+    const entry = { name: /\.[a-z0-9]{2,4}$/i.test(fname) ? fname : (label || fname), hoster: l };
+    if (label && label !== entry.name) entry.label = label;
+    if (heads.length) entry.season = +heads[heads.length - 1][2];
+    out.push(entry);
   }
   return out;
 }
@@ -394,20 +576,24 @@ async function getJson(url) {
   try { return await res.json(); } catch { return null; }
 }
 // Title-only filter used before fetching full posts (saves requests).
-function preRank(list, q) {
+function preRank(list, q, want) {
   const ok = list.filter((r) => !isUpcoming(r.title)).map((r) => ({ r, s: matchScore(r.title, q) }));
   const full = ok.filter((x) => x.s === 1);
-  const pick = full.length ? full : ok.filter((x) => x.s >= 0.5).sort((a, b) => b.s - a.s);
-  return pick.map((x) => x.r);
+  const pick = full.length || hasWant(want) ? full : ok.filter((x) => x.s >= 0.5).sort((a, b) => b.s - a.s);
+  const out = wantFilter(pick.map((x) => x.r), want);
+  out.showHits = full.length;
+  return out;
 }
 
 /* /wp/v2/search → full posts. null = route failed, [] = no match. */
-async function wpSearchRoute(source, base, q) {
+async function wpSearchRoute(source, base, q, want) {
   const hits = await getJson(base + '/wp-json/wp/v2/search?search=' + encodeURIComponent(q) + '&per_page=20&type=post');
   if (!Array.isArray(hits)) return null;
-  const cands = preRank(hits.filter((h) => h && h.id && (!h.type || h.type === 'post'))
-    .map((h) => ({ id: h.id, title: cleanTitle(decodeEntities(h.title || '')), url: h.url || '' })), q).slice(0, MAX_RESULTS + 4);
-  if (!cands.length) return [];
+  const ranked = preRank(hits.filter((h) => h && h.id && (!h.type || h.type === 'post'))
+    .map((h) => ({ id: h.id, title: cleanTitle(decodeEntities(h.title || '')), url: h.url || '' })), hasWant(want) ? want.show : q, want);
+  const showHits = ranked.showHits;
+  const cands = Object.assign(ranked.slice(0, MAX_RESULTS + 4), { showHits });
+  if (!cands.length) return Object.assign([], { showHits: cands.showHits });
   let posts = null;
   if (WP_SITES[source].postsList) {
     const list = await getJson(base + '/wp-json/wp/v2/posts?include=' + cands.map((c) => c.id).join(',') +
@@ -420,7 +606,7 @@ async function wpSearchRoute(source, base, q) {
   }
   if (!posts.length) return null; // search worked but posts did not: let the RSS feed try
   const byId = new Map(posts.map((p) => [p.id, p]));
-  return cands.filter((c) => byId.has(c.id)).map((c) => wpPost(byId.get(c.id), source, base));
+  return Object.assign(cands.filter((c) => byId.has(c.id)).map((c) => wpPost(byId.get(c.id), source, base)), { showHits });
 }
 /* /wp/v2/posts?search= (NaijaPrey). null = route failed. */
 async function wpPostsRoute(source, base, q) {
@@ -454,14 +640,14 @@ async function rssRoute(source, base, q) {
   return null;
 }
 /* Free search for NaijaPrey / 9jaRocks. null = every route failed. */
-async function wpSiteSearch(source, q) {
+async function wpSiteSearch(source, q, want) {
   const cfg = WP_SITES[source];
   for (const base of cfg.bases) {
     const routes = [wpSearchRoute];
     if (cfg.postsList) routes.push(wpPostsRoute);
     routes.push(rssRoute);
     for (const route of routes) {
-      const list = await route(source, base, q).catch(() => null);
+      const list = await route(source, base, q, want).catch(() => null);
       if (list) return list;
     }
   }
@@ -526,34 +712,71 @@ async function novaDirect(hoster) {
   throw uerr('❌ File host refused the download. Try again later.');
 }
 
-async function searchSource(source, q) {
-  if (WP_SITES[source]) {
-    const free = await wpSiteSearch(source, q).catch(() => null);
-    if (free) {
-      const list = rankResults(free, q);
-      if (list.length) return list;
-    }
-    try {
-      return (await searchDavidCyril(source, q)).filter((r) => !isUpcoming(r.title));
-    } catch (e) {
-      if (free) return [];
-      throw e;
-    }
+/* One site search. `want` (from parseQuery) narrows posts to a season /
+   episode; ranking then uses the show name, whatever text was searched.
+   opts.fallback = false skips the David Cyril fallback. */
+async function searchSource(source, q, want, opts = {}) {
+  const fallback = opts.fallback !== false;
+  const rankQ = hasWant(want) ? want.show : q;
+  let free;
+  if (WP_SITES[source]) free = await wpSiteSearch(source, q, want).catch(() => null);
+  else if (source === 'nkiri') free = await wpSearch('nkiri', q).catch(() => null);
+  else {
+    // NetNaija: movies on net9ja.tv, series on net9jaseries.com (both free)
+    const [a, b] = await Promise.all([wpSearch('net9ja', q).catch(() => null), wpSearch('net9jaseries', q).catch(() => null)]);
+    free = a || b ? (b || []).concat(a || []) : null;
   }
-  // 1) free site search
-  const free = await wpSearch(source === 'nkiri' ? 'nkiri' : 'net9ja', q).catch(() => null);
+  let showHits = 0;
   if (free) {
-    const list = rankResults(free, q);
+    const list = rankResults(free, rankQ, want);
     if (list.length) return list;
+    showHits = list.showHits;
   }
-  // 2) David Cyril fallback. If the free site answered but had no match,
-  //    a fallback error just means "no results".
+  if (!fallback) return free ? Object.assign([], { showHits }) : null;
+  // David Cyril fallback. If the free site answered but had no match,
+  // a fallback error just means "no results".
   try {
-    return (await searchDavidCyril(source, q)).filter((r) => !isUpcoming(r.title));
+    const dc = (await searchDavidCyril(source, hasWant(want) ? want.show : q)).filter((r) => !isUpcoming(r.title));
+    return hasWant(want) ? wantFilter(dc.filter((r) => matchScore(r.title, want.show) === 1), want) : dc;
   } catch (e) {
     if (free) return [];
     throw e;
   }
+}
+
+/* Search a command's site, understanding "s1" / "s1 ep2" etc. Season
+   searches try the show name, then "<show> season N" and "<show> S0N"
+   (long shows push old seasons off the first page), and only then the
+   David Cyril fallback. Returns { want, results } (results are episode
+   lines when an episode was asked for). */
+async function searchFor(source, input) {
+  const want = parseQuery(input);
+  if (!hasWant(want)) return { want: null, results: await searchSource(source, input) };
+  let results = null;
+  let answered = false;
+  const queries = [want.show];
+  if (want.season !== null) queries.push(`${want.show} season ${want.season}`, `${want.show} S${pad2(want.season)}`);
+  for (const q of queries) {
+    const list = await searchSource(source, q, want, { fallback: false });
+    if (list) answered = true;
+    // The site answered and has no post of this show at all: don't spend
+    // two more slow searches on "season N" spellings.
+    if (q === want.show && list && !list.length && !list.showHits) break;
+    if (!list || !list.length) continue;
+    results = want.episode !== null ? episodeItems(list, want) : list;
+    if (results.length) break;
+  }
+  if (!results || !results.length) {
+    try {
+      // fallback API only: the free sites were already searched above
+      const dc = wantFilter((await searchDavidCyril(source, want.show)).filter((r) => !isUpcoming(r.title) && matchScore(r.title, want.show) === 1), want);
+      results = want.episode !== null ? episodeItems(dc, want) : dc;
+    } catch (e) {
+      if (!answered) throw e;
+      results = [];
+    }
+  }
+  return { want, results: results.slice(0, MAX_RESULTS) };
 }
 
 async function searchDavidCyril(source, q) {
@@ -615,7 +838,7 @@ async function resolvePage(url, via) {
     if (!isUrl(r.download_url)) throw uerr('❌ No download link on that page.');
     return [{ name: r.title || '', hoster: r.download_url }];
   }
-  if (/net9ja\.|netnaija\./.test(h) || via === 'net9ja') {
+  if (/net9ja(series)?\.|netnaija\./.test(h) || via === 'net9ja' || via === 'net9jaseries') {
     const fe = await freeEntries();
     if (fe.length) return fe;
     const body = await api('/movies/net9ja/info', { url });
@@ -640,10 +863,17 @@ function cookieHeader(res, jar) {
 /* Hoster link → direct file URL (+ known name/size when the hoster tells us). */
 async function directLink(hoster) {
   const h = hostOf(hoster);
+  // loadedfiles.st only 301s to the same file on loadedfiles.net
+  if (/loadedfiles\.st$/.test(h)) return novaDirect(hoster.replace(/^(https?:\/\/)(?:www\.)?loadedfiles\.st\//i, '$1loadedfiles.net/'));
   if (/loadedfiles\.net$/.test(h)) return novaDirect(hoster);
   if (/(dldownload\.com\.ng|np-downloader\.com)$/.test(h) && /\/sdm_downloads\//.test(hoster)) {
-    const next = (await freePageLinks(hoster).catch(() => [])).find((l) => !/dldownload\.com\.ng|np-downloader\.com/i.test(l));
-    if (!next) throw uerr('❌ That file was removed from the host. Try another result.');
+    const res = await freeGet(hoster);
+    const html = res && res.ok ? await res.text().catch(() => '') : '';
+    const next = hosterLinks(html).find((l) => !/dldownload\.com\.ng|np-downloader\.com/i.test(l));
+    if (!next) {
+      if (/href=["']https?:\/\/mega\.nz\//i.test(html)) throw uerr("❌ That file is only on Mega, which the bot can't download. Try another result or site.");
+      throw uerr('❌ That file was removed from the host. Try another result.');
+    }
     return directLink(next);
   }
   if (/downloadwella\.com$/.test(h) && /\.html?$/i.test(new URL(hoster).pathname)) {
@@ -817,15 +1047,29 @@ async function cardImage(results, P) {
   return null;
 }
 
+function itemTag(r) {
+  const w = r.want;
+  if (!w || w.episode === null) return r.category ? ` · _${r.category}_` : '';
+  if (r.pack) return ` · _Full season ${w.season} (no single episodes)_`;
+  return ` · *${wantLabel(w)}*`;
+}
 function buildCaption(source, query, results) {
   const lines = [`🎬 *${SOURCES[source]}* — ${query}`, ''];
-  results.forEach((r, i) => { lines.push(`*${i + 1}.* ${r.title.slice(0, 70)}${r.category ? ` · _${r.category}_` : ''}`); });
+  results.forEach((r, i) => { lines.push(`*${i + 1}.* ${r.title.slice(0, 70)}${itemTag(r)}`); });
   lines.push('', '↩️ Reply with the number to download');
   return lines.join('\n');
 }
+function fileLabel(f, i) {
+  if (isArchive(f)) {
+    const what = isSubs(f) ? 'Subtitles' : (entrySE(f).season !== null ? `Season ${entrySE(f).season}` : 'Files');
+    const extra = f.label && !/^(subtitles?|subs?)$/i.test(f.label) ? ` · ${f.label.slice(0, 40)}` : '';
+    return `📦 ${what} ZIP${extra}`;
+  }
+  return episodeLabel(f.name, i);
+}
 function buildFilesCaption(title, files) {
   const lines = [`📺 *${title.slice(0, 70)}*`, ''];
-  files.forEach((f, i) => lines.push(`*${i + 1}.* ${episodeLabel(f.name, i)}`));
+  files.forEach((f, i) => lines.push(`*${i + 1}.* ${fileLabel(f, i)}`));
   lines.push('', '↩️ Reply with the number to download');
   return lines.join('\n');
 }
@@ -911,14 +1155,18 @@ function makeCommand(P, source) {
         await runEntries(P, sock, msg, source, '', entries);
         return;
       }
-      const results = (await searchSource(source, input)).slice(0, MAX_RESULTS);
-      if (!results.length) throw uerr(`❌ No results for "${input}" on ${SOURCES[source]}.`);
+      const { want, results } = await searchFor(source, input);
+      if (!results.length) {
+        throw uerr(hasWant(want)
+          ? `❌ ${wantLabel(want)} of "${want.show}" not found on ${SOURCES[source]}.`
+          : `❌ No results for "${input}" on ${SOURCES[source]}.`);
+      }
       const caption = buildCaption(source, input, results);
       const img = await cardImage(results, P);
       const sent = img
         ? await sock.sendMessage(jid, { image: img, caption }, { quoted: msg })
         : await sock.sendMessage(jid, { text: caption }, { quoted: msg });
-      saveCard(sent, { jid, sender: senderOf(msg, P), kind: 'results', source, title: input, items: results });
+      saveCard(sent, { jid, sender: senderOf(msg, P), kind: 'results', source, title: input, items: results, want });
       await react(P, sock, msg, '✅');
     } catch (e) {
       await fail(P, sock, msg, e);
@@ -958,11 +1206,26 @@ async function handleNumberReply(P, sock, msg, body) {
       await react(P, sock, msg, '✅');
       return true;
     }
-    const entries = item.entries && item.entries.length
+    let entries = item.entries && item.entries.length
       ? item.entries
       : item.links && item.links.length
       ? item.links.map((l) => ({ name: fileNameFromUrl(l), hoster: l }))
       : await resolvePage(item.url, item.via);
+    const want = item.want || card.want;
+    if (hasWant(want) && want.episode !== null) {
+      // the episode line → send that one file
+      const hit = entries.length === 1 && item.entries && item.entries.length === 1 && item.want
+        ? { entry: entries[0], pack: !!item.pack }
+        : pickEpisode(entries, want, item.title);
+      if (!hit) throw uerr(`❌ ${wantLabel(want)} is not on that page. Try another number.`);
+      const tag = hit.pack ? `Season ${want.season} (full season)` : wantLabel(want);
+      await runEntries(P, sock, msg, card.source, `${baseName(item.title) || item.title} — ${tag}`, [hit.entry]);
+      return true;
+    }
+    if (hasWant(want) && want.season !== null) {
+      entries = seasonEntries(entries, want, item.title);
+      if (!entries.length) throw uerr(`❌ Season ${want.season} files are not on that page. Try another number.`);
+    }
     await runEntries(P, sock, msg, card.source, item.title, entries);
   } catch (e) {
     await fail(P, sock, msg, e);
@@ -1010,6 +1273,8 @@ module.exports = {
     CARDS, hasPending, quotedId, UserError, MAX_BYTES, API_KEY, ACTIVE, sweepTemp, hasRoomFor, workDir,
     wpSearch, rankResults, isUpcoming, matchScore, hosterLinks, freeDownloadwella,
     wpSiteSearch, hosterEntries, novaDirect, novaNext, parseRss, WP_SITES, SOURCES,
+    parseQuery, titleSeasons, titleEpisode, baseName, wantFilter, entrySE, seasonEntries, pickEpisode, searchFor,
+    buildFilesCaption, isArchive, HOSTER_RE,
     setFetch(f) { _fetch = f; }, resetNet9ja() { _net9jaDead.until = 0; }
   }
 };

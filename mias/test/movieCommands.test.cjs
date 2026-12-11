@@ -54,7 +54,7 @@ test.before(async () => {
       const out = fn ? fn(p.searchParams) : { status: 404, body: { success: false, error: 'not found' } };
       return new Response(JSON.stringify(out.body), { status: out.status || 200, headers: { 'content-type': 'application/json' } });
     }
-    if (/^https:\/\/(thenkiri\.com|www\.net9ja\.tv|downloadwella\.com|dldownload\.com\.ng|(www\.)?naijaprey\.tv|www\.9jarocks\.net|www\.my9jarocks\.bz|loadedfiles\.net|vdl\.np-downloader\.com)\//.test(u)) {
+    if (/^https:\/\/(thenkiri\.com|www\.net9ja\.tv|net9jaseries\.com|downloadwella\.com|dldownload\.com\.ng|(www\.)?naijaprey\.tv|www\.9jarocks\.net|www\.my9jarocks\.bz|loadedfiles\.net|vdl\.np-downloader\.com)\//.test(u)) {
       const p = new URL(u);
       freeCalls.push({ at: p.hostname + p.pathname, method: opts?.method || 'GET', body: opts?.body, q: Object.fromEntries(p.searchParams) });
       const fn = freeRoutes[p.hostname + p.pathname];
@@ -503,4 +503,129 @@ test('hosterEntries labels and novaNext parsing', () => {
   assert.deepStrictEqual(e.map((x) => x.name), ['Episode 3', '1080p', 'Show.S01E02.mkv']);
   assert.strictEqual(I.novaNext("link: 'https\\u003A\\/\\/h.net\\/a\\u003Fpt\\u003DX\\u00253D'", 'https://h.net/a'), 'https://h.net/a?pt=X%3D');
   assert.strictEqual(I.novaNext('<a href="https://ad.com/x?pt=1">ad</a>', 'https://h.net/a'), null);
+});
+
+/* ── season / episode search ─────────────────────────────────────────── */
+test('parseQuery understands season / episode spellings and leaves titles alone', () => {
+  const pq = (q) => { const r = I.parseQuery(q); return [r.show, r.season, r.episode]; };
+  assert.deepStrictEqual(pq('game of thrones s1'), ['game of thrones', 1, null]);
+  assert.deepStrictEqual(pq('game of thrones s1 ep2'), ['game of thrones', 1, 2]);
+  assert.deepStrictEqual(pq('Game of Thrones S01E02'), ['Game of Thrones', 1, 2]);
+  assert.deepStrictEqual(pq('game of thrones s1e2'), ['game of thrones', 1, 2]);
+  assert.deepStrictEqual(pq('game of thrones s01 e02'), ['game of thrones', 1, 2]);
+  assert.deepStrictEqual(pq('game of thrones season 1 episode 2'), ['game of thrones', 1, 2]);
+  assert.deepStrictEqual(pq('game of thrones 1x02'), ['game of thrones', 1, 2]);
+  assert.deepStrictEqual(pq('dexter season 3'), ['dexter', 3, null]);
+  assert.deepStrictEqual(pq('the boys s4ep3'), ['the boys', 4, 3]);
+  assert.deepStrictEqual(pq('wednesday ep 4'), ['wednesday', null, 4]);
+  for (const t of ["Ocean's 11", 'Se7en', 'blade runner 2049', 'avengers endgame']) assert.deepStrictEqual(pq(t), [t, null, null]);
+});
+
+test('post titles: seasons, single episodes, show name', () => {
+  assert.deepStrictEqual(I.titleSeasons('Game Of Thrones (Season 1 &#8211; 8) [Action]'), { from: 1, to: 8 });
+  assert.deepStrictEqual(I.titleSeasons('Squid Game S01-S03'), { from: 1, to: 3 });
+  assert.deepStrictEqual(I.titleSeasons('House of the Dragon S03 (Episode 8 Added)'), { from: 3, to: 3 });
+  assert.strictEqual(I.titleEpisode('House of the Dragon S03 (Episode 8 Added)'), null);
+  assert.strictEqual(I.titleEpisode('Game Of Thrones Season 8 Episode 1 &#8211; Winterfell [S08E01]'), 1);
+  assert.strictEqual(I.titleSeasons('Avengers Endgame (2019)'), null);
+  assert.strictEqual(I.baseName('Game of Thrones Season 1 (Complete)'), 'Game of Thrones');
+  // other seasons and spin-offs are filtered / ranked below the exact show
+  const want = I.parseQuery('dexter s1');
+  const out = I.wantFilter([{ title: 'Dexter: Resurrection Season 1 (Complete)' }, { title: 'Dexter Season 6 – 8 (Complete)' }, { title: 'Dexter Season 1 – 5 (Complete)' }, { title: 'Dexter (2006)' }], want);
+  assert.deepStrictEqual(out.map((r) => r.title), ['Dexter Season 1 – 5 (Complete)', 'Dexter: Resurrection Season 1 (Complete)']);
+});
+
+test('ZIP links on the movie sites count as files; random ZIPs do not', () => {
+  assert.ok(I.HOSTER_RE.test('https://vdl.np-downloader.com/wp-content/uploads/2024/12/Squid.Game_.S02.ENGSubs.NaijaPrey.com_.zip'));
+  assert.ok(I.HOSTER_RE.test('https://loadedfiles.st/11753fc1a8a4e4b6/Show.S03E01.mkv'));
+  assert.ok(!I.HOSTER_RE.test('https://example.com/stuff.zip'));
+});
+
+function rocksMulti() {
+  // one post with seasons 1–2 ("SEASON 2 COMPLETE" heading), one spin-off, one other season
+  const ep = (n, id) => `<p><em>EPISODE ${n}</em><br /><a class="fa-fa-download" href="https://loadedfiles.net/${id}">[SERVER 1]</a></p>`;
+  return {
+    'www.9jarocks.net/wp-json/wp/v2/search': (u) => json(/rock show/i.test(u.searchParams.get('search')) ? [
+      { id: 21, title: 'Rock Show Season 1 &#8211; 2 (Complete)', url: 'https://www.9jarocks.net/a', type: 'post' },
+      { id: 22, title: 'Rock Show: Origins Season 2 (Complete)', url: 'https://www.9jarocks.net/b', type: 'post' },
+      { id: 23, title: 'Rock Show Season 3 (Complete)', url: 'https://www.9jarocks.net/c', type: 'post' }] : []),
+    'www.9jarocks.net/wp-json/wp/v2/posts/21': () => json({ id: 21, title: { rendered: 'Rock Show Season 1 &#8211; 2 (Complete)' }, link: 'https://www.9jarocks.net/a',
+      content: { rendered: '<p><strong>DOWNLOAD LINKS</strong></p>' + ep(1, 'a1a1a1a1a1a1a1a1') + ep(2, 'a2a2a2a2a2a2a2a2') + '<p><strong>SEASON 2 COMPLETE</strong></p>' + ep(1, 'b1b1b1b1b1b1b1b1') + ep(2, 'aaaabbbbccccdddd') + ep(3, 'b3b3b3b3b3b3b3b3') } }),
+    'www.9jarocks.net/wp-json/wp/v2/posts/22': () => json({ id: 22, title: { rendered: 'Rock Show: Origins Season 2 (Complete)' }, link: 'https://www.9jarocks.net/b',
+      content: { rendered: ep(1, 'c1c1c1c1c1c1c1c1') + ep(2, 'c2c2c2c2c2c2c2c2') } }),
+    'www.9jarocks.net/wp-json/wp/v2/posts/23': () => json({ id: 23, title: { rendered: 'Rock Show Season 3 (Complete)' }, link: 'https://www.9jarocks.net/c', content: { rendered: ep(1, 'd1d1d1d1d1d1d1d1') } }),
+    'loadedfiles.net/aaaabbbbccccdddd': (u, o) => {
+      const pt = u.searchParams.get('pt');
+      if (!pt) return { body: '<div class="nv-dl__name">Rock.Show.S02E02.[9jaRocks.Com].mkv</div><a href="https://loadedfiles.net/aaaabbbbccccdddd?pt=ONE">Proceed To Download Page</a>', headers: { 'content-type': 'text/html', 'set-cookie': 'fs=1; path=/' } };
+      if (pt === 'ONE') return { status: 302, body: '', headers: { location: base + '/file.mkv?download_token=x' } };
+      return { status: 404, body: '' };
+    }
+  };
+}
+
+test('.9jarocks <show> s2 → card of season-2 posts → season-2 episodes only (heading-aware)', async () => {
+  freeRoutes = rocksMulti(); apiCalls.length = 0;
+  const p = P(); const sock = fakeSock();
+  await I.makeCommand(p, '9jarocks')(sock, msg('.9jarocks rock show s2'), ['rock', 'show', 's2']);
+  assert.deepStrictEqual(p.reacts, ['🌀', '✅']);
+  const cap = sock.sent[0].content.text || sock.sent[0].content.caption;
+  assert.match(cap, /\*1\.\* Rock Show Season 1 – 2 \(Complete\)\n\*2\.\* Rock Show: Origins Season 2 \(Complete\)\n\n↩️/);
+  assert.ok(!/Season 3/.test(cap), 'other seasons are left out');
+  await I.handleNumberReply(P(), sock, msg('1', 'CARD1'), '1');
+  assert.strictEqual(sock.sent[1].content.text, '📺 *Rock Show Season 1 – 2 (Complete)*\n\n*1.* Episode 1\n*2.* Episode 2\n*3.* Episode 3\n\n↩️ Reply with the number to download');
+  assert.deepStrictEqual(I.CARDS.get('CARD2').items.map((e) => e.hoster.slice(-16)), ['b1b1b1b1b1b1b1b1', 'aaaabbbbccccdddd', 'b3b3b3b3b3b3b3b3']);
+  assert.strictEqual(apiCalls.length, 0);
+});
+
+test('.9jarocks <show> s2 ep2 → card lines are that episode → reply 1 → that file', async () => {
+  freeRoutes = rocksMulti(); apiCalls.length = 0;
+  const p = P(); const sock = fakeSock();
+  await I.makeCommand(p, '9jarocks')(sock, msg('.9jarocks rock show s2 ep2'), ['rock', 'show', 's2', 'ep2']);
+  const cap = sock.sent[0].content.text || sock.sent[0].content.caption;
+  assert.match(cap, /\*1\.\* Rock Show Season 1 – 2 \(Complete\) · \*S02E02\*\n\*2\.\* Rock Show: Origins Season 2 \(Complete\) · \*S02E02\*/);
+  const p2 = P();
+  await I.handleNumberReply(p2, sock, msg('1', 'CARD1'), '1');
+  assert.deepStrictEqual(p2.reacts, ['🌀', '✅']);
+  assert.strictEqual(p2.replies.length, 0);
+  assert.strictEqual(sock.sent[1].content.fileName, 'Rock.Show.S02E02.mkv');
+  assert.strictEqual(sock.sent[1].content.caption, '🎬 Rock Show — S02E02');
+  assert.strictEqual(sock.sent[1].docSize, FILE.length);
+  assert.strictEqual(I.ACTIVE.size, 0);
+});
+
+test('season not on the site → "not found" for that site; no extra searches when the show is missing', async () => {
+  freeRoutes = rocksMulti(); apiCalls.length = 0;
+  apiRoutes = { '/naijaprey/search': () => ({ body: { success: true, results: [] } }) };
+  const p = P();
+  await I.makeCommand(p, '9jarocks')(fakeSock(), msg('x'), ['rock', 'show', 's9', 'ep1']);
+  assert.strictEqual(p.replies[0], '❌ S09E01 of "rock show" not found on 9jaRocks.');
+  freeCalls.length = 0;
+  const p2 = P();
+  await I.makeCommand(p2, '9jarocks')(fakeSock(), msg('x'), ['no', 'such', 'show', 's1']);
+  assert.strictEqual(p2.replies[0], '❌ Season 1 of "no such show" not found on 9jaRocks.');
+  assert.strictEqual(freeCalls.filter((c) => /\/search$/.test(c.at)).length, 1, 'one site search only');
+});
+
+test('naijaprey: whole-season files are offered for an episode; season ZIPs listed after episodes', async () => {
+  apiCalls.length = 0;
+  freeRoutes = {
+    'www.naijaprey.tv/wp-json/wp/v2/search': () => json([{ id: 31, title: 'Prey Show (Season 1 &#8211; 2) [Drama]', url: 'https://www.naijaprey.tv/p', type: 'post' }, { id: 32, title: 'Prey Show Season 3 (2025)', url: 'https://www.naijaprey.tv/q', type: 'post' }]),
+    'www.naijaprey.tv/wp-json/wp/v2/posts': () => json([
+      { id: 31, title: { rendered: 'Prey Show (Season 1 &#8211; 2) [Drama]' }, link: 'https://www.naijaprey.tv/p', content: { rendered:
+        '<a href="https://vdl.np-downloader.com/sdm_downloads/download-prey-show-complete-season-1/">Season 1</a><a href="https://vdl.np-downloader.com/sdm_downloads/download-prey-show-complete-season-2/">Season 2</a>' } },
+      { id: 32, title: { rendered: 'Prey Show Season 3 (2025)' }, link: 'https://www.naijaprey.tv/q', content: { rendered:
+        '<a href="https://vdl.np-downloader.com/sdm_downloads/download-prey-show-season-3-episode-2/">Episode 2</a><a href="https://vdl.np-downloader.com/sdm_downloads/download-prey-show-season-3-episode-1/">Episode 1</a><a href="https://vdl.np-downloader.com/wp-content/uploads/2025/01/Prey.Show_.S03.ENGSubs.NaijaPrey.com_.zip">Subtitles</a>' } }])
+  };
+  const s1 = await I.searchFor('naijaprey', 'prey show s1 ep2');
+  assert.strictEqual(s1.results.length, 1);
+  assert.strictEqual(s1.results[0].pack, true);
+  assert.match(I.buildCaption('naijaprey', 'prey show s1 ep2', s1.results), /Prey Show \(Season 1 – 2\) \[Drama\] · _Full season 1 \(no single episodes\)_/);
+  assert.ok(/complete-season-1\/$/.test(s1.results[0].entries[0].hoster));
+  const s3 = await I.searchFor('naijaprey', 'prey show s3');
+  const files = I.seasonEntries(s3.results[0].entries, s3.want, s3.results[0].title);
+  assert.strictEqual(I.buildFilesCaption('Prey Show Season 3 (2025)', files), '📺 *Prey Show Season 3 (2025)*\n\n*1.* Episode 1\n*2.* Episode 2\n*3.* 📦 Subtitles ZIP\n\n↩️ Reply with the number to download');
+  // a subtitle ZIP is never picked as the episode
+  const e3 = await I.searchFor('naijaprey', 'prey show s3 ep1');
+  assert.ok(/season-3-episode-1\/$/.test(e3.results[0].entries[0].hoster));
+  assert.strictEqual(apiCalls.length, 0);
 });
