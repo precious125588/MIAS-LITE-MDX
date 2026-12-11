@@ -3862,7 +3862,8 @@ async function connectToWA(_0x4ec381 = ![]) {
       'shouldIgnoreJid': _ignJid => typeof _ignJid === 'string' && _ignJid.endsWith('@newsletter'),
       'getMessage': async _0x504dc6 => {
         try {
-          return _msgRetryStore?.["get"](_0x504dc6?.['id']) ?? undefined;
+          // A status is only resent as a status, never into the chat of the person asking for it.
+          return require('./lib/retryMessageGuard.cjs').pickRetryMessage(_msgRetryStore, _0x504dc6);
         } catch {
           return undefined;
         }
