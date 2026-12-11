@@ -31,10 +31,46 @@ const NET9JA_DEAD_MS = 30 * 60 * 1000;          // skip an empty Net9ja for a wh
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
 
 const SOURCES = { nkiri: 'Nkiri', netnaija: 'NetNaija' };
+const DISK_MARGIN = 100 * 1024 * 1024;          // keep 100 MB free on top of the file
+const SEND_GUARD_MS = UPLOAD_TIMEOUT_MS + 5 * 60 * 1000; // stop waiting on a send that never returns
+const ENC_STALE_MS = 2 * 60 * 60 * 1000;        // WhatsApp's encrypted copies older than this are leftovers
 
 function workDir() {
   const d = path.join(process.cwd(), 'pipeline-work', 'movies');
   try { fs.mkdirSync(d, { recursive: true }); return d; } catch { return require('os').tmpdir(); }
+}
+
+/* ── temp files: every movie file is tracked until it is deleted ───────── */
+const ACTIVE = new Set();   // files of downloads / uploads still running
+const MOVIE_FILE_RE = /^[a-z0-9]+-[a-f0-9]{10}(\.[a-z0-9]{1,5})?$/i;
+function removeTemp(file) {
+  if (!file) return Promise.resolve();
+  ACTIVE.delete(file);
+  return fsp.unlink(file).catch(() => {});
+}
+/* Delete movie files left behind by a crash or restart, plus Baileys'
+   encrypted copies (<tmp>/document…-enc) from uploads that never finished. */
+function sweepTemp() {
+  let removed = 0;
+  try {
+    const dir = workDir();
+    for (const name of fs.readdirSync(dir)) {
+      const full = path.join(dir, name);
+      if (ACTIVE.has(full) || !MOVIE_FILE_RE.test(name)) continue;
+      try { fs.unlinkSync(full); removed++; } catch {}
+    }
+  } catch {}
+  try {
+    const tmp = require('os').tmpdir();
+    const cutoff = Date.now() - ENC_STALE_MS;
+    for (const name of fs.readdirSync(tmp)) {
+      if (!/^document.+-enc$/.test(name)) continue;
+      const full = path.join(tmp, name);
+      try { if (fs.statSync(full).mtimeMs < cutoff) { fs.unlinkSync(full); removed++; } } catch {}
+    }
+  } catch {}
+  if (removed) console.log('[movie-dl] cleared ' + removed + ' leftover temp file(s)');
+  return removed;
 }
 
 /* ── small helpers ─────────────────────────────────────────────────────── */
@@ -100,20 +136,33 @@ function episodeLabel(name, i) {
 let _fetch = (...a) => fetch(...a);
 
 async function api(pathname, params) {
+  try {
+    return await apiOnce(pathname, params);
+  } catch (e) {
+    if (!(e instanceof UserError) || !e.retry) throw e;
+    await new Promise((r) => setTimeout(r, 1500));
+    return apiOnce(pathname, params);
+  }
+}
+
+async function apiOnce(pathname, params) {
   const u = new URL(API_BASE + pathname);
   for (const [k, v] of Object.entries(params || {})) if (v !== undefined && v !== null && v !== '') u.searchParams.set(k, String(v));
   let res;
   try {
     res = await _fetch(u.toString(), { headers: { 'X-API-Key': API_KEY, 'Accept': 'application/json', 'User-Agent': UA }, signal: AbortSignal.timeout(60000) });
   } catch (e) {
-    throw uerr('❌ Movie server is not responding. Try again in a moment.');
+    throw Object.assign(uerr('❌ Movie server is not responding. Try again in a moment.'), { retry: true });
   }
   let body = null;
   try { body = await res.json(); } catch {}
   const msg = String(body?.error || body?.message || '');
   if (res.status === 429 || /limit|quota/i.test(msg) && !body?.success) throw uerr('❌ Movie API limit reached for now. Try again later.');
   if (res.status === 401 || res.status === 403 || /api ?key/i.test(msg) && !body?.success) throw uerr('❌ Movie API key was rejected.');
-  if (!res.ok || !body) throw uerr('❌ Movie server error (' + res.status + '). Try again later.');
+  if (!res.ok || !body) {
+    const why = /timeout/i.test(String(body?.message || '')) ? 'timed out' : 'error (' + res.status + ')';
+    throw Object.assign(uerr('❌ Movie server ' + why + '. Try again later.'), { retry: res.status >= 500 });
+  }
   if (body.success === false) throw uerr('❌ ' + (msg || 'Movie server returned an error.'));
   return body;
 }
@@ -231,6 +280,17 @@ async function directLink(hoster) {
 function freeBytes(dir) {
   try { const s = fs.statfsSync(dir); return Number(s.bavail) * Number(s.bsize); } catch { return Infinity; }
 }
+/* Sending makes an encrypted copy of the whole file in os.tmpdir(), so the
+   bot needs room for the file twice when both live on the same disk.
+   `alreadyOnDisk` = bytes of the file that are already written. */
+function hasRoomFor(size, alreadyOnDisk = 0) {
+  const dir = workDir();
+  const tmp = require('os').tmpdir();
+  let sameDisk = true;
+  try { sameDisk = fs.statSync(dir).dev === fs.statSync(tmp).dev; } catch {}
+  if (sameDisk) return freeBytes(dir) >= size * 2 - alreadyOnDisk + DISK_MARGIN;
+  return freeBytes(dir) >= size - alreadyOnDisk + DISK_MARGIN && freeBytes(tmp) >= size + DISK_MARGIN;
+}
 
 /* Native http(s) GET with manual redirects. Big files use this instead of
    fetch(): undici can crash the process when a huge body is paused and the
@@ -271,7 +331,8 @@ async function downloadToDisk(link, wantedName) {
   const total = Number(res.headers['content-length']) || link.size || 0;
   if (total > MAX_BYTES) { drop(); throw uerr(`❌ File is ${fmtBytes(total)}, over WhatsApp's 2 GB limit.`); }
   const dir = workDir();
-  if (total && freeBytes(dir) < total + 50 * 1024 * 1024) { drop(); throw uerr(`❌ Not enough disk space on the bot server for this ${fmtBytes(total)} file.`); }
+  sweepTemp();
+  if (total && !hasRoomFor(total)) { drop(); throw uerr(`❌ Not enough disk space on the bot server for this ${fmtBytes(total)} file.`); }
 
   const disp = String(res.headers['content-disposition'] || '');
   const dispName = (disp.match(/filename\*=UTF-8''([^;]+)/i) || [])[1] || (disp.match(/filename="?([^";]+)"?/i) || [])[1];
@@ -280,6 +341,7 @@ async function downloadToDisk(link, wantedName) {
   try { dn = dispName ? decodeURIComponent(dispName) : ''; } catch { dn = dispName || ''; }
   const name = safeFileName(link.name || dn || wantedName || fromUrl, path.extname(fromUrl) || '.mp4');
   const file = path.join(dir, Date.now().toString(36) + '-' + crypto.randomBytes(5).toString('hex') + path.extname(name));
+  ACTIVE.add(file);
   const out = fs.createWriteStream(file);
   let got = 0;
   try {
@@ -298,30 +360,42 @@ async function downloadToDisk(link, wantedName) {
   } catch (e) {
     drop();
     try { out.destroy(); } catch {}
-    await fsp.unlink(file).catch(() => {});
+    await removeTemp(file);
     if (e instanceof UserError) throw e;
     if (/ENOSPC/.test(String(e?.code || e?.message))) throw uerr('❌ Bot server ran out of disk space during the download.');
     throw uerr('❌ Download was interrupted. Try again.');
   }
-  if (total && got < total) { await fsp.unlink(file).catch(() => {}); throw uerr('❌ Download was incomplete. Try again.'); }
-  if (got < 1024) { await fsp.unlink(file).catch(() => {}); throw uerr('❌ Host sent an empty file. Try another result.'); }
+  if (total && got < total) { await removeTemp(file); throw uerr('❌ Download was incomplete. Try again.'); }
+  if (got < 1024) { await removeTemp(file); throw uerr('❌ Host sent an empty file. Try another result.'); }
   return { file, name, size: got };
 }
 
+/* Download to disk → send the file from disk → delete it. The file is
+   removed whether WhatsApp accepted it or the send failed / never returned. */
 async function deliver(sock, jid, quoted, entry, caption) {
   const link = await directLink(entry.hoster);
   const dl = await downloadToDisk(link, entry.name);
+  let guard = null;
   try {
-    await sock.sendMessage(jid, {
+    // Size was unknown before the download: check room for the encrypted copy now.
+    if (!hasRoomFor(dl.size, dl.size)) throw uerr(`❌ Not enough disk space on the bot server to send this ${fmtBytes(dl.size)} file.`);
+    const send = sock.sendMessage(jid, {
       document: { url: dl.file },
       mimetype: mimeFor(dl.name),
       fileName: dl.name,
       caption: caption || undefined
     }, { quoted, mediaUploadTimeoutMs: UPLOAD_TIMEOUT_MS, __miasNoMediaCache: true });
-  } catch (e) {
-    throw uerr('❌ WhatsApp upload failed: ' + String(e?.message || e).slice(0, 120));
+    const timeout = new Promise((_, reject) => { guard = setTimeout(() => reject(new Error('upload timed out')), SEND_GUARD_MS); });
+    try {
+      await Promise.race([send, timeout]);
+    } catch (e) {
+      send.catch(() => {});
+      throw uerr('❌ WhatsApp upload failed: ' + String(e?.message || e).slice(0, 120));
+    }
   } finally {
-    await fsp.unlink(dl.file).catch(() => {});
+    if (guard) clearTimeout(guard);
+    await removeTemp(dl.file);
+    console.log('[movie-dl] temp cleared: ' + path.basename(dl.file) + ' (' + fmtBytes(dl.size) + ')');
   }
 }
 
@@ -503,6 +577,7 @@ async function handleNumberReply(P, sock, msg, body) {
 /* ── install into the live command chain ───────────────────────────────── */
 function install(P) {
   if (!P || typeof P.cmd !== 'function') throw new Error('movie-dl: cmd() missing');
+  sweepTemp(); // nothing is downloading at boot: clear files a crash or restart left behind
   P.cmd(['nkiri'], { desc: 'Search & download movies/series from Nkiri', category: 'DOWNLOAD' }, makeCommand(P, 'nkiri'));
   P.cmd(['netnaija'], { desc: 'Search & download movies from NetNaija', category: 'DOWNLOAD' }, makeCommand(P, 'netnaija'));
 
@@ -534,7 +609,7 @@ module.exports = {
   _internals: {
     api, searchSource, resolvePage, directLink, downloadToDisk, deliver, handleNumberReply, makeCommand,
     buildCaption, buildFilesCaption, cleanTitle, episodeLabel, safeFileName, mimeFor, fileNameFromUrl,
-    CARDS, hasPending, quotedId, UserError, MAX_BYTES, API_KEY,
+    CARDS, hasPending, quotedId, UserError, MAX_BYTES, API_KEY, ACTIVE, sweepTemp, hasRoomFor, workDir,
     setFetch(f) { _fetch = f; }, resetNet9ja() { _net9jaDead.until = 0; }
   }
 };

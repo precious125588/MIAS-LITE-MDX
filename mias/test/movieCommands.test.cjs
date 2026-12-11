@@ -230,3 +230,63 @@ test('helpers', () => {
   assert.strictEqual(I.safeFileName('A.WEBRip.Downloaded.From.TheNkiri.Com.mkv'), 'A.WEBRip.mkv');
   assert.strictEqual(I.safeFileName('X.S01E01.NaijaPrey.TV.mkv'), 'X.S01E01.mkv');
 });
+
+test('temp file is deleted after a failed WhatsApp upload too', async () => {
+  apiRoutes = { '/nkiri/download': () => ({ body: { success: true, filename: 'Fail.mkv', bytes: FILE.length, download_url: base + '/file.mkv' } }) };
+  let seen = null;
+  const sock = { async sendMessage(jid, content) { seen = content.document.url; assert.ok(fs.existsSync(seen), 'file on disk during the send'); throw new Error('media upload failed on all hosts'); } };
+  const p = P();
+  await I.makeCommand(p, 'nkiri')(sock, msg('x'), ['https://downloadwella.com/z/Fail.mkv.html']);
+  assert.deepStrictEqual(p.reacts, ['🌀', '❌']);
+  assert.match(p.replies[0], /^❌ WhatsApp upload failed: media upload failed/);
+  assert.strictEqual(fs.existsSync(seen), false, 'temp cleared after failure');
+  assert.strictEqual(I.ACTIVE.size, 0);
+  assert.deepStrictEqual(fs.readdirSync(I.workDir()), [], 'movie folder is empty');
+});
+
+test('every delivery leaves the movie folder empty', async () => {
+  apiRoutes = { '/nkiri/download': () => ({ body: { success: true, filename: 'Ok.mkv', bytes: FILE.length, download_url: base + '/file.mkv' } }) };
+  const p = P(); const sock = fakeSock();
+  await I.makeCommand(p, 'nkiri')(sock, msg('x'), ['https://downloadwella.com/z/Ok.mkv.html']);
+  assert.deepStrictEqual(p.reacts, ['🌀', '✅']);
+  assert.strictEqual(sock.sent[0].docExists, true);
+  assert.strictEqual(I.ACTIVE.size, 0);
+  assert.deepStrictEqual(fs.readdirSync(I.workDir()), []);
+});
+
+test('leftovers from a crash are swept, files in use are kept', () => {
+  const dir = I.workDir();
+  const old = path.join(dir, 'abc123-0123456789.mkv');
+  const busy = path.join(dir, 'def456-abcdefabcd.mp4');
+  const other = path.join(dir, 'keep-me.txt');
+  for (const f of [old, busy, other]) fs.writeFileSync(f, 'x');
+  I.ACTIVE.add(busy);
+  I.sweepTemp();
+  assert.strictEqual(fs.existsSync(old), false);
+  assert.strictEqual(fs.existsSync(busy), true);
+  assert.strictEqual(fs.existsSync(other), true);
+  I.ACTIVE.delete(busy);
+  for (const f of [busy, other]) fs.unlinkSync(f);
+});
+
+test('disk check counts the encrypted copy made while sending', () => {
+  assert.strictEqual(I.hasRoomFor(1024), true);
+  assert.strictEqual(I.hasRoomFor(Number.MAX_SAFE_INTEGER / 4), false);
+});
+
+test('movie server hiccup (500) is retried once', async () => {
+  let calls = 0;
+  apiRoutes = { '/movies/search': () => (++calls === 1
+    ? { status: 500, body: { success: false, error: 'Search failed', message: 'timeout of 12000ms exceeded' } }
+    : { body: { success: true, results: [{ title: 'Avatar (2009)', url: 'https://thenkiri.com/avatar', downloadLinks: ['https://downloadwella.com/a/Avatar.mkv.html'] }] } }) };
+  const p = P(); const sock = fakeSock();
+  await I.makeCommand(p, 'nkiri')(sock, msg('x'), ['avatar']);
+  assert.strictEqual(calls, 2);
+  assert.deepStrictEqual(p.reacts, ['🌀', '✅']);
+  calls = 0;
+  apiRoutes = { '/movies/search': () => (++calls, { status: 500, body: { success: false, error: 'Search failed', message: 'timeout of 12000ms exceeded' } }) };
+  const p2 = P();
+  await I.makeCommand(p2, 'nkiri')(fakeSock(), msg('x'), ['avatar']);
+  assert.strictEqual(calls, 2);
+  assert.strictEqual(p2.replies[0], '❌ Movie server timed out. Try again later.');
+});
