@@ -657,7 +657,8 @@ test('naijaprey: whole-season files are offered for an episode; season ZIPs list
   const s1 = await I.searchFor('naijaprey', 'prey show s1 ep2');
   assert.strictEqual(s1.results.length, 1);
   assert.strictEqual(s1.results[0].pack, true);
-  assert.match(I.buildCaption('naijaprey', 'prey show s1 ep2', s1.results), /Prey Show \(Season 1 – 2\) \[Drama\] · _Full season 1 \(no single episodes\)_/);
+  // np-downloader season pages are often Mega folders: the episode is picked inside on download
+  assert.match(I.buildCaption('naijaprey', 'prey show s1 ep2', s1.results), /Prey Show \(Season 1 – 2\) \[Drama\] · \*S01E02\* _\(from the Season 1 folder\)_/);
   assert.ok(/complete-season-1\/$/.test(s1.results[0].entries[0].hoster));
   const s3 = await I.searchFor('naijaprey', 'prey show s3');
   const files = I.seasonEntries(s3.results[0].entries, s3.want, s3.results[0].title);
@@ -726,19 +727,29 @@ function fakeMega(nodes) {
       fromURL(u) {
         calls.push(u);
         if (!/^https:\/\/mega\.nz\//.test(u)) throw new Error('Invalid URL: wrong hostname');
-        const n = nodes[u.split('#')[0]];
+        if (/#[^/]*\/folder\//.test(u)) throw new Error('Invalid argument: sub-folder form'); // real megajs rejects it
+        const root = nodes[u.split('#')[0]];
+        const sub = (u.split('#')[1] || '').split('/file/')[1];
+        const rootId = u.split('#')[0].split('/').pop();
         return {
           async loadAttributes() {
-            if (!n) throw new Error('ENOENT (-9): Object (typically, node or user) not found. Wrong password?');
-            if (n.error) throw new Error(n.error);
-            const wrap = (x) => (x.directory ? { directory: true, children: x.children.map(wrap) } : {
+            if (!root) throw new Error('ENOENT (-9): Object (typically, node or user) not found. Wrong password?');
+            if (root.error) throw new Error(root.error);
+            const byId = {};
+            const wrap = (x) => {
+              const w = x.directory ? { directory: true, name: x.name, children: x.children.map(wrap) } : {
               name: x.name, size: x.size ?? (x.data ? x.data.length : 0),
               download() {
                 if (x.streamError) { const r = new Readable({ read() {} }); setImmediate(() => r.emit('error', Object.assign(new Error(x.streamError), { timeLimit: x.timeLimit }))); return r; }
                 return Readable.from([x.data.subarray(0, 1024 * 1024), x.data.subarray(1024 * 1024)]);
               }
-            });
-            return wrap(n);
+              };
+              if (x.id) { w.downloadId = [rootId, x.id]; byId[x.id] = w; }
+              return w;
+            };
+            const top = wrap(root);
+            if (sub) { if (!byId[sub]) throw new Error('Node (file or folder) not found in folder'); return byId[sub]; }
+            return top;
           }
         };
       }
@@ -782,14 +793,14 @@ test('mega: np-downloader page that only has a Mega link → file is downloaded 
   assert.strictEqual(apiCalls.length, 0);
 });
 
-test('mega: direct Mega link on all 4 commands; folder link sends the biggest video; www. is accepted', async () => {
+test('mega: direct Mega link on all 4 commands; folder link lists its videos; www. is accepted', async () => {
   const before = new Set(I.ACTIVE);
   const data = crypto.randomBytes(1500 * 1024);
   const mega = fakeMega({
     'https://mega.nz/file/One': { name: 'One.mp4', data },
     'https://mega.nz/folder/Fold': { directory: true, children: [
-      { name: 'readme.txt', data: crypto.randomBytes(5000) },
-      { directory: true, children: [{ name: 'Small.mkv', data: crypto.randomBytes(2000) }, { name: 'Big.Episode.mkv', data }] }
+      { name: 'readme.txt', id: 'R', data: crypto.randomBytes(5000) },
+      { directory: true, id: 'D', children: [{ name: 'Small.mkv', id: 'S', data: crypto.randomBytes(2000) }, { name: 'Big.Episode.mkv', id: 'B', data }] }
     ] }
   });
   I.setMega(mega);
@@ -803,7 +814,14 @@ test('mega: direct Mega link on all 4 commands; folder link sends the biggest vi
   const p = P(); const sock = fakeSock();
   await I.makeCommand(p, 'nkiri')(sock, msg('x'), ['https://mega.nz/folder/Fold#fk']);
   assert.deepStrictEqual(p.reacts, ['🌀', '✅'], String(p.replies));
-  assert.strictEqual(sock.sent[0].content.fileName, 'Big.Episode.mkv');
+  // videos only (readme.txt skipped), as a numbered list
+  assert.match(sock.sent[0].content.text, /\*1\.\* Big\.Episode\n\*2\.\* Small/);
+  const p2 = P();
+  await I.handleNumberReply(p2, sock, msg('1', 'CARD1'), '1');
+  assert.deepStrictEqual(p2.reacts, ['🌀', '✅'], String(p2.replies));
+  assert.strictEqual(sock.sent[1].content.fileName, 'Big.Episode.mkv');
+  assert.strictEqual(sock.sent[1].docSize, data.length);
+  assert.ok(mega.calls.includes('https://mega.nz/folder/Fold#fk/file/B'));
   assert.ok(mega.calls.includes('https://mega.nz/file/One#k1'));
   assert.deepStrictEqual([...I.ACTIVE].filter((f) => !before.has(f)), [], 'no Mega temp file left tracked');
 });
@@ -840,4 +858,117 @@ test('mega: clear errors for quota, removed file, broken key, over 2 GB; temp fi
   assert.deepStrictEqual([...I.ACTIVE].filter((f) => !before.has(f)), [], 'no Mega temp file left tracked');
   const left = fs.readdirSync(I.workDir()).filter((f) => !before.has(path.join(I.workDir(), f)) && !f.startsWith('.'));
   assert.deepStrictEqual(left, []);
+});
+
+/* ── np-downloader pages: the real download button, not the page's own link ── */
+// Built like the live Game of Thrones post (Dec 2026): a season table of bare
+// "DOWNLOAD" buttons → np-downloader pages that carry <link rel="canonical">
+// to themselves and an sdm_download button to a Mega sub-folder of episodes.
+function gotRoutes() {
+  const sdm = (n, mega) => () => ({ body:
+    `<html><head><link rel="canonical" href="https://vdl.np-downloader.com/sdm_downloads/download-thrones-complete-season-${n}/" />` +
+    `<link rel='shortlink' href='https://vdl.np-downloader.com/?p=2127${n}' /></head><body>` +
+    `<a href="https://vdl.np-downloader.com/sdm_downloads/download-thrones-complete-season-${n}/">Download Thrones Season ${n}</a>` +
+    `<a class="sdm_download black" href="${mega}">Download Page</a>` +
+    `<a class='button' href='https://subttsearch.com/search-results/?query=Thrones'>Subtitles</a></body></html>` });
+  const row = (n) => `<tr><td>${n}</td><td>201${n}</td><td><strong><a href="https://vdl.np-downloader.com/sdm_downloads/download-thrones-complete-season-${n}/" rel="nofollow noopener">DOWNLOAD</a></strong></td></tr>`;
+  return {
+    'www.naijaprey.tv/wp-json/wp/v2/search': () => json([{ id: 88, title: 'Thrones (Season 1 &#8211; 2) [Action]', url: 'https://www.naijaprey.tv/thrones/', type: 'post' }]),
+    'www.naijaprey.tv/wp-json/wp/v2/posts': () => json([{ id: 88, title: { rendered: 'Thrones (Season 1 &#8211; 2) [Action]' }, link: 'https://www.naijaprey.tv/thrones/',
+      content: { rendered: '<a href="/tag/hollywood-movies/">More</a><table><thead><tr><th>SEASON</th><th>DATE</th><th>LINK</th></tr></thead><tbody>' + row(1) + row(2) + '</tbody></table>' } }]),
+    'vdl.np-downloader.com/sdm_downloads/download-thrones-complete-season-1/': sdm(1, 'https://mega.nz/folder/S1root#k1'),
+    'vdl.np-downloader.com/sdm_downloads/download-thrones-complete-season-2/': sdm(2, 'https://mega.nz/folder/S2root#k2/folder/S2sub')
+  };
+}
+function gotMega() {
+  const ep = (s, e, data) => ({ name: `Thrones.S0${s}E0${e}.1080p.mkv`, id: `s${s}e${e}`, data: data || crypto.randomBytes(1200 + e) });
+  return fakeMega({
+    'https://mega.nz/folder/S1root': { directory: true, children: [ep(1, 2), ep(1, 1), ep(1, 3)] },
+    'https://mega.nz/folder/S2root': { directory: true, children: [{ directory: true, id: 'S2sub', name: 'Season 2', children: [ep(2, 3), ep(2, 1), ep(2, 2, crypto.randomBytes(2 * 1024 * 1024 + 7))] }] }
+  });
+}
+
+test('np-downloader: own page link / canonical tag is never taken as the download (Game of Thrones bug)', async () => {
+  freeRoutes = gotRoutes();
+  const page = 'https://vdl.np-downloader.com/sdm_downloads/download-thrones-complete-season-1/';
+  const html = freeRoutes['vdl.np-downloader.com/sdm_downloads/download-thrones-complete-season-1/']().body;
+  assert.deepStrictEqual(I.hosterLinks(html, page), ['https://mega.nz/folder/S1root#k1']);
+  assert.strictEqual(await I.sdmTarget(html, page), 'https://mega.nz/folder/S1root#k1');
+  assert.ok(I.samePage('https://www.x.com/a/b/?q=1#h', 'https://x.com/a/b'));
+  const d = await I.directLink(page);
+  assert.strictEqual(d.mega, true);
+  assert.strictEqual(d.url, 'https://mega.nz/folder/S1root#k1');
+  // a page with no download at all says so (not "removed from the host")
+  freeRoutes['vdl.np-downloader.com/sdm_downloads/empty/'] = () => ({ body: '<link rel="canonical" href="https://vdl.np-downloader.com/sdm_downloads/empty/"><a href="https://vdl.np-downloader.com/sdm_downloads/empty/">x</a>' });
+  await assert.rejects(I.directLink('https://vdl.np-downloader.com/sdm_downloads/empty/'), /Could not find the download link on that page/);
+  // a page that is really gone still says removed
+  await assert.rejects(I.directLink('https://vdl.np-downloader.com/sdm_downloads/gone/'), /removed from the host/);
+});
+
+test('np-downloader: sdm button that is the plugin redirect is followed to the file host', async () => {
+  const page = 'https://vdl.np-downloader.com/sdm_downloads/redir/';
+  freeRoutes = {
+    'vdl.np-downloader.com/sdm_downloads/redir/': () => ({ body: `<link rel="canonical" href="${page}"><a class="sdm_download green" href="https://vdl.np-downloader.com/?smd_process_download=1&amp;download_id=55">Download</a>` }),
+    'vdl.np-downloader.com/': (p, o) => (p.searchParams.get('download_id') === '55' && o.redirect === 'manual'
+      ? { status: 302, headers: { location: 'https://wildshare.net/abc' }, body: '' } : { status: 404, body: '' })
+  };
+  assert.strictEqual(await I.sdmTarget(freeRoutes['vdl.np-downloader.com/sdm_downloads/redir/']().body, page), 'https://wildshare.net/abc');
+});
+
+test('mega: sub-folder links (folder/X#key/folder/Y) are read', () => {
+  assert.strictEqual(I.megaClean('https://www.mega.nz/folder/A1#key/folder/B2'), 'https://mega.nz/folder/A1#key/file/B2');
+  assert.strictEqual(I.megaClean('https://mega.nz/folder/A1#key'), 'https://mega.nz/folder/A1#key');
+  assert.strictEqual(I.megaClean('https://mega.nz/file/F#k'), 'https://mega.nz/file/F#k');
+});
+
+test('naijaprey Game of Thrones flow: post → season list → Mega season folder → episode list → episode sent', async () => {
+  const before = new Set(I.ACTIVE);
+  apiCalls.length = 0;
+  freeRoutes = gotRoutes();
+  const mega = gotMega();
+  I.setMega(mega);
+  const p = P(); const sock = fakeSock();
+  await I.makeCommand(p, 'naijaprey')(sock, msg('.naijaprey thrones'), ['thrones']);
+  assert.deepStrictEqual(p.reacts, ['🌀', '✅'], String(p.replies));
+  // 1 → the seasons, named from the page link instead of "DOWNLOAD"
+  const p2 = P();
+  await I.handleNumberReply(p2, sock, msg('1', 'CARD1'), '1');
+  assert.deepStrictEqual(p2.reacts, ['🌀', '✅'], String(p2.replies));
+  assert.match(sock.sent[1].content.text, /\*1\.\* Thrones Complete Season 1\n\*2\.\* Thrones Complete Season 2/);
+  // 2 → Season 2 is a Mega sub-folder → its episodes, in order
+  const p3 = P();
+  await I.handleNumberReply(p3, sock, msg('2', 'CARD2'), '2');
+  assert.deepStrictEqual(p3.reacts, ['🌀', '✅'], String(p3.replies));
+  assert.match(sock.sent[2].content.text, /\*1\.\* S02E01\n\*2\.\* S02E02\n\*3\.\* S02E03/);
+  // 2 → S02E02 is downloaded and sent
+  const p4 = P();
+  await I.handleNumberReply(p4, sock, msg('2', 'CARD3'), '2');
+  assert.deepStrictEqual(p4.reacts, ['🌀', '✅'], String(p4.replies));
+  assert.strictEqual(sock.sent[3].content.fileName, 'Thrones.S02E02.1080p.mkv');
+  assert.strictEqual(sock.sent[3].docSize, 2 * 1024 * 1024 + 7);
+  assert.ok(mega.calls.includes('https://mega.nz/folder/S2root#k2/file/s2e2'));
+  assert.ok(!mega.calls.some((u) => /#[^/]*\/folder\//.test(u)), 'sub-folder form never reaches megajs');
+  assert.deepStrictEqual([...I.ACTIVE].filter((f) => !before.has(f)), [], 'no temp file left tracked');
+  assert.strictEqual(apiCalls.length, 0);
+});
+
+test('naijaprey "thrones s2 ep2": the episode is picked inside the Mega season folder and sent', async () => {
+  freeRoutes = gotRoutes();
+  const mega = gotMega();
+  I.setMega(mega);
+  const p = P(); const sock = fakeSock();
+  await I.makeCommand(p, 'naijaprey')(sock, msg('.naijaprey thrones s2 ep2'), ['thrones', 's2', 'ep2']);
+  assert.deepStrictEqual(p.reacts, ['🌀', '✅'], String(p.replies));
+  assert.match(sock.sent[0].content.text || sock.sent[0].content.caption, /\*S02E02\* _\(from the Season 2 folder\)_/);
+  const p2 = P();
+  await I.handleNumberReply(p2, sock, msg('1', 'CARD1'), '1');
+  assert.deepStrictEqual(p2.reacts, ['🌀', '✅'], String(p2.replies));
+  assert.strictEqual(sock.sent[1].content.fileName, 'Thrones.S02E02.1080p.mkv');
+  assert.strictEqual(sock.sent[1].content.caption, '🎬 Thrones — S02E02');
+  // an episode the folder does not have → clear message
+  const p3 = P(); const sock3 = fakeSock();
+  await I.makeCommand(p3, 'naijaprey')(sock3, msg('.naijaprey thrones s1 ep9'), ['thrones', 's1', 'ep9']);
+  const p4 = P();
+  await I.handleNumberReply(p4, sock3, msg('1', 'CARD1'), '1');
+  assert.strictEqual(p4.replies[0], '❌ S01E09 is not in that Mega folder. Try another number.');
 });

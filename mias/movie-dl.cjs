@@ -305,16 +305,36 @@ async function freeGet(url, opts = {}) {
   return null;
 }
 
-function hosterLinks(html) {
+/* Same page? Compares host + path, ignoring "www.", a trailing slash,
+   the query and the #hash. */
+function samePage(a, b) {
+  try {
+    const x = new URL(a); const y = new URL(b);
+    const k = (u) => u.hostname.replace(/^www\./, '').toLowerCase() + u.pathname.replace(/\/+$/, '');
+    return k(x) === k(y);
+  } catch { return false; }
+}
+/* Download links on a page. Only real <a href> links count: <link rel=
+   "canonical"> / shortlink tags in <head> are not download buttons. A link
+   back to the page itself (`self`) is never its download link — that is
+   what hid the Mega folder on np-downloader pages ("file was removed"). */
+function anchorHrefs(html) {
+  return [...String(html || '').matchAll(/<a\b[^>]*?\bhref=["']([^"']+)["']/gi)]
+    .map((m) => m[1].replace(/&amp;|&#038;/g, '&').trim());
+}
+function hosterLinks(html, self) {
   const out = [];
   const mega = [];
-  for (const m of String(html || '').matchAll(/href=["']([^"']+)["']/gi)) {
-    const l = m[1].replace(/&amp;|&#038;/g, '&').trim();
+  for (const l of anchorHrefs(html)) {
+    if (self && samePage(l, self)) continue;
     if (HOSTER_RE.test(l) && !out.includes(l)) out.push(l);
     else if (isMega(l) && !mega.includes(l)) mega.push(l);
   }
   // Mega links are used only when the page has no other download link.
   return out.length ? out : mega;
+}
+function megaLinks(html) {
+  return [...new Set(anchorHrefs(html).filter(isMega))];
 }
 
 function words(s) {
@@ -537,7 +557,7 @@ async function wpSearch(site, q) {
 async function freePageLinks(url) {
   const res = await freeGet(url);
   if (!res || !res.ok) return [];
-  return hosterLinks(await res.text().catch(() => ''));
+  return hosterLinks(await res.text().catch(() => ''), url);
 }
 
 /* Downloadwella free flow: page → POST its download form → direct file link. */
@@ -602,7 +622,7 @@ function hosterEntries(html) {
   const out = [];
   const seen = new Set();
   // Mega links are used only when the post has no other download link.
-  const anyHoster = [...s.matchAll(/href=["']([^"']+)["']/gi)].some((m) => HOSTER_RE.test(decodeEntities(m[1]).trim()));
+  const anyHoster = anchorHrefs(s).some((l) => HOSTER_RE.test(decodeEntities(l).trim()));
   for (const m of s.matchAll(/<a\b[^>]*?href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi)) {
     const l = decodeEntities(m[1]).trim();
     if (!(HOSTER_RE.test(l) || (!anyHoster && isMega(l))) || seen.has(l)) continue;
@@ -619,6 +639,12 @@ function hosterEntries(html) {
       label = prev && !/^d[o0]wnl[o0]ad links?$/i.test(prev) ? prev : (short || text);
     }
     const fname = fileNameFromUrl(l);
+    // A bare "DOWNLOAD" button (e.g. a season table) says nothing: use the
+    // link's page name instead, "download-game-of-thrones-complete-season-1"
+    // → "Game Of Thrones Complete Season 1".
+    if ((!label || /^\[?\s*d[o0]wnl[o0]ad\s*\]?$/i.test(label)) && fname && !/\.[a-z0-9]{2,4}$/i.test(fname) && /[a-z]-[a-z0-9]/i.test(fname) && !isMega(l)) {
+      label = fname.replace(/^d[o0]wnl[o0]ad[-_]+/i, '').replace(/[-_]+/g, ' ').trim().replace(/\b[a-z]/g, (c) => c.toUpperCase());
+    }
     // multi-season posts: the last "SEASON 2 COMPLETE" style heading above the link
     const heads = [...s.slice(0, m.index).matchAll(/<(strong|b|em|h[1-6])\b[^>]*>\s*season\s*0*(\d{1,2})\b[^<]*<\/\1>/gi)];
     const entry = { name: /\.[a-z0-9]{2,4}$/i.test(fname) ? fname : (label || fname), hoster: l };
@@ -938,6 +964,35 @@ function cookieHeader(res, jar) {
   return [...jar.values()].join('; ');
 }
 
+/* np-downloader / dldownload "sdm_downloads" pages (Simple Download
+   Monitor). The real file is behind the plugin's own button
+   (<a class="sdm_download …">); after that any known file host on the
+   page, then Mega. Links back to the page itself or to other sdm pages are
+   never the file. The button can also be the plugin's own redirect
+   (?smd_process_download=1&download_id=…), which is followed once. */
+const SDM_PAGE_RE = /dldownload\.com\.ng|np-downloader\.com/i;
+const isSdmPage = (l) => SDM_PAGE_RE.test(hostOf(l)) && /\/sdm_downloads\//i.test(String(l));
+async function sdmTarget(html, page) {
+  const usable = (l) => l && !samePage(l, page) && (isMega(l) || (HOSTER_RE.test(l) && !isSdmPage(l))) ? l : null;
+  for (const m of String(html || '').matchAll(/<a\b[^>]*?class=["'][^"']*\bsdm_download\b[^"']*["'][^>]*>/gi)) {
+    const href = decodeEntities((m[0].match(/\bhref=["']([^"']+)["']/i) || [])[1] || '').trim();
+    if (!href) continue;
+    let abs;
+    try { abs = new URL(href, page).toString(); } catch { continue; }
+    if (usable(abs)) return abs;
+    if (/[?&]smd_process_download=/i.test(abs)) {
+      const r = await freeGet(abs, { redirect: 'manual', headers: { Referer: page } });
+      const loc = r && r.headers.get('location');
+      if (loc) {
+        const to = new URL(loc, abs).toString();
+        if (!samePage(to, page) && !isSdmPage(to)) return to;
+      }
+    }
+  }
+  const links = hosterLinks(html, page).filter((l) => !isSdmPage(l));
+  return links[0] || megaLinks(html)[0] || null;
+}
+
 /* Hoster link → direct file URL (+ known name/size when the hoster tells us). */
 async function directLink(hoster) {
   const h = hostOf(hoster);
@@ -947,9 +1002,11 @@ async function directLink(hoster) {
   if (/loadedfiles\.net$/.test(h)) return novaDirect(hoster);
   if (/(dldownload\.com\.ng|np-downloader\.com)$/.test(h) && /\/sdm_downloads\//.test(hoster)) {
     const res = await freeGet(hoster);
-    const html = res && res.ok ? await res.text().catch(() => '') : '';
-    const next = hosterLinks(html).find((l) => !/dldownload\.com\.ng|np-downloader\.com/i.test(l));
-    if (!next) throw uerr('❌ That file was removed from the host. Try another result.');
+    if (res && (res.status === 404 || res.status === 410)) throw uerr('❌ That file was removed from the host. Try another result.');
+    if (!res || !res.ok) throw uerr('❌ File host is not responding. Try again later.');
+    const html = await res.text().catch(() => '');
+    const next = await sdmTarget(html, hoster);
+    if (!next) throw uerr('❌ Could not find the download link on that page. Try another result.');
     return directLink(next);
   }
   if (/downloadwella\.com$/.test(h) && /\.html?$/i.test(new URL(hoster).pathname)) {
@@ -1163,10 +1220,52 @@ function withTimeout(p, ms, msg) {
   let t;
   return Promise.race([p, new Promise((_, rej) => { t = setTimeout(() => rej(new Error(msg)), ms); t.unref?.(); })]).finally(() => clearTimeout(t));
 }
+/* megajs only accepts mega.nz / mega.co.nz without "www.", and reads
+   "folder/X#key/file/Y" but not the sub-folder form "folder/X#key/folder/Y"
+   (most season links). Its /file/ part finds files and folders alike. */
+function megaClean(url) {
+  return String(url).trim().replace(/^(https?:\/\/)www\./i, '$1')
+    .replace(/^(https?:\/\/mega(?:\.co)?\.nz\/folder\/[^#\s]+#[^/\s]+)\/folder\//i, '$1/file/');
+}
+/* Opens a Mega link: the file, or the folder node (not walked). */
+async function megaNode(url) {
+  const { File } = megaLib();
+  try {
+    return await withTimeout(File.fromURL(megaClean(url)).loadAttributes(), 60000, 'mega timeout');
+  } catch (e) {
+    if (/mega timeout/.test(String(e?.message))) throw uerr('❌ Mega is not responding. Try again later.');
+    throw megaError(e) || uerr('❌ Could not open that Mega link. Try another result.');
+  }
+}
+/* A Mega folder link → one entry per video in it (episodes in order), each
+   with its own "folder/X#key/file/Y" link. A file link, or a folder with a
+   single video, gives back one entry. */
+async function megaEntries(entry) {
+  const node = await megaNode(entry.hoster);
+  if (!node || !node.directory) return [entry];
+  const all = [];
+  const walk = (n) => { for (const c of n.children || []) { if (c.directory) walk(c); else all.push(c); } };
+  walk(node);
+  const vids = all.filter((f) => VIDEO_EXT_RE.test(f.name || ''));
+  const pool = vids.length ? vids : all;
+  if (!pool.length) throw uerr('❌ That Mega folder is empty. Try another result.');
+  const base = megaClean(entry.hoster).split('/file/')[0];
+  const out = pool.map((f) => {
+    const id = Array.isArray(f.downloadId) ? f.downloadId[f.downloadId.length - 1] : f.downloadId;
+    return { name: f.name || entry.name, hoster: id ? base + '/file/' + id : entry.hoster, size: Number(f.size) || 0 };
+  });
+  const se = (e) => entrySE0(e);
+  if (out.every((e) => se(e).episode !== null)) {
+    out.sort((a, b) => ((se(a).season || 0) - (se(b).season || 0)) || (se(a).episode - se(b).episode));
+  } else {
+    out.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+  }
+  return out;
+}
+
 async function megaOpen(url) {
   const { File } = megaLib();
-  // megajs only accepts mega.nz / mega.co.nz without "www."
-  const clean = String(url).trim().replace(/^(https?:\/\/)www\./i, '$1');
+  const clean = megaClean(url);
   let node;
   try {
     node = await withTimeout(File.fromURL(clean).loadAttributes(), 60000, 'mega timeout');
@@ -1416,6 +1515,7 @@ async function cardImage(results, P) {
 function itemTag(r) {
   const w = r.want;
   if (!w || w.episode === null) return r.category ? ` · _${r.category}_` : '';
+  if (r.pack && mayBeMega(r.entries && r.entries[0])) return ` · *${wantLabel(w)}* _(from the Season ${w.season} folder)_`;
   if (r.pack) return ` · _Full season ${w.season} (no single episodes)_`;
   return ` · *${wantLabel(w)}*`;
 }
@@ -1495,16 +1595,53 @@ async function fail(P, sock, msg, e) {
   try { await P.sendReply(sock, msg, text); } catch {}
 }
 
-async function runEntries(P, sock, msg, source, title, entries) {
+/* The Mega link behind an entry: the entry's own link, or the Mega link an
+   np-downloader page leads to. null = not Mega. */
+async function megaTarget(entry) {
+  if (isMega(entry.hoster)) return entry.hoster;
+  if (isSdmPage(entry.hoster)) {
+    const d = await directLink(entry.hoster);
+    if (d && d.mega) return d.url;
+  }
+  return null;
+}
+// Folder link (not a single file inside one): "folder/X#key", "folder/X#key/folder/Y", "#F!X!key".
+const isMegaFolder = (u) => isMega(u) && /\/folder\/|#F!/i.test(u) && !/#[^/]*\/file\//i.test(u) && !/#F![^!]+![^!]+![^!]+$/i.test(u);
+const mayBeMega = (e) => !!e && (isMega(e.hoster) || isSdmPage(e.hoster));
+
+async function runEntries(P, sock, msg, source, title, entries, want) {
   const jid = msg.key.remoteJid;
   if (entries.length === 1) {
-    await deliver(sock, jid, msg, entries[0], title ? `🎬 ${title.slice(0, 80)}` : '');
-    await react(P, sock, msg, '✅');
-    return;
+    let one = entries[0];
+    let list = [one];
+    // A Mega folder (often a whole season) → its episodes, or the asked-for one.
+    const mega = mayBeMega(one) ? await megaTarget(one) : null;
+    if (mega && isMegaFolder(mega)) {
+      one = { ...one, hoster: mega };
+      list = await megaEntries(one);
+      if (list.length > 1 && hasWant(want) && want.episode !== null) {
+        const hit = list.find((e) => {
+          const x = entrySE0(e);
+          return x.episode === want.episode && (want.season === null || x.season === null || x.season === want.season);
+        });
+        if (!hit) throw uerr(`❌ ${wantLabel(want)} is not in that Mega folder. Try another number.`);
+        list = [hit];
+      }
+    }
+    if (list.length === 1) {
+      const pick = list[0];
+      const label = pick !== one && pick.hoster !== one.hoster ? episodeLabel(pick.name, 0) : '';
+      const cap = [title ? title.slice(0, 80) : '', label && !String(title || '').toLowerCase().includes(label.toLowerCase()) ? label : '']
+        .filter(Boolean).join(' — ');
+      await deliver(sock, jid, msg, pick, cap ? `🎬 ${cap}` : '');
+      await react(P, sock, msg, '✅');
+      return;
+    }
+    entries = list.slice(0, 99); // replies are 1–2 digit numbers
   }
   // several files (series) → episode card
   const sent = await sock.sendMessage(jid, { text: buildFilesCaption(title || SOURCES[source], entries) }, { quoted: msg });
-  saveCard(sent, { jid, sender: senderOf(msg, P), kind: 'files', source, title, items: entries });
+  saveCard(sent, { jid, sender: senderOf(msg, P), kind: 'files', source, title, items: entries, want });
   await react(P, sock, msg, '✅');
 }
 
@@ -1567,6 +1704,11 @@ async function handleNumberReply(P, sock, msg, body) {
   await react(P, sock, msg, '🌀');
   try {
     const item = card.items[n - 1];
+    if (card.kind === 'files' && mayBeMega(item)) {
+      // may be a Mega folder (a whole season) → its episode list
+      await runEntries(P, sock, msg, card.source, `${card.title ? card.title.slice(0, 60) + ' — ' : ''}${episodeLabel(item.name, n - 1)}`, [item], card.want);
+      return true;
+    }
     if (card.kind === 'files') {
       await deliver(sock, msg.key.remoteJid, msg, item, `🎬 ${card.title ? card.title.slice(0, 60) + ' — ' : ''}${episodeLabel(item.name, n - 1)}`);
       await react(P, sock, msg, '✅');
@@ -1584,15 +1726,16 @@ async function handleNumberReply(P, sock, msg, body) {
         ? { entry: entries[0], pack: !!item.pack }
         : pickEpisode(entries, want, item.title);
       if (!hit) throw uerr(`❌ ${wantLabel(want)} is not on that page. Try another number.`);
-      const tag = hit.pack ? `Season ${want.season} (full season)` : wantLabel(want);
-      await runEntries(P, sock, msg, card.source, `${baseName(item.title) || item.title} — ${tag}`, [hit.entry]);
+      // A season that is a Mega folder: the episode is picked inside it.
+      const tag = hit.pack && mayBeMega(hit.entry) ? '' : hit.pack ? `Season ${want.season} (full season)` : wantLabel(want);
+      await runEntries(P, sock, msg, card.source, (baseName(item.title) || item.title) + (tag ? ` — ${tag}` : ''), [hit.entry], want);
       return true;
     }
     if (hasWant(want) && want.season !== null) {
       entries = seasonEntries(entries, want, item.title);
       if (!entries.length) throw uerr(`❌ Season ${want.season} files are not on that page. Try another number.`);
     }
-    await runEntries(P, sock, msg, card.source, item.title, entries);
+    await runEntries(P, sock, msg, card.source, item.title, entries, want);
   } catch (e) {
     await fail(P, sock, msg, e);
   }
@@ -1642,6 +1785,6 @@ module.exports = {
     wpSiteSearch, hosterEntries, novaDirect, novaNext, parseRss, WP_SITES, SOURCES,
     parseQuery, titleSeasons, titleEpisode, baseName, wantFilter, entrySE, seasonEntries, pickEpisode, searchFor,
     buildFilesCaption, isArchive, HOSTER_RE,
-    setFetch(f) { _fetch = f; }, setMega(lib) { _megaLib = lib; }, isMega, megaOpen, resetNet9ja() { _net9jaDead.until = 0; }
+    setFetch(f) { _fetch = f; }, setMega(lib) { _megaLib = lib; }, isMega, megaOpen, megaEntries, megaClean, sdmTarget, samePage, resetNet9ja() { _net9jaDead.until = 0; }
   }
 };
