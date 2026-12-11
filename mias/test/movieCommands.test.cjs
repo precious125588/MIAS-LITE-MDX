@@ -66,18 +66,65 @@ test.before(async () => {
     return realFetch(u, opts);
   });
 });
-test.after(() => { server.close(); });
+test.after(() => { server.close(); waServer.close(); });
+
+/* Fake WhatsApp media server: checks the upload's SHA-256 against the token
+   in the address (like WhatsApp), keeps the encrypted body. */
+const uploads = new Map();
+let waServer, waHost;
+let uploadMode = 'ok';
+const uploadPosts = [];
+test.before(async () => {
+  waServer = http.createServer((req, res) => {
+    const token = decodeURIComponent(new URL(req.url, 'http://x').pathname.split('/').pop());
+    const bufs = [];
+    req.on('data', (c) => bufs.push(c));
+    req.on('end', () => {
+      const body = Buffer.concat(bufs);
+      uploadPosts.push({ path: req.url, len: body.length });
+      if (uploadMode === 'fail') { res.writeHead(500); return res.end('{}'); }
+      const sha = crypto.createHash('sha256').update(body).digest('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+      if (sha !== token || body.length !== Number(req.headers['content-length'])) { res.writeHead(400); return res.end('{"error":"hash mismatch"}'); }
+      uploads.set(token, body);
+      res.end(JSON.stringify({ url: 'https://mmg.whatsapp.net/d/' + token, direct_path: '/d/' + token }));
+    });
+  });
+  await new Promise((r) => waServer.listen(0, '127.0.0.1', r));
+  waHost = '127.0.0.1:' + waServer.address().port;
+  I.setUploadProto('http');
+  I.setBaileys(null);
+});
+/* Decrypts a sent document the way a phone does (MAC checked). */
+function decryptDoc(dm) {
+  const enc = uploads.get(dm.directPath.split('/').pop());
+  assert.ok(enc, 'document was uploaded');
+  const k = I.mediaKeys(dm.mediaKey);
+  const body = enc.subarray(0, -10);
+  const mac = crypto.createHmac('sha256', k.macKey).update(k.iv).update(body).digest().subarray(0, 10);
+  assert.ok(mac.equals(enc.subarray(-10)), 'media MAC is valid');
+  const d = crypto.createDecipheriv('aes-256-cbc', k.cipherKey, k.iv);
+  const plain = Buffer.concat([d.update(body), d.final()]);
+  assert.ok(crypto.createHash('sha256').update(plain).digest().equals(Buffer.from(dm.fileSha256)), 'fileSha256 matches');
+  assert.strictEqual(Number(dm.fileLength), plain.length);
+  return plain;
+}
 
 function fakeSock() {
   const sent = [];
   let n = 0;
   return {
     sent,
+    user: { id: '999@s.whatsapp.net' },
     async sendMessage(jid, content, opts) {
-      const doc = content.document?.url;
-      const rec = { jid, content, opts, docExists: doc ? fs.existsSync(doc) : null, docSize: doc && fs.existsSync(doc) ? fs.statSync(doc).size : 0 };
-      sent.push(rec);
+      assert.ok(!content.document, 'documents are streamed, never sent from a file');
+      sent.push({ jid, content, opts });
       return { key: { id: 'CARD' + (++n), remoteJid: jid } };
+    },
+    async refreshMediaConn() { return { auth: 'AUTH', hosts: [{ hostname: waHost }] }; },
+    async relayMessage(jid, message, opts) {
+      const dm = message.documentMessage;
+      const data = decryptDoc(dm);
+      sent.push({ jid, content: { document: true, fileName: dm.fileName, caption: dm.caption, mimetype: dm.mimetype }, opts, quotedId: dm.contextInfo && dm.contextInfo.stanzaId, docExists: true, docSize: data.length, data });
     }
   };
 }
@@ -141,9 +188,9 @@ test('nkiri search → card with categories, quote a number → document deliver
   assert.strictEqual(doc.docSize, FILE.length);
   assert.strictEqual(doc.content.fileName, 'X2.2003.mkv');
   assert.strictEqual(doc.content.mimetype, 'video/x-matroska');
-  assert.ok(doc.opts.mediaUploadTimeoutMs >= 15 * 60 * 1000);
-  assert.strictEqual(doc.opts.__miasNoMediaCache, true);
-  assert.strictEqual(fs.existsSync(doc.content.document.url), false, 'temp file cleaned');
+  assert.ok(doc.data.equals(FILE), 'phone decrypts the exact file');
+  assert.ok(doc.quotedId, 'replies to the number message');
+  assert.deepStrictEqual(fs.existsSync(I.workDir()) ? fs.readdirSync(I.workDir()) : [], [], 'nothing saved on disk');
 
   // quote 2 → series → episode list → quote 2 again
   const p3 = P();
@@ -152,11 +199,44 @@ test('nkiri search → card with categories, quote a number → document deliver
   assert.match(ep.content.text, /\*1\.\* S02E01/);
   assert.match(ep.content.text, /\*2\.\* S02E02/);
   const p4 = P();
-  await I.handleNumberReply(p4, sock, msg('2', 'CARD3'), '2');
+  await I.handleNumberReply(p4, sock, msg('2', 'CARD2'), '2');
   assert.deepStrictEqual(p4.reacts, ['🌀', '✅']);
   assert.ok(sock.sent[3].content.document);
   assert.match(sock.sent[3].content.caption, /S02E02/);
+
+  // last line of the episode list: ZIP all → one ZIP with both episodes
+  assert.match(ep.content.text, /\*3\.\* 📦 \*ZIP all 2 episodes\* \(one file\)\n\n↩️/);
+  const p5 = P();
+  await I.handleNumberReply(p5, sock, msg('3', 'CARD2'), '3');
+  assert.deepStrictEqual(p5.reacts, ['🌀', '✅'], String(p5.replies));
+  const zip = sock.sent[4];
+  assert.strictEqual(zip.content.mimetype, 'application/zip');
+  assert.match(zip.content.fileName, /All 2 episodes\.zip$/);
+  const files = readZip(zip.data);
+  assert.deepStrictEqual(files.map((f) => f.name), ['Loki.S02E01.mkv', 'Loki.S02E02.mkv']);
+  for (const f of files) assert.ok(f.data.equals(FILE), f.name + ' is byte-exact');
 });
+
+/* Reads a stored ZIP through its central directory, checks every CRC. */
+function readZip(buf) {
+  const eocd = buf.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]));
+  assert.ok(eocd >= 0, 'zip end record');
+  const count = buf.readUInt16LE(eocd + 10);
+  let p = buf.readUInt32LE(eocd + 16);
+  const out = [];
+  for (let i = 0; i < count; i++) {
+    assert.strictEqual(buf.readUInt32LE(p), 0x02014b50);
+    const crc = buf.readUInt32LE(p + 16), size = buf.readUInt32LE(p + 24), nl = buf.readUInt16LE(p + 28), at = buf.readUInt32LE(p + 42);
+    const name = buf.subarray(p + 46, p + 46 + nl).toString();
+    assert.strictEqual(buf.readUInt32LE(at), 0x04034b50);
+    const start = at + 30 + buf.readUInt16LE(at + 26) + buf.readUInt16LE(at + 28);
+    const data = buf.subarray(start, start + size);
+    assert.strictEqual(require('zlib').crc32(data), crc, name + ' CRC');
+    out.push({ name, data });
+    p += 46 + nl;
+  }
+  return out;
+}
 
 test('bad numbers and other people\'s quotes', async () => {
   const sock = fakeSock();
@@ -247,17 +327,44 @@ test('helpers', () => {
   assert.strictEqual(I.safeFileName('X.S01E01.NaijaPrey.TV.mkv'), 'X.S01E01.mkv');
 });
 
-test('temp file is deleted after a failed WhatsApp upload too', async () => {
+test('failed WhatsApp upload gives a clear error and leaves nothing on disk', async () => {
   apiRoutes = { '/nkiri/download': () => ({ body: { success: true, filename: 'Fail.mkv', bytes: FILE.length, download_url: base + '/file.mkv' } }) };
-  let seen = null;
-  const sock = { async sendMessage(jid, content) { seen = content.document.url; assert.ok(fs.existsSync(seen), 'file on disk during the send'); throw new Error('media upload failed on all hosts'); } };
+  const sock = fakeSock();
   const p = P();
-  await I.makeCommand(p, 'nkiri')(sock, msg('x'), ['https://downloadwella.com/z/Fail.mkv.html']);
+  uploadMode = 'fail';
+  try {
+    await I.makeCommand(p, 'nkiri')(sock, msg('x'), ['https://downloadwella.com/z/Fail.mkv.html']);
+  } finally { uploadMode = 'ok'; }
   assert.deepStrictEqual(p.reacts, ['🌀', '❌']);
-  assert.match(p.replies[0], /^❌ WhatsApp upload failed: media upload failed/);
-  assert.strictEqual(fs.existsSync(seen), false, 'temp cleared after failure');
+  assert.match(p.replies[0], /^❌ WhatsApp upload failed: media upload failed on all hosts/);
   assert.strictEqual(I.ACTIVE.size, 0);
   assert.deepStrictEqual(fs.readdirSync(I.workDir()), [], 'movie folder is empty');
+});
+
+test('streaming writes nothing to disk: source read twice, uploaded once, byte-exact', async () => {
+  apiRoutes = { '/nkiri/download': () => ({ body: { success: true, filename: 'Disk.mkv', bytes: FILE.length, download_url: base + '/file.mkv' } }) };
+  const writes = [];
+  const orig = { cws: fs.createWriteStream, wf: fs.writeFile, wfs: fs.writeFileSync, open: fs.promises.open, pwf: fs.promises.writeFile };
+  fs.createWriteStream = (...a) => { writes.push(String(a[0])); return orig.cws.apply(fs, a); };
+  fs.writeFile = (...a) => { writes.push(String(a[0])); return orig.wf.apply(fs, a); };
+  fs.writeFileSync = (...a) => { writes.push(String(a[0])); return orig.wfs.apply(fs, a); };
+  fs.promises.open = (...a) => { writes.push(String(a[0])); return orig.open.apply(fs.promises, a); };
+  fs.promises.writeFile = (...a) => { writes.push(String(a[0])); return orig.pwf.apply(fs.promises, a); };
+  const tmpBefore = new Set(fs.readdirSync(os.tmpdir()));
+  const postsBefore = uploadPosts.length;
+  const sock = fakeSock();
+  const p = P();
+  try {
+    await I.makeCommand(p, 'nkiri')(sock, msg('x'), ['https://downloadwella.com/z/Disk.mkv.html']);
+  } finally {
+    fs.createWriteStream = orig.cws; fs.writeFile = orig.wf; fs.writeFileSync = orig.wfs; fs.promises.open = orig.open; fs.promises.writeFile = orig.pwf;
+  }
+  assert.deepStrictEqual(p.reacts, ['🌀', '✅'], String(p.replies));
+  assert.deepStrictEqual(writes, [], 'no file opened for writing');
+  assert.deepStrictEqual(fs.readdirSync(os.tmpdir()).filter((f) => !tmpBefore.has(f) && /enc|movie|mias/i.test(f)), [], 'no encrypted temp copy');
+  assert.strictEqual(uploadPosts.length - postsBefore, 1, 'one upload');
+  assert.ok(sock.sent[0].data.equals(FILE));
+  assert.strictEqual(sock.sent[0].content.fileName, 'Disk.mkv');
 });
 
 test('every delivery leaves the movie folder empty', async () => {
@@ -285,46 +392,33 @@ test('leftovers from a crash are swept, files in use are kept', () => {
   for (const f of [busy, other]) fs.unlinkSync(f);
 });
 
-test('upload wait timing out keeps the file until the real upload ends, then deletes it', async () => {
+test('upload that never finishes times out with a clear error', async () => {
   apiRoutes = { '/nkiri/download': () => ({ body: { success: true, filename: 'Slow.mkv', bytes: FILE.length, download_url: base + '/file.mkv' } }) };
   const p = P();
-  let finishUpload; let seen = null;
-  const sock = { async sendMessage(jid, content) {
-    if (!content.document) return { key: { id: 'X' } };
-    seen = content.document.url;
-    await new Promise((r) => { finishUpload = r; }); // Baileys still uploading
-    return { key: { id: 'DOC' } };
-  } };
-  process.env.MOVIE_SEND_GUARD_MS = '60';
+  const sock = fakeSock();
+  sock.refreshMediaConn = () => new Promise(() => {}); // WhatsApp never answers
+  process.env.MOVIE_SEND_GUARD_MS = '300';
   try {
     await I.makeCommand(p, 'nkiri')(sock, msg('x'), ['https://downloadwella.com/z/Slow.mkv.html']);
   } finally { delete process.env.MOVIE_SEND_GUARD_MS; }
   assert.deepStrictEqual(p.reacts, ['🌀', '❌']);
   assert.match(p.replies[0], /upload failed: upload timed out/);
-  assert.ok(seen && fs.existsSync(seen), 'file kept while the upload is still running');
-  const tempOwnership = require('../lib/tempDir.cjs');
-  assert.ok(tempOwnership.isProtected(seen), 'still protected from sweepers');
-  I.sweepTemp();
-  assert.ok(fs.existsSync(seen), 'movie sweep does not touch it');
-  finishUpload();
-  for (let i = 0; i < 50 && fs.existsSync(seen); i++) await new Promise((r) => setTimeout(r, 10));
-  assert.strictEqual(fs.existsSync(seen), false, 'deleted once the upload settled');
   assert.strictEqual(I.ACTIVE.size, 0);
 });
 
-test('two downloads at once cannot both claim the same free space', () => {
-  const free = require('../lib/tempDir.cjs').freeBytes(I.workDir());
-  const size = Math.floor(free / 3); // each needs ~2x (file + encrypted copy)
-  const a = I.reserveMovieSpace(size, 0, 't1');
-  assert.ok(a, 'first fits');
-  const b = I.reserveMovieSpace(size, 0, 't2');
-  assert.strictEqual(b, null, 'second is refused while the first holds its room');
-  a.release();
-});
-
-test('disk check counts the encrypted copy made while sending', () => {
-  assert.strictEqual(I.hasRoomFor(1024), true);
-  assert.strictEqual(I.hasRoomFor(Number.MAX_SAFE_INTEGER / 4), false);
+test('encryption matches WhatsApp: MAC, hashes and lengths', async () => {
+  const data = crypto.randomBytes(300001);
+  const mediaKey = crypto.randomBytes(32);
+  const keys = { ...I.mediaKeys(mediaKey), mediaKey };
+  const out = [];
+  async function* src() { for (let i = 0; i < data.length; i += 4097) yield data.subarray(i, i + 4097); }
+  const h = await I.encryptStream(src(), keys, (b) => { out.push(Buffer.from(b)); }, I.MAX_BYTES);
+  const enc = Buffer.concat([...out, h.mac]);
+  assert.strictEqual(enc.length, h.encLength);
+  assert.ok(crypto.createHash('sha256').update(enc).digest().equals(h.fileEncSha256));
+  const d = crypto.createDecipheriv('aes-256-cbc', keys.cipherKey, keys.iv);
+  assert.ok(Buffer.concat([d.update(enc.subarray(0, -10)), d.final()]).equals(data));
+  assert.strictEqual(h.fileLength, data.length);
 });
 
 test('movie server hiccup (500) is retried once', async () => {
@@ -491,7 +585,7 @@ test('9jarocks: /wp/v2/search → posts/<id> → series card with episode labels
   assert.deepStrictEqual(p.reacts, ['🌀', '✅']);
   assert.match(sock.sent[0].content.text || sock.sent[0].content.caption, /9jaRocks\* — rock show\n\n\*1\.\* Rock Show Season 1 \(Complete\)/);
   await I.handleNumberReply(P(), sock, msg('1', 'CARD1'), '1');
-  assert.strictEqual(sock.sent[1].content.text, '📺 *Rock Show Season 1 (Complete)*\n\n*1.* Episode 1\n*2.* Episode 2\n\n↩️ Reply with the number to download');
+  assert.strictEqual(sock.sent[1].content.text, '📺 *Rock Show Season 1 (Complete)*\n\n*1.* Episode 1\n*2.* Episode 2\n*3.* 📦 *ZIP all 2 episodes* (one file)\n\n↩️ Reply with the number to download');
   const p3 = P();
   await I.handleNumberReply(p3, sock, msg('1', 'CARD2'), '1');
   assert.deepStrictEqual(p3.reacts, ['🌀', '✅']);
@@ -610,8 +704,8 @@ test('.9jarocks <show> s2 → card of season-2 posts → season-2 episodes only 
   assert.match(cap, /\*1\.\* Rock Show Season 1 – 2 \(Complete\)\n\*2\.\* Rock Show: Origins Season 2 \(Complete\)\n\n↩️/);
   assert.ok(!/Season 3/.test(cap), 'other seasons are left out');
   await I.handleNumberReply(P(), sock, msg('1', 'CARD1'), '1');
-  assert.strictEqual(sock.sent[1].content.text, '📺 *Rock Show Season 1 – 2 (Complete)*\n\n*1.* Episode 1\n*2.* Episode 2\n*3.* Episode 3\n\n↩️ Reply with the number to download');
-  assert.deepStrictEqual(I.CARDS.get('CARD2').items.map((e) => e.hoster.slice(-16)), ['b1b1b1b1b1b1b1b1', 'aaaabbbbccccdddd', 'b3b3b3b3b3b3b3b3']);
+  assert.strictEqual(sock.sent[1].content.text, '📺 *Rock Show Season 1 – 2 (Complete)*\n\n*1.* Episode 1\n*2.* Episode 2\n*3.* Episode 3\n*4.* 📦 *ZIP all 3 episodes* (one file)\n\n↩️ Reply with the number to download');
+  assert.deepStrictEqual(I.CARDS.get('CARD2').items.filter((e) => !e.zipAll).map((e) => e.hoster.slice(-16)), ['b1b1b1b1b1b1b1b1', 'aaaabbbbccccdddd', 'b3b3b3b3b3b3b3b3']);
   assert.strictEqual(apiCalls.length, 0);
 });
 
@@ -669,8 +763,15 @@ test('naijaprey: whole-season files are offered for an episode; season ZIPs list
   assert.strictEqual(apiCalls.length, 0);
 });
 
+async function readSource(link) {
+  const src = await I.openSource(link, '');
+  const bufs = [];
+  for await (const c of src.chunks) bufs.push(c);
+  return { size: src.size, name: src.name, data: Buffer.concat(bufs) };
+}
+
 test('loadedfiles links download in ranged parts over many connections; byte-exact; retries a dropped part; plain hosts unchanged', async () => {
-  const big = crypto.randomBytes(9 * 1024 * 1024 + 12345);
+  const big = crypto.randomBytes(20 * 1024 * 1024 + 12345);
   let ranged = 0, plain = 0, live = 0, peak = 0, dropOnce = true, rangesOn = true;
   const srv = http.createServer((req, res) => {
     const m = /bytes=(\d+)-(\d*)/.exec(req.headers.range || '');
@@ -690,29 +791,26 @@ test('loadedfiles links download in ranged parts over many connections; byte-exa
   await new Promise((r) => srv.listen(0, '127.0.0.1', r));
   const url = 'http://127.0.0.1:' + srv.address().port + '/x.mkv';
   try {
-    const r1 = await I.downloadToDisk({ url, name: 'Show.S01E01.mkv', parallel: true, headers: {} }, '');
-    assert.ok(fs.readFileSync(r1.file).equals(big), 'ranged file is byte-exact');
+    const r1 = await readSource({ url, name: 'Show.S01E01.mkv', parallel: true, headers: {} });
+    assert.ok(r1.data.equals(big), 'ranged file is byte-exact');
     assert.strictEqual(r1.size, big.length);
     assert.strictEqual(plain, 0);
     assert.ok(ranged >= 8, 'split into parts: ' + ranged);
     assert.ok(peak >= 6, 'parts ran at the same time: ' + peak);
     assert.strictEqual(dropOnce, false, 'a part was dropped and retried');
-    fs.unlinkSync(r1.file);
 
     // host ignores Range → one plain download, same file
     rangesOn = false; plain = 0;
-    const r2 = await I.downloadToDisk({ url, name: 'a.mkv', parallel: true, headers: {} }, '');
-    assert.ok(fs.readFileSync(r2.file).equals(big));
+    const r2 = await readSource({ url, name: 'a.mkv', parallel: true, headers: {} });
+    assert.ok(r2.data.equals(big));
     assert.strictEqual(plain, 1);
-    fs.unlinkSync(r2.file);
 
     // links not marked parallel never send Range
     rangesOn = true; ranged = 0; plain = 0;
-    const r3 = await I.downloadToDisk({ url, name: 'b.mkv', headers: {} }, '');
-    assert.ok(fs.readFileSync(r3.file).equals(big));
+    const r3 = await readSource({ url, name: 'b.mkv', headers: {} });
+    assert.ok(r3.data.equals(big));
     assert.strictEqual(ranged, 0);
     assert.strictEqual(plain, 1);
-    fs.unlinkSync(r3.file);
   } finally { srv.close(); }
 });
 
@@ -788,7 +886,8 @@ test('mega: np-downloader page that only has a Mega link → file is downloaded 
   assert.deepStrictEqual(p2.reacts, ['🌀', '✅'], String(p2.replies));
   assert.strictEqual(sock.sent[1].content.fileName, 'Naija.Mega.Film.2025.mkv');
   assert.strictEqual(sock.sent[1].docSize, data.length);
-  assert.deepStrictEqual(mega.calls, ['https://mega.nz/file/MovieAAA#secretKey']);
+  assert.ok(sock.sent[1].data.equals(data), 'Mega file streamed byte-exact');
+  assert.deepStrictEqual(mega.calls, ['https://mega.nz/file/MovieAAA#secretKey', 'https://mega.nz/file/MovieAAA#secretKey'], 'read twice: hashes, then upload');
   assert.deepStrictEqual([...I.ACTIVE].filter((f) => !before.has(f)), [], 'no Mega temp file left tracked');
   assert.strictEqual(apiCalls.length, 0);
 });
@@ -950,6 +1049,89 @@ test('naijaprey Game of Thrones flow: post → season list → Mega season folde
   assert.ok(!mega.calls.some((u) => /#[^/]*\/folder\//.test(u)), 'sub-folder form never reaches megajs');
   assert.deepStrictEqual([...I.ACTIVE].filter((f) => !before.has(f)), [], 'no temp file left tracked');
   assert.strictEqual(apiCalls.length, 0);
+});
+
+test('naijaprey Game of Thrones: last line "ZIP all" → one ZIP with every episode of the season, streamed', async () => {
+  freeRoutes = gotRoutes();
+  const mega = gotMega();
+  I.setMega(mega);
+  const p = P(); const sock = fakeSock();
+  await I.makeCommand(p, 'naijaprey')(sock, msg('.naijaprey thrones'), ['thrones']);
+  await I.handleNumberReply(P(), sock, msg('1', 'CARD1'), '1');
+  assert.ok(!/ZIP all/.test(sock.sent[1].content.text), 'season list (folders) has no ZIP line');
+  await I.handleNumberReply(P(), sock, msg('2', 'CARD2'), '2');
+  assert.match(sock.sent[2].content.text, /\*3\.\* S02E03\n\*4\.\* 📦 \*ZIP all 3 episodes\* \(one file\)\n\n↩️/);
+  const writes = [];
+  const cws = fs.createWriteStream;
+  fs.createWriteStream = (...a) => { writes.push(String(a[0])); return cws.apply(fs, a); };
+  const p4 = P();
+  try { await I.handleNumberReply(p4, sock, msg('4', 'CARD3'), '4'); } finally { fs.createWriteStream = cws; }
+  assert.deepStrictEqual(p4.reacts, ['🌀', '✅'], String(p4.replies));
+  assert.deepStrictEqual(writes, [], 'nothing written to disk');
+  const zip = sock.sent[3];
+  assert.strictEqual(zip.content.mimetype, 'application/zip');
+  assert.match(zip.content.fileName, /^Thrones .* - All 3 episodes\.zip$/);
+  const files = readZip(zip.data);
+  assert.deepStrictEqual(files.map((f) => f.name), ['Thrones.S02E01.1080p.mkv', 'Thrones.S02E02.1080p.mkv', 'Thrones.S02E03.1080p.mkv']);
+  assert.strictEqual(files[1].data.length, 2 * 1024 * 1024 + 7);
+});
+
+test('ZIP all over 2 GB → clear message before any download; episodes still downloadable one by one', async () => {
+  freeRoutes = gotRoutes();
+  const big = (e) => ({ name: `Thrones.S01E0${e}.1080p.mkv`, id: `s1e${e}`, size: 1.2 * 1024 ** 3, data: crypto.randomBytes(1000) });
+  const mega = fakeMega({
+    'https://mega.nz/folder/S1root': { directory: true, children: [big(1), big(2)] },
+    'https://mega.nz/folder/S2root': { directory: true, children: [] }
+  });
+  let downloads = 0;
+  const fromURL = mega.File.fromURL;
+  mega.File.fromURL = (u) => {
+    const f = fromURL(u);
+    const load = f.loadAttributes;
+    f.loadAttributes = async () => { const n = await load(); if (n.download) { const d = n.download; n.download = (...a) => { downloads++; return d(...a); }; } return n; };
+    return f;
+  };
+  I.setMega(mega);
+  const p = P(); const sock = fakeSock();
+  await I.makeCommand(p, 'naijaprey')(sock, msg('.naijaprey thrones'), ['thrones']);
+  await I.handleNumberReply(P(), sock, msg('1', 'CARD1'), '1');
+  await I.handleNumberReply(P(), sock, msg('1', 'CARD2'), '1');
+  assert.match(sock.sent[2].content.text, /\*3\.\* 📦 \*ZIP all 2 episodes\*/);
+  const p4 = P();
+  await I.handleNumberReply(p4, sock, msg('3', 'CARD3'), '3');
+  assert.deepStrictEqual(p4.reacts, ['🌀', '❌']);
+  assert.match(p4.replies[0], /All 2 episodes together are 2\.40 GB, over WhatsApp's 2 GB limit/);
+  assert.match(p4.replies[0], /download the episodes one by one/);
+  assert.strictEqual(downloads, 0, 'nothing was downloaded');
+  assert.strictEqual(sock.sent.length, 3, 'no file sent');
+  assert.ok(I.CARDS.get('CARD3'), 'episode list still works for one-by-one picks');
+});
+
+test('ZIP all is only for episode lists: a movie with several files gets no ZIP line', () => {
+  const movie = I.withZipAll([
+    { name: 'X2.2003.720p.mkv', hoster: 'https://h/a' },
+    { name: 'X2.2003.1080p.mkv', hoster: 'https://h/b' }
+  ]);
+  assert.ok(!movie.some((e) => e.zipAll));
+  const eps = I.withZipAll([
+    { name: 'Show.S01E01.mkv', hoster: 'https://h/1' },
+    { name: 'Show.S01E02.mkv', hoster: 'https://h/2' },
+    { name: 'Show Subtitles.zip', hoster: 'https://h/s.zip' }
+  ]);
+  assert.strictEqual(eps[eps.length - 1].zipAll, true, 'ZIP is always the last line');
+  assert.deepStrictEqual(eps[eps.length - 1].episodes.map((e) => e.name), ['Show.S01E01.mkv', 'Show.S01E02.mkv'], 'episodes only');
+  const many = I.withZipAll([...Array(120).keys()].map((i) => ({ name: `Show.S01E${String(i + 1).padStart(3, '0')}.mkv`, hoster: 'https://h/' + i })));
+  assert.strictEqual(many.length, 99);
+  assert.strictEqual(many[98].episodes.length, 120, 'ZIP holds every episode, also past the shown lines');
+});
+
+test('streamed ZIP size is exact', async () => {
+  const items = [{ name: 'a.mkv', data: crypto.randomBytes(5000) }, { name: 'b.mkv', data: crypto.randomBytes(7) }];
+  const bufs = [];
+  for await (const c of I.zipChunks(items.map((it) => ({ open: async () => ({ name: it.name, size: it.data.length, chunks: (async function* () { yield it.data; })() }) })))) bufs.push(c);
+  const zip = Buffer.concat(bufs);
+  assert.strictEqual(zip.length, I.zipSize(items.map((it) => ({ size: it.data.length, nameLen: it.name.length }))));
+  assert.deepStrictEqual(readZip(zip).map((f) => f.name), ['a.mkv', 'b.mkv']);
 });
 
 test('naijaprey "thrones s2 ep2": the episode is picked inside the Mega season folder and sent', async () => {

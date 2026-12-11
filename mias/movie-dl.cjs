@@ -19,13 +19,16 @@
    .netnaija <link>
    Status is shown with reactions only: 🌀 working, ✅ delivered, ❌ failed
    (failures also get one clear error line). Files always go out as
-   documents, streamed through disk, up to WhatsApp's 2 GB limit.
+   documents, up to WhatsApp's 2 GB limit, streamed from the host straight
+   into WhatsApp's upload: nothing is saved on the bot server's disk.
    Mega links (mega.nz file / folder) are downloaded and decrypted with
-   megajs, streamed to disk the same way.
+   megajs and streamed the same way.
+   Episode lists end with "ZIP all episodes": every episode of the list in
+   one ZIP, streamed the same way (over 2 GB → a message to download the
+   episodes one by one). Standalone movies never get that option.
    ══════════════════════════════════════════════════════════════════════════ */
 
 const fs = require('fs');
-const fsp = require('fs/promises');
 const path = require('path');
 const crypto = require('crypto');
 
@@ -34,7 +37,6 @@ const API_BASE = 'https://apis.davidcyril.name.ng';
 const API_KEY = process.env.MOVIE_API_KEY || 'dc_live_DGTayILzxRyFE2rq5I2uvgUKY9ACzjoe';
 
 const MAX_BYTES = 2 * 1024 * 1024 * 1024;      // WhatsApp document limit (2 GB)
-const UPLOAD_TIMEOUT_MS = 30 * 60 * 1000;       // big files need a long upload window
 const STALL_MS = 90 * 1000;                     // abort a download that stops sending data
 const PICK_TTL_MS = 30 * 60 * 1000;             // quoted picks stay valid 30 min
 const PENDING_MS = 10 * 60 * 1000;              // bare-number picks only right after the card
@@ -44,15 +46,11 @@ const NET9JA_DEAD_MS = 30 * 60 * 1000;          // skip an empty Net9ja for a wh
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
 
 const SOURCES = { nkiri: 'Nkiri', netnaija: 'NetNaija', naijaprey: 'NaijaPrey', '9jarocks': '9jaRocks' };
-const DISK_MARGIN = 100 * 1024 * 1024;          // keep 100 MB free on top of the file
-const SEND_GUARD_MS = UPLOAD_TIMEOUT_MS + 5 * 60 * 1000; // stop waiting on a send that never returns
 const ENC_STALE_MS = 2 * 60 * 60 * 1000;        // WhatsApp's encrypted copies older than this are leftovers
 // loadedfiles (9jaRocks' host) caps each connection at ~0.2 MB/s but serves
 // byte ranges, so those files download in parts over many connections at once.
 const PAR_CONNS = Math.max(1, Math.min(32, Number(process.env.MOVIE_DL_CONNECTIONS) || 24));
 const FIRST_PART = 2 * 1024 * 1024;             // first ranged request (also tells the file size)
-const MIN_PART = 1024 * 1024;                   // the rest is split so every connection works at once
-const MAX_PART = 16 * 1024 * 1024;
 const PART_TRIES = 5;                           // attempts per part before giving up
 
 const tempOwnership = require('./lib/tempDir.cjs');
@@ -78,11 +76,6 @@ function workDir() {
 const ACTIVE = new Set();   // files of downloads / uploads still running
 const RELEASES = new Map(); // file -> release() of its shared ownership entry
 const MOVIE_FILE_RE = /^[a-z0-9]+-[a-f0-9]{10}(\.[a-z0-9]{1,5})?$/i;
-function trackTemp(file, opId) {
-  ACTIVE.add(file);
-  const release = tempOwnership.protect(file, opId);
-  RELEASES.set(file, release);
-}
 /* Release ownership, delete, and verify. Resolves to the cleanup state:
    'cleanup_success' | 'cleanup_already_absent' | 'cleanup_failed' (a retry
    is then scheduled on the 5-minute cleaner) | 'cleanup_skipped_active'. */
@@ -1034,50 +1027,6 @@ async function directLink(hoster) {
   return { url: hoster, name: '', size: 0, headers: {} };
 }
 
-function freeBytes(dir) {
-  try { const s = fs.statfsSync(dir); return Number(s.bavail) * Number(s.bsize); } catch { return Infinity; }
-}
-/* Sending makes an encrypted copy of the whole file in os.tmpdir(), so the
-   bot needs room for the file twice when both live on the same disk.
-   `alreadyOnDisk` = bytes of the file that are already written. */
-function hasRoomFor(size, alreadyOnDisk = 0) {
-  return !!roomPlan(size, alreadyOnDisk).ok;
-}
-/* Space other running downloads have reserved is not free for this one. */
-function roomPlan(size, alreadyOnDisk = 0) {
-  const dir = workDir();
-  const tmp = require('os').tmpdir();
-  let sameDisk = true;
-  try { sameDisk = fs.statSync(dir).dev === fs.statSync(tmp).dev; } catch {}
-  const freeDir = freeBytes(dir) - tempOwnership.reservedBytes(dir);
-  if (sameDisk) {
-    const need = size * 2 - alreadyOnDisk;
-    return { ok: freeDir >= need + DISK_MARGIN, dir, tmp, sameDisk, need };
-  }
-  const freeTmp = freeBytes(tmp) - tempOwnership.reservedBytes(tmp);
-  const need = size - alreadyOnDisk;
-  return { ok: freeDir >= need + DISK_MARGIN && freeTmp >= size + DISK_MARGIN, dir, tmp, sameDisk, need, tmpNeed: size };
-}
-/* Reserve room for the file and WhatsApp's encrypted copy, so several
-   downloads at once cannot each pass the same free-space check. Returns a
-   reservation with release(), or null when there is not enough room. */
-function reserveMovieSpace(size, alreadyOnDisk, opId) {
-  const plan = roomPlan(size, alreadyOnDisk);
-  if (!plan.ok) {
-    tempOwnership.logLifecycle('disk_space_warning', { opId, detail: `movie needs about ${fmtBytes(plan.need)} more; not enough free space` });
-    return null;
-  }
-  const free = (d) => freeBytes(d);
-  const a = tempOwnership.reserveSpace(Math.max(0, plan.need), { dir: plan.dir, opId, freeBytesFn: free });
-  if (!a) return null;
-  let b = null;
-  if (!plan.sameDisk) {
-    b = tempOwnership.reserveSpace(plan.tmpNeed, { dir: plan.tmp, opId, freeBytesFn: free });
-    if (!b) { a.release(); return null; }
-  }
-  return { release() { a.release(); if (b) b.release(); } };
-}
-
 /* Native http(s) GET with manual redirects. Big files use this instead of
    fetch(): undici can crash the process when a huge body is paused and the
    host closes the socket. */
@@ -1101,95 +1050,6 @@ function httpGet(url, headers, hops = 0) {
   });
 }
 
-/* Ranged download: after the first part, the file is split into parts sized
-   so all PAR_CONNS connections start together (1–16 MB each); connections
-   pull parts from a shared queue, each writing at its own offset.
-   `first` is the already-open response for part 0 (bytes 0..firstEnd). A failed part restarts
-   from its beginning (up to PART_TRIES times; an expired link is fetched
-   again once per failure wave). Returns the bytes written. */
-async function rangedToDisk(first, link, total, firstEnd, file, headers) {
-  await fsp.writeFile(file, '');
-  const parts = [{ start: 0, end: firstEnd, done: 0 }];
-  const rest = total - firstEnd - 1;
-  const size = Math.min(MAX_PART, Math.max(MIN_PART, Math.ceil(rest / PAR_CONNS)));
-  for (let s = firstEnd + 1; s < total; s += size) parts.push({ start: s, end: Math.min(total, s + size) - 1, done: 0 });
-  const active = new Set();
-  let url = link.url;
-  let got = 0;
-  let next = 1;
-  let failed = null;
-  let refreshing = null;
-
-  const writePart = (res, part) => new Promise((resolve, reject) => {
-    active.add(res);
-    const out = fs.createWriteStream(file, { flags: 'r+', start: part.start });
-    const bail = (e) => { try { res.destroy(); } catch {} try { out.destroy(); } catch {} reject(e); };
-    res.setTimeout(STALL_MS, () => res.destroy(new Error('stall')));
-    res.on('data', (c) => { part.done += c.length; got += c.length; });
-    res.on('error', bail);
-    res.on('aborted', () => bail(new Error('aborted')));
-    res.on('close', () => active.delete(res));
-    out.on('error', bail);
-    out.on('finish', resolve);
-    res.pipe(out);
-  });
-
-  const runPart = async (part, firstRes) => {
-    for (let attempt = 0; ; attempt++) {
-      let res = firstRes;
-      firstRes = null;
-      try {
-        if (!res) {
-          res = await httpGet(url, { ...headers, Range: `bytes=${part.start}-${part.end}` });
-          const cr = String(res.headers['content-range'] || '');
-          if (res.statusCode !== 206 || !cr.startsWith(`bytes ${part.start}-`)) {
-            const code = res.statusCode;
-            try { res.destroy(); } catch {}
-            throw Object.assign(new Error('range ' + code), { status: code });
-          }
-        }
-        if (failed) { try { res.destroy(); } catch {} throw failed; }
-        await writePart(res, part);
-        if (part.done !== part.end - part.start + 1) throw new Error('short part');
-        return;
-      } catch (e) {
-        got -= part.done;
-        part.done = 0;
-        if (failed) throw failed;
-        if (e instanceof UserError || /ENOSPC/.test(String(e?.code || e?.message))) throw e;
-        if (attempt + 1 >= PART_TRIES) throw e;
-        if (e.status >= 400 && typeof link.refresh === 'function') {
-          if (!refreshing) {
-            refreshing = link.refresh().then((f) => { if (f && f.url) url = f.url; }).catch(() => {});
-            refreshing.finally(() => setTimeout(() => { refreshing = null; }, 5000));
-          }
-          await refreshing;
-        }
-        await sleep(800 * (attempt + 1));
-      }
-    }
-  };
-
-  const workers = [...Array(Math.min(PAR_CONNS, parts.length)).keys()].map(async (w) => {
-    let part = w === 0 ? parts[0] : null;
-    let firstRes = w === 0 ? first : null;
-    while (!failed) {
-      if (!part) {
-        if (next >= parts.length) return;
-        part = parts[next++];
-      }
-      try { await runPart(part, firstRes); } catch (e) {
-        if (!failed) { failed = e; for (const r of active) { try { r.destroy(); } catch {} } }
-        return;
-      }
-      part = null;
-      firstRes = null;
-    }
-  });
-  await Promise.all(workers);
-  if (failed) throw failed;
-  return got;
-}
 
 /* ── Mega (mega.nz) ─────────────────────────────────────────────────────
    Mega files are encrypted; the key is the part after # in the link.
@@ -1284,71 +1144,144 @@ async function megaOpen(url) {
   }
   return node;
 }
-async function megaToDisk(link, wantedName, opId) {
-  const node = await megaOpen(link.url);
-  const total = Number(node.size) || 0;
-  if (total > MAX_BYTES) throw uerr(`❌ File is ${fmtBytes(total)}, over WhatsApp's 2 GB limit.`);
-  const dir = workDir();
-  sweepTemp({ quiet: false });
-  let reservation = null;
-  if (total) {
-    reservation = reserveMovieSpace(total, 0, opId);
-    if (!reservation) throw uerr(`❌ Not enough disk space on the bot server for this ${fmtBytes(total)} file.`);
-  }
-  const megaName = String(node.name || '');
-  const name = safeFileName(megaName || link.name || wantedName || 'movie', path.extname(megaName) || '.mp4');
-  const file = path.join(dir, Date.now().toString(36) + '-' + crypto.randomBytes(5).toString('hex') + path.extname(name));
-  trackTemp(file, opId);
-  tempOwnership.logLifecycle('download_started', { opId, file, detail: (total ? fmtBytes(total) : 'size unknown') + ' (mega)' });
-  let out = null;
-  let src = null;
-  let got = 0;
-  try {
-    src = node.download({});
-    out = fs.createWriteStream(file);
-    await new Promise((resolve, reject) => {
-      let stall = null;
-      const arm = () => { clearTimeout(stall); stall = setTimeout(() => reject(new Error('stall')), STALL_MS); stall.unref?.(); };
-      arm();
-      src.on('data', (c) => {
-        got += c.length;
-        arm();
-        if (got > MAX_BYTES) reject(uerr("❌ File is over WhatsApp's 2 GB limit."));
-      });
-      src.on('error', (e) => { clearTimeout(stall); reject(e); });
-      out.on('error', (e) => { clearTimeout(stall); reject(e); });
-      out.on('finish', () => { clearTimeout(stall); resolve(); });
-      src.pipe(out);
-    });
-  } catch (e) {
-    try { src && src.destroy && src.destroy(); } catch {}
-    if (out && !out.closed) {
-      await new Promise((r) => { out.once('close', r); try { out.destroy(); } catch { r(); } setTimeout(r, 5000).unref?.(); });
-    }
-    tempOwnership.logLifecycle('download_failed', { opId, file, code: e?.code || null, detail: String(e?.message || e).slice(0, 80) });
-    if (reservation) reservation.release();
-    await removeTemp(file, opId);
-    if (/ENOSPC/.test(String(e?.code || e?.message))) throw uerr('❌ Bot server ran out of disk space during the download.');
-    throw megaError(e) || uerr('❌ Mega download was interrupted. Try again.');
-  }
-  const fail = async (e) => { if (reservation) reservation.release(); await removeTemp(file, opId); throw e; };
-  if (total && got < total) return fail(uerr('❌ Download was incomplete. Try again.'));
-  // megajs checks the file's MAC, so any non-empty file it finished is the real file.
-  if (got === 0) return fail(uerr('❌ Mega sent an empty file. Try another result.'));
-  tempOwnership.logLifecycle('download_completed', { opId, file, detail: fmtBytes(got) + ' (mega)' });
-  return { file, name, size: got, opId, reservation };
+
+/* ── Streaming to WhatsApp (nothing is saved on the host) ─────────────────
+   WhatsApp needs the SHA-256 of the whole encrypted file in the upload
+   address before the upload starts. So every file is read from its source
+   twice, straight from the network, with no copy on disk or in memory:
+     pass 1  source → encrypt → hashes only (bytes are thrown away)
+     pass 2  source → encrypt with the same key → POST to WhatsApp's media
+             server, while the hashes are checked again. If the source sent
+             different bytes the last bytes are never sent and the upload fails.
+   The message is then sent with the uploaded media's keys (relayMessage). */
+
+const MEGA_CONNS = Math.max(1, Math.min(32, Number(process.env.MOVIE_MEGA_CONNECTIONS) || 12));
+const STREAM_PART = 2 * 1024 * 1024;              // ranged part size when a host is read over many connections
+const STREAM_GUARD_MS = 2 * 60 * 60 * 1000;          // two passes of a big file can take a while
+const UPLOAD_IDLE_MS = 2 * 60 * 1000;             // abort an upload socket that goes quiet
+const WA_ORIGIN = 'https://web.whatsapp.com';
+let _uploadProto = 'https';
+let _baileys;                                     // undefined = not loaded yet, null = not available
+
+async function baileysLib() {
+  if (_baileys !== undefined) return _baileys;
+  try { _baileys = await import('@whiskeysockets/baileys'); } catch { _baileys = null; }
+  return _baileys;
 }
 
-/* Stream a direct URL to disk. No total timeout (big files), only a stall timeout.
-   Links marked `parallel` are fetched in ranged parts when the host allows it. */
-async function downloadToDisk(link, wantedName, opId = tempOwnership.newOpId('movie')) {
-  if (link && link.mega) return megaToDisk(link, wantedName, opId);
+/* Document media keys, as WhatsApp derives them from the 32-byte media key. */
+function mediaKeys(mediaKey) {
+  const x = Buffer.from(crypto.hkdfSync('sha256', mediaKey, Buffer.alloc(0), 'WhatsApp Document Keys', 112));
+  return { iv: x.subarray(0, 16), cipherKey: x.subarray(16, 48), macKey: x.subarray(48, 80) };
+}
+
+/* ── sources: fresh, ordered byte streams of a file ────────────────────── */
+
+/* Plain response body as an async iterable, with a stall timeout and a
+   completeness check at the end. */
+async function* bodyChunks(res, total) {
+  let got = 0;
+  res.setTimeout(STALL_MS, () => res.destroy(new Error('stall')));
+  try {
+    for await (const c of res) {
+      got += c.length;
+      if (got > MAX_BYTES) throw uerr("❌ File is over WhatsApp's 2 GB limit.");
+      yield c;
+    }
+  } finally { try { res.destroy(); } catch {} }
+  if (total && got < total) throw uerr('❌ Download was incomplete. Try again.');
+  if (got < 1024) throw uerr('❌ Host sent an empty file. Try another result.');
+}
+
+/* Ranged hosts (loadedfiles caps each connection at ~0.2 MB/s): up to
+   PAR_CONNS parts are fetched at once and handed out strictly in order.
+   Only the parts in flight are held (PAR_CONNS × 2 MB at most). A part that
+   fails is fetched again (an expired link is refreshed). */
+async function* rangedChunks(first, link, total, firstEnd, headers) {
+  const parts = [{ start: 0, end: firstEnd }];
+  for (let s = firstEnd + 1; s < total; s += STREAM_PART) parts.push({ start: s, end: Math.min(total, s + STREAM_PART) - 1 });
+  const active = new Set();
+  let url = link.url;
+  let refreshing = null;
+  let stopped = false;
+
+  const readAll = (res, part) => new Promise((resolve, reject) => {
+    const bufs = [];
+    let n = 0;
+    active.add(res);
+    res.setTimeout(STALL_MS, () => res.destroy(new Error('stall')));
+    res.on('data', (c) => { bufs.push(c); n += c.length; });
+    res.on('error', reject);
+    res.on('aborted', () => reject(new Error('aborted')));
+    res.on('close', () => active.delete(res));
+    res.on('end', () => {
+      if (n !== part.end - part.start + 1) return reject(new Error('short part'));
+      resolve(Buffer.concat(bufs, n));
+    });
+  });
+  const fetchPart = async (part, firstRes) => {
+    for (let attempt = 0; ; attempt++) {
+      let res = firstRes;
+      firstRes = null;
+      try {
+        if (stopped) throw new Error('stopped');
+        if (!res) {
+          res = await httpGet(url, { ...headers, Range: `bytes=${part.start}-${part.end}` });
+          const cr = String(res.headers['content-range'] || '');
+          if (res.statusCode !== 206 || !cr.startsWith(`bytes ${part.start}-`)) {
+            const code = res.statusCode;
+            try { res.destroy(); } catch {}
+            throw Object.assign(new Error('range ' + code), { status: code });
+          }
+        }
+        return await readAll(res, part);
+      } catch (e) {
+        try { res && res.destroy(); } catch {}
+        if (stopped) throw e;
+        if (attempt + 1 >= PART_TRIES) throw uerr('❌ Download was interrupted. Try again.');
+        if (e.status >= 400 && typeof link.refresh === 'function') {
+          if (!refreshing) {
+            refreshing = link.refresh().then((f) => { if (f && f.url) url = f.url; }).catch(() => {});
+            refreshing.finally(() => setTimeout(() => { refreshing = null; }, 5000));
+          }
+          await refreshing;
+        }
+        await sleep(800 * (attempt + 1));
+      }
+    }
+  };
+  const inflight = new Map();
+  let next = 0;
+  const launch = () => {
+    while (!stopped && next < parts.length && inflight.size < PAR_CONNS) {
+      const i = next++;
+      const p = fetchPart(parts[i], i === 0 ? first : null);
+      p.catch(() => {});
+      inflight.set(i, p);
+    }
+  };
+  try {
+    for (let i = 0; i < parts.length; i++) {
+      launch();
+      const buf = await inflight.get(i);
+      inflight.delete(i);
+      yield buf;
+    }
+  } finally {
+    stopped = true;
+    if (next === 0) { try { first.destroy(); } catch {} }
+    for (const r of active) { try { r.destroy(); } catch {} }
+  }
+}
+
+/* Opens a direct link → { size, name, chunks } (size 0 = unknown). */
+async function openHttpSource(link, wantedName) {
   const headers = { 'User-Agent': UA, Accept: '*/*', ...(link.headers || {}) };
   const tryRanges = !!link.parallel && PAR_CONNS > 1;
   let res;
   try {
     res = await httpGet(link.url, tryRanges ? { ...headers, Range: `bytes=0-${FIRST_PART - 1}` } : headers);
-  } catch (e) {
+  } catch {
     throw uerr('❌ Could not reach the file host. Try again later.');
   }
   let rangedTotal = 0;
@@ -1359,7 +1292,6 @@ async function downloadToDisk(link, wantedName, opId = tempOwnership.newOpId('mo
     firstEnd = m ? Number(m[1]) : 0;
     if (firstEnd >= rangedTotal) rangedTotal = 0;
     if (!rangedTotal) {
-      // odd range answer: fall back to one plain download
       try { res.destroy(); } catch {}
       try { res = await httpGet(link.url, headers); } catch { throw uerr('❌ Could not reach the file host. Try again later.'); }
     }
@@ -1367,125 +1299,383 @@ async function downloadToDisk(link, wantedName, opId = tempOwnership.newOpId('mo
   const code = res.statusCode || 0;
   const drop = () => { try { res.destroy(); } catch {} };
   if (code < 200 || code >= 300) { drop(); throw uerr(code === 404 || code === 410 ? '❌ Download link is dead or expired. Try another result.' : '❌ File host error (' + code + '). Try again later.'); }
-  const ctype = String(res.headers['content-type'] || '');
-  if (/text\/html/i.test(ctype)) { drop(); throw uerr('❌ Download link is dead or expired. Try another result.'); }
+  if (/text\/html/i.test(String(res.headers['content-type'] || ''))) { drop(); throw uerr('❌ Download link is dead or expired. Try another result.'); }
   const total = rangedTotal || Number(res.headers['content-length']) || link.size || 0;
   if (total > MAX_BYTES) { drop(); throw uerr(`❌ File is ${fmtBytes(total)}, over WhatsApp's 2 GB limit.`); }
-  const dir = workDir();
-  sweepTemp({ quiet: false });
-  let reservation = null;
-  if (total) {
-    reservation = reserveMovieSpace(total, 0, opId);
-    if (!reservation) { drop(); throw uerr(`❌ Not enough disk space on the bot server for this ${fmtBytes(total)} file.`); }
-  }
-
   const disp = String(res.headers['content-disposition'] || '');
   const dispName = (disp.match(/filename\*=UTF-8''([^;]+)/i) || [])[1] || (disp.match(/filename="?([^";]+)"?/i) || [])[1];
   const fromUrl = fileNameFromUrl(res.finalUrl || link.url);
   let dn = '';
   try { dn = dispName ? decodeURIComponent(dispName) : ''; } catch { dn = dispName || ''; }
   const name = safeFileName(link.name || dn || wantedName || fromUrl, path.extname(fromUrl) || '.mp4');
-  const file = path.join(dir, Date.now().toString(36) + '-' + crypto.randomBytes(5).toString('hex') + path.extname(name));
-  trackTemp(file, opId);
-  tempOwnership.logLifecycle('download_started', { opId, file, detail: total ? fmtBytes(total) : 'size unknown' });
-  let out = null;
-  let got = 0;
-  const failDl = async (e) => {
-    if (reservation) reservation.release();
-    await removeTemp(file, opId);
-    throw e;
-  };
-  try {
-    if (rangedTotal) {
-      got = await rangedToDisk(res, link, rangedTotal, firstEnd, file, headers);
-    } else {
-      out = fs.createWriteStream(file);
-      await new Promise((resolve, reject) => {
-        res.setTimeout(STALL_MS, () => res.destroy(new Error('stall')));
-        res.on('data', (c) => {
-          got += c.length;
-          if (got > MAX_BYTES) res.destroy(uerr("❌ File is over WhatsApp's 2 GB limit."));
-        });
-        res.on('error', reject);
-        res.on('aborted', () => reject(new Error('aborted')));
-        out.on('error', reject);
-        out.on('finish', resolve);
-        res.pipe(out);
-      });
-    }
-  } catch (e) {
-    drop();
-    // Wait for the file writer to close before deleting the partial file.
-    if (out && !out.closed) {
-      await new Promise((r) => { out.once('close', r); try { out.destroy(); } catch { r(); } setTimeout(r, 5000).unref?.(); });
-    }
-    tempOwnership.logLifecycle('download_failed', { opId, file, code: e?.code || null, detail: String(e?.message || e).slice(0, 80) });
-    if (e instanceof UserError) return failDl(e);
-    if (/ENOSPC/.test(String(e?.code || e?.message))) return failDl(uerr('❌ Bot server ran out of disk space during the download.'));
-    return failDl(uerr('❌ Download was interrupted. Try again.'));
-  }
-  if (total && got < total) return failDl(uerr('❌ Download was incomplete. Try again.'));
-  if (got < 1024) return failDl(uerr('❌ Host sent an empty file. Try another result.'));
-  tempOwnership.logLifecycle('download_completed', { opId, file, detail: fmtBytes(got) });
-  return { file, name, size: got, opId, reservation };
+  const chunks = rangedTotal ? rangedChunks(res, link, rangedTotal, firstEnd, headers) : bodyChunks(res, total);
+  return { size: total, name, chunks, close: drop };
 }
 
-/* Download to disk → send the file from disk → delete it. The file is
-   removed whether WhatsApp accepted it or the send failed. If our wait times
-   out while Baileys is still uploading, the user gets the error right away
-   but the file stays protected until that upload really ends, then it is
-   deleted (a crash in between is handled by startup recovery). */
-async function deliver(sock, jid, quoted, entry, caption) {
-  const opId = tempOwnership.newOpId('movie');
-  const link = await directLink(entry.hoster);
-  const dl = await downloadToDisk(link, entry.name, opId);
-  let guard = null;
-  let reservation = dl.reservation || null;
-  let sendSettled = Promise.resolve();
-  let timedOut = false;
-  try {
-    // Size was unknown before the download: reserve room for the encrypted copy now.
-    if (!reservation) {
-      reservation = reserveMovieSpace(dl.size, dl.size, opId);
-      if (!reservation) throw uerr(`❌ Not enough disk space on the bot server to send this ${fmtBytes(dl.size)} file.`);
-    }
-    tempOwnership.logLifecycle('delivery_started', { opId, file: dl.file, detail: fmtBytes(dl.size) });
-    const send = Promise.resolve().then(() => sock.sendMessage(jid, {
-      document: { url: dl.file },
-      mimetype: mimeFor(dl.name),
-      fileName: dl.name,
-      caption: caption || undefined
-    }, { quoted, mediaUploadTimeoutMs: UPLOAD_TIMEOUT_MS, __miasNoMediaCache: true }));
-    sendSettled = send.then(() => {}, () => {});
-    const timeout = new Promise((_, reject) => { guard = setTimeout(() => { timedOut = true; reject(new Error('upload timed out')); }, Number(process.env.MOVIE_SEND_GUARD_MS) || SEND_GUARD_MS); });
+/* Mega: megajs fetches and decrypts over MEGA_CONNS connections. */
+async function openMegaSource(link, wantedName) {
+  const node = await megaOpen(link.url);
+  const total = Number(node.size) || 0;
+  if (total > MAX_BYTES) throw uerr(`❌ File is ${fmtBytes(total)}, over WhatsApp's 2 GB limit.`);
+  const megaName = String(node.name || '');
+  const name = safeFileName(megaName || link.name || wantedName || 'movie', path.extname(megaName) || '.mp4');
+  const src = node.download({ maxConnections: MEGA_CONNS });
+  async function* chunks() {
+    let got = 0;
+    let stall = null;
+    const arm = () => { clearTimeout(stall); stall = setTimeout(() => src.destroy(new Error('stall')), STALL_MS); stall.unref?.(); };
+    arm();
     try {
-      await Promise.race([send, timeout]);
-      tempOwnership.logLifecycle('delivery_succeeded', { opId, file: dl.file });
-    } catch (e) {
-      send.catch(() => {});
-      tempOwnership.logLifecycle('delivery_failed', { opId, file: dl.file, detail: String(e?.message || e).slice(0, 80) });
-      throw uerr('❌ WhatsApp upload failed: ' + String(e?.message || e).slice(0, 120));
-    }
-  } finally {
-    if (guard) clearTimeout(guard);
-    const finish = async () => {
-      await sendSettled;
-      if (reservation) reservation.release();
-      const state = await removeTemp(dl.file, opId);
-      if (state === 'cleanup_success' || state === 'cleanup_already_absent') {
-        console.log('[movie-dl] temp cleared: ' + path.basename(dl.file) + ' (' + fmtBytes(dl.size) + ') op=' + opId);
-      } else {
-        console.warn('[movie-dl] temp NOT cleared: ' + path.basename(dl.file) + ' state=' + state + ' op=' + opId);
+      for await (const c of src) {
+        arm();
+        got += c.length;
+        if (got > MAX_BYTES) throw uerr("❌ File is over WhatsApp's 2 GB limit.");
+        yield c;
       }
-      return state;
+    } catch (e) {
+      if (e instanceof UserError) throw e;
+      throw megaError(e) || uerr('❌ Mega download was interrupted. Try again.');
+    } finally {
+      clearTimeout(stall);
+      try { src.destroy && src.destroy(); } catch {}
+    }
+    if (total && got < total) throw uerr('❌ Download was incomplete. Try again.');
+    if (got === 0) throw uerr('❌ Mega sent an empty file. Try another result.');
+  }
+  return { size: total, name, chunks: chunks(), close: () => { try { src.destroy && src.destroy(); } catch {} } };
+}
+
+function openSource(link, wantedName) {
+  return link && link.mega ? openMegaSource(link, wantedName) : openHttpSource(link, wantedName);
+}
+
+/* ── encryption, upload, send ──────────────────────────────────────────── */
+
+/* Encrypts a plain byte stream for WhatsApp. `sink(buf)` gets every
+   encrypted chunk except the 10-byte MAC (may return a promise for
+   backpressure). Returns the hashes, sizes and MAC. */
+async function encryptStream(chunks, keys, sink, maxBytes, overMsg) {
+  const aes = crypto.createCipheriv('aes-256-cbc', keys.cipherKey, keys.iv);
+  const hmac = crypto.createHmac('sha256', keys.macKey).update(keys.iv);
+  const shaPlain = crypto.createHash('sha256');
+  const shaEnc = crypto.createHash('sha256');
+  let fileLength = 0;
+  let encLength = 0;
+  const out = async (b) => {
+    if (!b.length) return;
+    shaEnc.update(b); hmac.update(b); encLength += b.length;
+    if (sink) await sink(b);
+  };
+  for await (const c of chunks) {
+    fileLength += c.length;
+    if (fileLength > maxBytes) throw uerr(overMsg || "❌ File is over WhatsApp's 2 GB limit.");
+    shaPlain.update(c);
+    await out(aes.update(c));
+  }
+  await out(aes.final());
+  const mac = hmac.digest().subarray(0, 10);
+  shaEnc.update(mac);
+  return { fileLength, encLength: encLength + 10, mac, fileSha256: shaPlain.digest(), fileEncSha256: shaEnc.digest() };
+}
+
+function uploadToken(sha) {
+  return encodeURIComponent(sha.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''));
+}
+
+/* POST one streamed upload. `body(write)` produces the encrypted bytes;
+   returning false means "do not finish" (the request is aborted). */
+function postStream(url, length, body) {
+  return new Promise((resolve, reject) => {
+    const u = new URL(url);
+    const lib = u.protocol === 'http:' ? require('http') : require('https');
+    let settled = false;
+    const done = (fn, v) => { if (!settled) { settled = true; fn(v); } };
+    const req = lib.request(u, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/octet-stream', Origin: WA_ORIGIN, 'Content-Length': length },
+      timeout: UPLOAD_IDLE_MS
+    }, (res) => {
+      let txt = '';
+      res.on('data', (c) => { txt += c; });
+      res.on('end', () => { let j; try { j = JSON.parse(txt); } catch {} done(resolve, j || { status: res.statusCode }); });
+      res.on('error', (e) => done(reject, e));
+    });
+    req.on('timeout', () => req.destroy(new Error('upload timed out')));
+    req.on('error', (e) => done(reject, e));
+    const write = (b) => {
+      if (req.destroyed) throw new Error('upload connection closed');
+      if (!req.write(b)) {
+        return new Promise((r, j) => {
+          const ok = () => { req.off('close', bad); r(); };
+          const bad = () => { req.off('drain', ok); j(new Error('upload connection closed')); };
+          req.once('drain', ok);
+          req.once('close', bad);
+        });
+      }
     };
-    if (timedOut) {
-      console.warn('[movie-dl] upload wait timed out; keeping ' + path.basename(dl.file) + ' until the upload ends op=' + opId);
-      finish().catch(() => {});
-    } else {
-      await finish();
+    Promise.resolve().then(() => body(write)).then((ok) => {
+      if (ok === false) { req.destroy(new Error('aborted')); return; }
+      req.end();
+    }, (e) => { req.destroy(); done(reject, e); });
+  });
+}
+
+/* Streams the file (pass 2) into WhatsApp's media servers. `open()` gives a
+   fresh source each time. Tries each upload host once. */
+async function uploadStreamed(sock, open, keys, h1) {
+  if (typeof sock.refreshMediaConn !== 'function') throw new Error('this WhatsApp connection cannot stream uploads');
+  let info = await sock.refreshMediaConn(false);
+  const token = uploadToken(h1.fileEncSha256);
+  let lastErr = null;
+  for (const { hostname } of (info && info.hosts) || []) {
+    const url = `${_uploadProto}://${hostname}/mms/document/${token}?auth=${encodeURIComponent(info.auth)}&token=${token}`;
+    let src = null;
+    try {
+      src = await open();
+      let h2 = null;
+      const result = await postStream(url, h1.encLength, async (write) => {
+        h2 = await encryptStream(src.chunks, keys, write, h1.fileLength, '❌ The file host sent a different file the second time. Try again.');
+        if (h2.fileLength !== h1.fileLength || !h2.mac.equals(h1.mac)) return false; // source changed: never finish
+        await write(h2.mac);
+        return true;
+      });
+      if (h2 && (h2.fileLength !== h1.fileLength || !h2.mac.equals(h1.mac))) throw uerr('❌ The file host sent a different file the second time. Try again.');
+      if (result && (result.url || result.direct_path)) return { url: result.url || ('https://mmg.whatsapp.net' + result.direct_path), directPath: result.direct_path };
+      lastErr = new Error('upload rejected ' + JSON.stringify(result).slice(0, 80));
+      info = await sock.refreshMediaConn(true);
+    } catch (e) {
+      if (e instanceof UserError) throw e;
+      lastErr = e;
+    } finally {
+      if (src && src.close) src.close();
     }
   }
+  throw new Error('media upload failed on all hosts' + (lastErr ? ' (' + String(lastErr.message || lastErr).slice(0, 80) + ')' : ''));
+}
+
+/* Sends the uploaded document as a normal message (quoted, like before). */
+async function relayDocument(sock, jid, quoted, up, keys, h, meta) {
+  const documentMessage = {
+    url: up.url,
+    directPath: up.directPath,
+    mimetype: meta.mime,
+    title: meta.name,
+    fileName: meta.name,
+    fileSha256: h.fileSha256,
+    fileEncSha256: h.fileEncSha256,
+    fileLength: h.fileLength,
+    mediaKey: keys.mediaKey,
+    mediaKeyTimestamp: Math.floor(Date.now() / 1000)
+  };
+  if (meta.caption) documentMessage.caption = meta.caption;
+  const content = { documentMessage };
+  const B = await baileysLib();
+  if (B && typeof B.generateWAMessageFromContent === 'function') {
+    const wam = B.generateWAMessageFromContent(jid, content, { quoted, userJid: sock.user && sock.user.id });
+    await sock.relayMessage(jid, wam.message, { messageId: wam.key.id });
+    return wam;
+  }
+  if (quoted && quoted.key) {
+    documentMessage.contextInfo = { stanzaId: quoted.key.id, participant: quoted.key.participant || quoted.key.remoteJid, quotedMessage: quoted.message };
+  }
+  const id = '3EB0' + crypto.randomBytes(8).toString('hex').toUpperCase();
+  await sock.relayMessage(jid, content, { messageId: id });
+  return { key: { remoteJid: jid, fromMe: true, id }, message: content };
+}
+
+/* Two passes over the source → WhatsApp. `open()` returns a fresh
+   { size, name, chunks } each call. Nothing touches the disk. */
+async function streamSend(sock, jid, quoted, open, meta = {}) {
+  const opId = tempOwnership.newOpId('movie');
+  const mediaKey = crypto.randomBytes(32);
+  const keys = { ...mediaKeys(mediaKey), mediaKey };
+  const run = async () => {
+    // pass 1: hashes only
+    const first = await open();
+    let h1;
+    try {
+      h1 = await encryptStream(first.chunks, keys, null, MAX_BYTES, meta.overMsg);
+    } finally { if (first.close) first.close(); }
+    const name = meta.name || first.name;
+    tempOwnership.logLifecycle('delivery_started', { opId, detail: fmtBytes(h1.fileLength) + ' streamed' });
+    // pass 2: stream into the upload, then send the message
+    const up = await uploadStreamed(sock, open, keys, h1);
+    const sent = await relayDocument(sock, jid, quoted, up, keys, h1, { name, mime: meta.mime || mimeFor(name), caption: meta.caption });
+    tempOwnership.logLifecycle('delivery_succeeded', { opId });
+    return sent;
+  };
+  let guard = null;
+  const timeout = new Promise((_, reject) => { guard = setTimeout(() => reject(new Error('upload timed out')), Number(process.env.MOVIE_SEND_GUARD_MS) || STREAM_GUARD_MS); guard.unref?.(); });
+  const job = run();
+  job.catch(() => {});
+  try {
+    return await Promise.race([job, timeout]);
+  } catch (e) {
+    tempOwnership.logLifecycle('delivery_failed', { opId, detail: String(e?.message || e).slice(0, 80) });
+    if (e instanceof UserError) throw e;
+    if (/ENOSPC/.test(String(e?.code || e?.message))) throw uerr('❌ Bot server ran out of space.');
+    throw uerr('❌ WhatsApp upload failed: ' + String(e?.message || e).slice(0, 120));
+  } finally {
+    clearTimeout(guard);
+  }
+}
+
+/* One file: hoster link → streamed to WhatsApp. The hoster is resolved
+   again for the second pass (some file hosts give one-time links). */
+async function deliver(sock, jid, quoted, entry, caption) {
+  let link = await directLink(entry.hoster);
+  let uses = 0;
+  const open = async () => {
+    if (uses++ > 0 && !link.mega) link = await directLink(entry.hoster);
+    return openSource(link, entry.name);
+  };
+  return streamSend(sock, jid, quoted, open, { caption: caption || undefined });
+}
+
+/* ── "ZIP all episodes" ────────────────────────────────────────────────────
+   A stored (no compression) ZIP built on the fly, the same bytes every time
+   (fixed date), so it can be streamed twice like any other file. Episodes
+   are read one after another, each straight from its host. */
+let _crcTable = null;
+function crc32(buf, crc = 0) {
+  const z = require('zlib');
+  if (typeof z.crc32 === 'function') return z.crc32(buf, crc);
+  if (!_crcTable) {
+    _crcTable = new Int32Array(256);
+    for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; _crcTable[n] = c; }
+  }
+  let c = ~crc >>> 0;
+  for (let i = 0; i < buf.length; i++) c = _crcTable[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+  return ~c >>> 0;
+}
+const ZIP_TIME = 0;
+const ZIP_DATE = ((2024 - 1980) << 9) | (1 << 5) | 1;
+const ZIP_NAME_MAX = 600; // bytes; names are ≤150 characters
+function zipSize(files) { // exact size for these names and sizes
+  let t = 22;
+  for (const f of files) t += 30 + f.nameLen + f.size + 16 + 46 + f.nameLen;
+  return t;
+}
+function uniqueZipName(name, used) {
+  let n = name;
+  for (let i = 2; used.has(n.toLowerCase()); i++) n = name.replace(/(\.[a-z0-9]{2,4})?$/i, ` (${i})$1`);
+  used.add(n.toLowerCase());
+  return n;
+}
+async function* zipChunks(items) {
+  const cd = [];
+  const used = new Set();
+  let offset = 0;
+  for (let i = 0; i < items.length; i++) {
+    const src = await items[i].open();
+    try {
+      const nameBuf = Buffer.from(uniqueZipName(items[i].name ? items[i].name(src.name) : src.name, used), 'utf8');
+      const lh = Buffer.alloc(30);
+      lh.writeUInt32LE(0x04034b50, 0); lh.writeUInt16LE(20, 4); lh.writeUInt16LE(0x0808, 6); lh.writeUInt16LE(0, 8);
+      lh.writeUInt16LE(ZIP_TIME, 10); lh.writeUInt16LE(ZIP_DATE, 12); lh.writeUInt16LE(nameBuf.length, 26);
+      const at = offset;
+      yield lh; yield nameBuf;
+      offset += 30 + nameBuf.length;
+      let crc = 0;
+      let size = 0;
+      for await (const c of src.chunks) { crc = crc32(c, crc); size += c.length; offset += c.length; yield c; }
+      if (src.size && size !== src.size) throw uerr(`❌ Episode ${i + 1} did not download completely. Try again.`);
+      const dd = Buffer.alloc(16);
+      dd.writeUInt32LE(0x08074b50, 0); dd.writeUInt32LE(crc >>> 0, 4); dd.writeUInt32LE(size, 8); dd.writeUInt32LE(size, 12);
+      yield dd;
+      offset += 16;
+      cd.push({ nameBuf, crc: crc >>> 0, size, at });
+    } finally { if (src.close) src.close(); }
+  }
+  const cdStart = offset;
+  for (const e of cd) {
+    const h = Buffer.alloc(46);
+    h.writeUInt32LE(0x02014b50, 0); h.writeUInt16LE(20, 4); h.writeUInt16LE(20, 6); h.writeUInt16LE(0x0808, 8); h.writeUInt16LE(0, 10);
+    h.writeUInt16LE(ZIP_TIME, 12); h.writeUInt16LE(ZIP_DATE, 14); h.writeUInt32LE(e.crc, 16); h.writeUInt32LE(e.size, 20); h.writeUInt32LE(e.size, 24);
+    h.writeUInt16LE(e.nameBuf.length, 28); h.writeUInt32LE(e.at, 42);
+    yield h; yield e.nameBuf;
+    offset += 46 + e.nameBuf.length;
+  }
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(cd.length, 8); end.writeUInt16LE(cd.length, 10);
+  end.writeUInt32LE(offset - cdStart, 12); end.writeUInt32LE(cdStart, 16);
+  yield end;
+}
+
+/* Name of an episode inside the ZIP. Some hosts give every file the same
+   name, so when the host's name does not carry this episode's number the
+   episode's own label is used (e.g. "Show S01E02.mkv"). */
+function zipEntryName(show, e, srcName) {
+  const want = entrySE(e);
+  if (want.episode === null) return srcName;
+  const got = entrySE0({ name: srcName });
+  if (got.episode === want.episode && (got.season === null || want.season === null || got.season === want.season)) return srcName;
+  const ext = path.extname(srcName) || '.mp4';
+  const nm = String(e.name || '');
+  if (/\bS\d{1,2}[\s.-]*E\d{1,3}\b/i.test(nm)) return safeFileName(nm, ext);
+  const p2 = (n) => String(n).padStart(2, '0');
+  const label = want.season !== null ? `S${p2(want.season)}E${p2(want.episode)}` : `Episode ${want.episode}`;
+  return safeFileName(`${show} ${label}`, ext);
+}
+
+/* Size of a direct link without downloading it (0 = host did not say). */
+async function probeSize(link) {
+  if (link.mega) { const n = await megaOpen(link.url); return Number(n.size) || 0; }
+  if (link.size) return link.size;
+  let res;
+  try { res = await httpGet(link.url, { 'User-Agent': UA, Accept: '*/*', ...(link.headers || {}), Range: 'bytes=0-0' }); } catch { return 0; }
+  try {
+    if (res.statusCode === 404 || res.statusCode === 410) throw uerr('❌ One of the episodes was removed from the host, so the ZIP can\'t be made. Download the episodes one by one.');
+    const m = String(res.headers['content-range'] || '').match(/\/(\d+)\s*$/);
+    if (res.statusCode === 206 && m) return Number(m[1]);
+    if (res.statusCode >= 200 && res.statusCode < 300) return Number(res.headers['content-length']) || 0;
+    return 0;
+  } finally { try { res.destroy(); } catch {} }
+}
+async function mapLimit(list, n, fn) {
+  const out = new Array(list.length);
+  let i = 0;
+  await Promise.all([...Array(Math.min(n, list.length)).keys()].map(async () => {
+    while (i < list.length) { const k = i++; out[k] = await fn(list[k], k); }
+  }));
+  return out;
+}
+function zipTooBigMsg(count, bytes) {
+  return `❌ All ${count} episodes together are ${bytes ? fmtBytes(bytes) : 'over 2 GB'}, over WhatsApp's 2 GB limit for one file, so they can't go in one ZIP.\n` +
+    'Please download the episodes one by one: reply to the episode list with each number.';
+}
+/* Every episode of the list in one ZIP, streamed to WhatsApp. Over 2 GB →
+   a clear message before anything is downloaded. */
+async function deliverZip(sock, jid, quoted, title, episodes) {
+  const count = episodes.length;
+  const resolved = await mapLimit(episodes, 4, async (e) => {
+    const link = await directLink(e.hoster);
+    const size = Number(e.size) || await probeSize(link);
+    return { e, link, size };
+  });
+  const known = resolved.every((r) => r.size > 0);
+  const estimate = zipSize(resolved.map((r) => ({ size: r.size, nameLen: ZIP_NAME_MAX })));
+  const sum = resolved.reduce((a, r) => a + r.size, 0);
+  if (known && estimate > MAX_BYTES) throw uerr(zipTooBigMsg(count, sum));
+  if (!known && sum > MAX_BYTES) throw uerr(zipTooBigMsg(count, sum));
+  const base = safeFileName((title || 'Episodes').replace(/\s+—\s+.*$/, ''), '.zip').replace(/\.[a-z0-9]{2,4}$/i, '');
+  let pass = 0;
+  const open = async () => {
+    const fresh = pass++ > 0;
+    const items = resolved.map((r) => ({
+      name: (srcName) => zipEntryName(base, r.e, srcName),
+      open: async () => {
+        if (fresh && !r.link.mega) r.link = await directLink(r.e.hoster);
+        return openSource(r.link, r.e.name);
+      }
+    }));
+    return { size: 0, name: '', chunks: zipChunks(items) };
+  };
+  const name = `${base} - All ${count} episodes.zip`;
+  return streamSend(sock, jid, quoted, open, {
+    name, mime: 'application/zip', caption: `📦 ${title ? title.slice(0, 60) + ' — ' : ''}all ${count} episodes`,
+    overMsg: zipTooBigMsg(count, 0)
+  });
 }
 
 /* ── card image: first thumbnail that loads, as JPEG ───────────────────── */
@@ -1526,6 +1716,7 @@ function buildCaption(source, query, results) {
   return lines.join('\n');
 }
 function fileLabel(f, i) {
+  if (f.zipAll) return `📦 *ZIP all ${f.episodes.length} episodes* (one file)`;
   if (isArchive(f)) {
     const what = isSubs(f) ? 'Subtitles' : (entrySE(f).season !== null ? `Season ${entrySE(f).season}` : 'Files');
     const extra = f.label && !/^(subtitles?|subs?)$/i.test(f.label) ? ` · ${f.label.slice(0, 40)}` : '';
@@ -1609,6 +1800,17 @@ async function megaTarget(entry) {
 const isMegaFolder = (u) => isMega(u) && /\/folder\/|#F!/i.test(u) && !/#[^/]*\/file\//i.test(u) && !/#F![^!]+![^!]+![^!]+$/i.test(u);
 const mayBeMega = (e) => !!e && (isMega(e.hoster) || isSdmPage(e.hoster));
 
+/* Episode lists get "ZIP all episodes" as their last line. Only lists of
+   episodes (2+ files with an episode number), never a movie's quality
+   choices; season / subtitle ZIPs are not episodes. The ZIP holds every
+   episode file of the list, also ones past the 98 shown lines. */
+function withZipAll(entries) {
+  const eps = entries.filter((e) => !e.zipAll && !isArchive(e) && !isSubs(e));
+  const numbered = eps.filter((e) => entrySE(e).episode !== null);
+  if (numbered.length < 2) return entries.slice(0, 99);
+  return entries.filter((e) => !e.zipAll).slice(0, 98).concat([{ zipAll: true, name: 'ZIP all episodes', episodes: eps }]);
+}
+
 async function runEntries(P, sock, msg, source, title, entries, want) {
   const jid = msg.key.remoteJid;
   if (entries.length === 1) {
@@ -1637,9 +1839,10 @@ async function runEntries(P, sock, msg, source, title, entries, want) {
       await react(P, sock, msg, '✅');
       return;
     }
-    entries = list.slice(0, 99); // replies are 1–2 digit numbers
+    entries = list;
   }
-  // several files (series) → episode card
+  // several files (series) → episode card; replies are 1–2 digit numbers
+  entries = withZipAll(entries);
   const sent = await sock.sendMessage(jid, { text: buildFilesCaption(title || SOURCES[source], entries) }, { quoted: msg });
   saveCard(sent, { jid, sender: senderOf(msg, P), kind: 'files', source, title, items: entries, want });
   await react(P, sock, msg, '✅');
@@ -1704,6 +1907,11 @@ async function handleNumberReply(P, sock, msg, body) {
   await react(P, sock, msg, '🌀');
   try {
     const item = card.items[n - 1];
+    if (card.kind === 'files' && item.zipAll) {
+      await deliverZip(sock, msg.key.remoteJid, msg, card.title, item.episodes);
+      await react(P, sock, msg, '✅');
+      return true;
+    }
     if (card.kind === 'files' && mayBeMega(item)) {
       // may be a Mega folder (a whole season) → its episode list
       await runEntries(P, sock, msg, card.source, `${card.title ? card.title.slice(0, 60) + ' — ' : ''}${episodeLabel(item.name, n - 1)}`, [item], card.want);
@@ -1777,10 +1985,11 @@ module.exports = {
   install,
   // exported for tests
   _internals: {
-    api, searchSource, resolvePage, directLink, downloadToDisk, deliver, handleNumberReply, makeCommand,
+    api, searchSource, resolvePage, directLink, openSource, deliver, deliverZip, withZipAll, zipChunks, zipSize, mediaKeys, encryptStream, handleNumberReply, makeCommand,
     buildCaption, buildFilesCaption, cleanTitle, episodeLabel, safeFileName, mimeFor, fileNameFromUrl,
-    CARDS, hasPending, quotedId, UserError, MAX_BYTES, API_KEY, ACTIVE, sweepTemp, hasRoomFor, workDir,
-    moviesRoot, reserveMovieSpace, removeTemp, SEND_GUARD_MS,
+    CARDS, hasPending, quotedId, UserError, MAX_BYTES, API_KEY, ACTIVE, sweepTemp, workDir,
+    moviesRoot, removeTemp, MEGA_CONNS,
+    setUploadProto(p) { _uploadProto = p; }, setBaileys(b) { _baileys = b; },
     wpSearch, rankResults, isUpcoming, matchScore, hosterLinks, freeDownloadwella,
     wpSiteSearch, hosterEntries, novaDirect, novaNext, parseRss, WP_SITES, SOURCES,
     parseQuery, titleSeasons, titleEpisode, baseName, wantFilter, entrySE, seasonEntries, pickEpisode, searchFor,
