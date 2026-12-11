@@ -15357,6 +15357,26 @@ const __cbOwnerKey = (_sock, _msg) => {
 const __cbP = () => CONFIG["PREFIX"] || '';
 const __cbUsage = () => "Copy: reply to a message | Paste: " + __cbP() + "paste | Clear: " + __cbP() + "copy clear 1 | Wipe: " + __cbP() + "copy wipe";
 const __cbReact = async (_sock, _msg, _e) => { try { await react(_sock, _msg, _e); } catch {} };
+// The saved copy of the replied message, looked up only for status replies: a personal status is kept under
+// status@broadcast, a group status under the group's own chat. Never a different chat's message.
+const __cbStoredOriginal = (_ctx) => {
+  try {
+    const _id = _ctx?.stanzaId;
+    const _rj = String(_ctx?.remoteJid || '');
+    const _q = _ctx?.quotedMessage || {};
+    const _isGroupStatus = !!(_q.groupStatusMessageV2 || _q.groupStatusMessage || _q.groupStatusMentionMessage);
+    if (!_id || !(_rj === 'status@broadcast' || _isGroupStatus)) return null;
+    const _store = globalThis._msgRetryStore || globalThis._msgStore;
+    if (!_store || typeof _store.get !== 'function') return null;
+    const _saved = (_rj && _store.get(_rj + '|' + _id)) || _store.get(_id) || null;
+    if (!_saved || typeof _saved !== 'object') return null;
+    const _savedJid = String(_saved._jid || '');
+    if (_rj && _savedJid && _savedJid !== _rj) return null;
+    return _saved;
+  } catch {
+    return null;
+  }
+};
 const __cbUserError = (_e, _fallback) => _e instanceof __cbLib.ClipboardError ? _e.userMessage : _fallback;
 cmd(["copy"], {
   'desc': "Save a replied message to your clipboard — .copy",
@@ -15404,15 +15424,19 @@ cmd(["copy"], {
     await __cbReact(_sock, _msg, '❌');
     return sendReply(_sock, _msg, "❌ Unknown option \"" + _sub + "\". " + __cbUsage());
   }
-  const _quoted = getContextInfo(_msg)?.["quotedMessage"];
+  const _ctx = getContextInfo(_msg) || {};
+  const _quoted = _ctx["quotedMessage"];
   if (!_quoted) {
     await __cbReact(_sock, _msg, '❌');
     return sendReply(_sock, _msg, "❌ Reply to the message you want to copy. " + __cbUsage());
   }
+  // Statuses (personal and group): the quote can leave out the media keys or caption, so the bot's own
+  // saved copy of the replied status fills them in (see lib/clipboard.cjs mergeWithOriginal).
+  const _original = __cbStoredOriginal(_ctx);
   await __cbReact(_sock, _msg, '🌀');
   try {
     // Success is the ✅ reaction only (no text). Errors still get ❌ and a message saying what went wrong.
-    await __cb.copy(_key, _quoted);
+    await __cb.copy(_key, _quoted, { original: _original });
     await __cbReact(_sock, _msg, '✅');
     return;
   } catch (_e) {
