@@ -60,7 +60,7 @@ test('bot audio handler sends 🌀 -> audio -> ✅ with auto reaction clear', as
   assert.strictEqual(sent[0].content.mimetype, 'audio/mpeg');
 });
 
-test('attachSocket suppresses hi and .bot for owner, triggers both for strangers', async () => {
+test('attachSocket ignores hi/yo/yoo for everyone, .bot answers strangers only', async () => {
   const events = {};
   let reactions = [];
   let sent = [];
@@ -89,32 +89,16 @@ test('attachSocket suppresses hi and .bot for owner, triggers both for strangers
   assert.strictEqual(sent.length, 0);
   assert.strictEqual(reactions.length, 0);
 
-  // 2. Stranger says 'hi' -> triggers audio
-  await upsert({
-    messages: [{
-      key: { remoteJid: '999888@s.whatsapp.net', id: 'm-stranger-hi' },
-      message: { conversation: 'hi' }
-    }]
-  });
-  // hi replies "xup" first, then the audio
-  assert.strictEqual(sent.length, 2);
-  assert.strictEqual(sent[0].content.text, 'xup');
-  assert.ok(Buffer.isBuffer(sent[1].content.audio));
-  assert.deepStrictEqual(reactions, ['🌀', '✅']);
-
-  // 2b. yo and yoo are aliases of hi
-  for (const word of ['yo', 'yoo', 'Yoo!']) {
-    reactions = [];
-    sent = [];
+  // 2. hi / .hi / yo / yoo are switched off: nobody gets a reply
+  for (const word of ['hi', '.hi', 'Hi!', 'yo', 'yoo', 'Yoo!']) {
     await upsert({
       messages: [{
         key: { remoteJid: '999888@s.whatsapp.net', id: 'm-stranger-' + word },
         message: { conversation: word }
       }]
     });
-    assert.strictEqual(sent.length, 2, word + ' must act like hi');
-    assert.strictEqual(sent[0].content.text, 'xup');
-    assert.ok(Buffer.isBuffer(sent[1].content.audio));
+    assert.strictEqual(sent.length, 0, word + ' must get no reply');
+    assert.deepStrictEqual(reactions, [], word + ' must get no reaction');
   }
 
   // 3. Owner says '.bot' -> silence (bot only answers other people)
