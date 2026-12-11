@@ -5,6 +5,7 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
+const crypto = require('crypto');
 
 const tmpCwd = fs.mkdtempSync(path.join(os.tmpdir(), 'moviedl-'));
 process.chdir(tmpCwd);
@@ -628,4 +629,51 @@ test('naijaprey: whole-season files are offered for an episode; season ZIPs list
   const e3 = await I.searchFor('naijaprey', 'prey show s3 ep1');
   assert.ok(/season-3-episode-1\/$/.test(e3.results[0].entries[0].hoster));
   assert.strictEqual(apiCalls.length, 0);
+});
+
+test('loadedfiles links download in ranged parts over many connections; byte-exact; retries a dropped part; plain hosts unchanged', async () => {
+  const big = crypto.randomBytes(9 * 1024 * 1024 + 12345);
+  let ranged = 0, plain = 0, live = 0, peak = 0, dropOnce = true, rangesOn = true;
+  const srv = http.createServer((req, res) => {
+    const m = /bytes=(\d+)-(\d*)/.exec(req.headers.range || '');
+    if (!m || !rangesOn) {
+      plain++;
+      res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': big.length });
+      return res.end(big);
+    }
+    ranged++;
+    const a = Number(m[1]), b = m[2] ? Math.min(Number(m[2]), big.length - 1) : big.length - 1;
+    live++; peak = Math.max(peak, live);
+    res.on('close', () => { live--; });
+    res.writeHead(206, { 'content-type': 'application/octet-stream', 'content-length': b - a + 1, 'content-range': `bytes ${a}-${b}/${big.length}` });
+    if (a > 0 && dropOnce) { dropOnce = false; res.write(big.subarray(a, a + 1000)); return setTimeout(() => res.destroy(), 20); }
+    setTimeout(() => res.end(big.subarray(a, b + 1)), 30);
+  });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  const url = 'http://127.0.0.1:' + srv.address().port + '/x.mkv';
+  try {
+    const r1 = await I.downloadToDisk({ url, name: 'Show.S01E01.mkv', parallel: true, headers: {} }, '');
+    assert.ok(fs.readFileSync(r1.file).equals(big), 'ranged file is byte-exact');
+    assert.strictEqual(r1.size, big.length);
+    assert.strictEqual(plain, 0);
+    assert.ok(ranged >= 8, 'split into parts: ' + ranged);
+    assert.ok(peak >= 6, 'parts ran at the same time: ' + peak);
+    assert.strictEqual(dropOnce, false, 'a part was dropped and retried');
+    fs.unlinkSync(r1.file);
+
+    // host ignores Range → one plain download, same file
+    rangesOn = false; plain = 0;
+    const r2 = await I.downloadToDisk({ url, name: 'a.mkv', parallel: true, headers: {} }, '');
+    assert.ok(fs.readFileSync(r2.file).equals(big));
+    assert.strictEqual(plain, 1);
+    fs.unlinkSync(r2.file);
+
+    // links not marked parallel never send Range
+    rangesOn = true; ranged = 0; plain = 0;
+    const r3 = await I.downloadToDisk({ url, name: 'b.mkv', headers: {} }, '');
+    assert.ok(fs.readFileSync(r3.file).equals(big));
+    assert.strictEqual(ranged, 0);
+    assert.strictEqual(plain, 1);
+    fs.unlinkSync(r3.file);
+  } finally { srv.close(); }
 });

@@ -45,6 +45,13 @@ const SOURCES = { nkiri: 'Nkiri', netnaija: 'NetNaija', naijaprey: 'NaijaPrey', 
 const DISK_MARGIN = 100 * 1024 * 1024;          // keep 100 MB free on top of the file
 const SEND_GUARD_MS = UPLOAD_TIMEOUT_MS + 5 * 60 * 1000; // stop waiting on a send that never returns
 const ENC_STALE_MS = 2 * 60 * 60 * 1000;        // WhatsApp's encrypted copies older than this are leftovers
+// loadedfiles (9jaRocks' host) caps each connection at ~0.2 MB/s but serves
+// byte ranges, so those files download in parts over many connections at once.
+const PAR_CONNS = Math.max(1, Math.min(32, Number(process.env.MOVIE_DL_CONNECTIONS) || 24));
+const FIRST_PART = 2 * 1024 * 1024;             // first ranged request (also tells the file size)
+const MIN_PART = 1024 * 1024;                   // the rest is split so every connection works at once
+const MAX_PART = 16 * 1024 * 1024;
+const PART_TRIES = 5;                           // attempts per part before giving up
 
 function workDir() {
   const d = path.join(process.cwd(), 'pipeline-work', 'movies');
@@ -693,13 +700,13 @@ async function novaDirect(hoster) {
     if (r.status >= 300 && r.status < 400 && loc) {
       const next = new URL(loc, url).toString();
       if (hostOf(next) === hostOf(hoster) && !/download_token=/i.test(next)) { referer = url; url = next; continue; }
-      return { url: next, name, size: 0, headers: { Referer: hoster } };
+      return { url: next, name, size: 0, headers: { Referer: hoster }, parallel: true, refresh: () => novaDirect(hoster) };
     }
     if (r.status === 404 || r.status === 410) throw uerr('❌ That file was removed from the host. Try another result.');
     if (!r.ok) throw uerr('❌ File host refused the download. Try again later.');
     if (!/text\/html/i.test(String(r.headers.get('content-type') || ''))) {
       try { await r.body?.cancel(); } catch {}
-      return { url, name, size: 0, headers: { Referer: hoster } };
+      return { url, name, size: 0, headers: { Referer: hoster }, parallel: true, refresh: () => novaDirect(hoster) };
     }
     const html = await r.text();
     const nameM = html.match(/class="nv-dl__name">([^<]+)</);
@@ -939,20 +946,126 @@ function httpGet(url, headers, hops = 0) {
   });
 }
 
-/* Stream a direct URL to disk. No total timeout (big files), only a stall timeout. */
+/* Ranged download: after the first part, the file is split into parts sized
+   so all PAR_CONNS connections start together (1–16 MB each); connections
+   pull parts from a shared queue, each writing at its own offset.
+   `first` is the already-open response for part 0 (bytes 0..firstEnd). A failed part restarts
+   from its beginning (up to PART_TRIES times; an expired link is fetched
+   again once per failure wave). Returns the bytes written. */
+async function rangedToDisk(first, link, total, firstEnd, file, headers) {
+  await fsp.writeFile(file, '');
+  const parts = [{ start: 0, end: firstEnd, done: 0 }];
+  const rest = total - firstEnd - 1;
+  const size = Math.min(MAX_PART, Math.max(MIN_PART, Math.ceil(rest / PAR_CONNS)));
+  for (let s = firstEnd + 1; s < total; s += size) parts.push({ start: s, end: Math.min(total, s + size) - 1, done: 0 });
+  const active = new Set();
+  let url = link.url;
+  let got = 0;
+  let next = 1;
+  let failed = null;
+  let refreshing = null;
+
+  const writePart = (res, part) => new Promise((resolve, reject) => {
+    active.add(res);
+    const out = fs.createWriteStream(file, { flags: 'r+', start: part.start });
+    const bail = (e) => { try { res.destroy(); } catch {} try { out.destroy(); } catch {} reject(e); };
+    res.setTimeout(STALL_MS, () => res.destroy(new Error('stall')));
+    res.on('data', (c) => { part.done += c.length; got += c.length; });
+    res.on('error', bail);
+    res.on('aborted', () => bail(new Error('aborted')));
+    res.on('close', () => active.delete(res));
+    out.on('error', bail);
+    out.on('finish', resolve);
+    res.pipe(out);
+  });
+
+  const runPart = async (part, firstRes) => {
+    for (let attempt = 0; ; attempt++) {
+      let res = firstRes;
+      firstRes = null;
+      try {
+        if (!res) {
+          res = await httpGet(url, { ...headers, Range: `bytes=${part.start}-${part.end}` });
+          const cr = String(res.headers['content-range'] || '');
+          if (res.statusCode !== 206 || !cr.startsWith(`bytes ${part.start}-`)) {
+            const code = res.statusCode;
+            try { res.destroy(); } catch {}
+            throw Object.assign(new Error('range ' + code), { status: code });
+          }
+        }
+        if (failed) { try { res.destroy(); } catch {} throw failed; }
+        await writePart(res, part);
+        if (part.done !== part.end - part.start + 1) throw new Error('short part');
+        return;
+      } catch (e) {
+        got -= part.done;
+        part.done = 0;
+        if (failed) throw failed;
+        if (e instanceof UserError || /ENOSPC/.test(String(e?.code || e?.message))) throw e;
+        if (attempt + 1 >= PART_TRIES) throw e;
+        if (e.status >= 400 && typeof link.refresh === 'function') {
+          if (!refreshing) {
+            refreshing = link.refresh().then((f) => { if (f && f.url) url = f.url; }).catch(() => {});
+            refreshing.finally(() => setTimeout(() => { refreshing = null; }, 5000));
+          }
+          await refreshing;
+        }
+        await sleep(800 * (attempt + 1));
+      }
+    }
+  };
+
+  const workers = [...Array(Math.min(PAR_CONNS, parts.length)).keys()].map(async (w) => {
+    let part = w === 0 ? parts[0] : null;
+    let firstRes = w === 0 ? first : null;
+    while (!failed) {
+      if (!part) {
+        if (next >= parts.length) return;
+        part = parts[next++];
+      }
+      try { await runPart(part, firstRes); } catch (e) {
+        if (!failed) { failed = e; for (const r of active) { try { r.destroy(); } catch {} } }
+        return;
+      }
+      part = null;
+      firstRes = null;
+    }
+  });
+  await Promise.all(workers);
+  if (failed) throw failed;
+  return got;
+}
+
+/* Stream a direct URL to disk. No total timeout (big files), only a stall timeout.
+   Links marked `parallel` are fetched in ranged parts when the host allows it. */
 async function downloadToDisk(link, wantedName) {
+  const headers = { 'User-Agent': UA, Accept: '*/*', ...(link.headers || {}) };
+  const tryRanges = !!link.parallel && PAR_CONNS > 1;
   let res;
   try {
-    res = await httpGet(link.url, { 'User-Agent': UA, Accept: '*/*', ...(link.headers || {}) });
+    res = await httpGet(link.url, tryRanges ? { ...headers, Range: `bytes=0-${FIRST_PART - 1}` } : headers);
   } catch (e) {
     throw uerr('❌ Could not reach the file host. Try again later.');
+  }
+  let rangedTotal = 0;
+  let firstEnd = 0;
+  if (tryRanges && res.statusCode === 206) {
+    const m = String(res.headers['content-range'] || '').match(/^bytes 0-(\d+)\/(\d+)\s*$/);
+    rangedTotal = m ? Number(m[2]) : 0;
+    firstEnd = m ? Number(m[1]) : 0;
+    if (firstEnd >= rangedTotal) rangedTotal = 0;
+    if (!rangedTotal) {
+      // odd range answer: fall back to one plain download
+      try { res.destroy(); } catch {}
+      try { res = await httpGet(link.url, headers); } catch { throw uerr('❌ Could not reach the file host. Try again later.'); }
+    }
   }
   const code = res.statusCode || 0;
   const drop = () => { try { res.destroy(); } catch {} };
   if (code < 200 || code >= 300) { drop(); throw uerr(code === 404 || code === 410 ? '❌ Download link is dead or expired. Try another result.' : '❌ File host error (' + code + '). Try again later.'); }
   const ctype = String(res.headers['content-type'] || '');
   if (/text\/html/i.test(ctype)) { drop(); throw uerr('❌ Download link is dead or expired. Try another result.'); }
-  const total = Number(res.headers['content-length']) || link.size || 0;
+  const total = rangedTotal || Number(res.headers['content-length']) || link.size || 0;
   if (total > MAX_BYTES) { drop(); throw uerr(`❌ File is ${fmtBytes(total)}, over WhatsApp's 2 GB limit.`); }
   const dir = workDir();
   sweepTemp();
@@ -966,24 +1079,29 @@ async function downloadToDisk(link, wantedName) {
   const name = safeFileName(link.name || dn || wantedName || fromUrl, path.extname(fromUrl) || '.mp4');
   const file = path.join(dir, Date.now().toString(36) + '-' + crypto.randomBytes(5).toString('hex') + path.extname(name));
   ACTIVE.add(file);
-  const out = fs.createWriteStream(file);
+  let out = null;
   let got = 0;
   try {
-    await new Promise((resolve, reject) => {
-      res.setTimeout(STALL_MS, () => res.destroy(new Error('stall')));
-      res.on('data', (c) => {
-        got += c.length;
-        if (got > MAX_BYTES) res.destroy(uerr("❌ File is over WhatsApp's 2 GB limit."));
+    if (rangedTotal) {
+      got = await rangedToDisk(res, link, rangedTotal, firstEnd, file, headers);
+    } else {
+      out = fs.createWriteStream(file);
+      await new Promise((resolve, reject) => {
+        res.setTimeout(STALL_MS, () => res.destroy(new Error('stall')));
+        res.on('data', (c) => {
+          got += c.length;
+          if (got > MAX_BYTES) res.destroy(uerr("❌ File is over WhatsApp's 2 GB limit."));
+        });
+        res.on('error', reject);
+        res.on('aborted', () => reject(new Error('aborted')));
+        out.on('error', reject);
+        out.on('finish', resolve);
+        res.pipe(out);
       });
-      res.on('error', reject);
-      res.on('aborted', () => reject(new Error('aborted')));
-      out.on('error', reject);
-      out.on('finish', resolve);
-      res.pipe(out);
-    });
+    }
   } catch (e) {
     drop();
-    try { out.destroy(); } catch {}
+    try { if (out) out.destroy(); } catch {}
     await removeTemp(file);
     if (e instanceof UserError) throw e;
     if (/ENOSPC/.test(String(e?.code || e?.message))) throw uerr('❌ Bot server ran out of disk space during the download.');
