@@ -230,7 +230,7 @@ import { installSpotifyCommands } from './features/spotifyCommands.js';
 import { createExternalPluginSystem } from './lib/externalPlugins.js';
 import { getPersistencePool, EPLUGIN_JSON_FILE, DB_FILES } from './database.js';
 import { createMaintenanceEngine } from './lib/maintenanceEngine.js';
-import { getBusyStatus as __miasBusyStatus } from './lib/botBusy.mjs';
+import { getBusyStatus as __miasBusyStatus, getCommandHealth as __miasCmdHealth, resetCommandHealth as __miasCmdHealthReset, restoreCommandHealth as __miasCmdHealthRestore } from './lib/botBusy.mjs';
 import _0x2d6401 from 'node:fs';
 import { derivePersistenceScope } from './neonPersistence.js';
 const __filename = fileURLToPath(import.meta.url);
@@ -12435,6 +12435,8 @@ function cmd(_0x44932f, _0x587db2, _0x5ed9ad) {
     commands["set"](_0xeb3ee2, {
       ..._0x587db2,
       'handler': _0xa6c819,
+      // the command's own code, read by the nightly maintenance API check
+      'impl': typeof _0x5ed9ad === 'function' ? _0x5ed9ad : undefined,
       'canonical': _0x4d046c,
       'isAlias': _0x58f4be
     });
@@ -67904,6 +67906,14 @@ try {
       isSocketOpen: _s => !_s.__retired && socketIsActive(_s),
       getOwnerJid: () => getOwnerJid(),
       getCommandCount: () => commands.size,
+      getCommands: () => commands,
+      getAliases: () => aliases,
+      getCommandHealth: () => __miasCmdHealth(),
+      resetCommandHealth: _t => __miasCmdHealthReset(_t),
+      restoreCommandHealth: _s => __miasCmdHealthRestore(_s),
+      ffmpegPath: () => {
+        try { return require("ffmpeg-static") || "ffmpeg"; } catch { return "ffmpeg"; }
+      },
       getBusy: () => __miasBusyStatus(),
       storageMode: () => require("./lib/storageMode.cjs").storageMode(),
       getPersistencePool: () => getPersistencePool(),
@@ -67918,7 +67928,7 @@ try {
   console.warn("[maintenance] engine not started:", e?.message || e);
 }
 cmd(["maintenance"], {
-  'desc': "Daily maintenance — .maintenance [status | run | off | history]",
+  'desc': "Daily maintenance — .maintenance [status | run | off | report | history]",
   'category': "OWNER",
   'ownerOnly': !![]
 }, async (_sock, _msg, _args) => {
@@ -67938,6 +67948,11 @@ cmd(["maintenance"], {
     const _res = await _eng.forceOff('owner');
     return await sendReply(_sock, _msg, _res === 'already off' ? "🔧 Maintenance mode is already OFF." : "🔧 Maintenance mode turned OFF by owner (" + _res + ").");
   }
+  if (_sub === 'report' || _sub === 'feedback' || _sub === 'last') {
+    const _rep = _eng.lastReport();
+    if (!_rep) return await sendReply(_sock, _msg, "🔧 No maintenance report yet. It is sent after the nightly check at 2:00 AM, or send .maintenance run.");
+    return await sendReply(_sock, _msg, _rep.text);
+  }
   if (_sub === 'history') {
     const _h = _eng.history().slice(-7).reverse();
     if (!_h.length) return await sendReply(_sock, _msg, "🔧 No maintenance runs recorded yet.");
@@ -67954,7 +67969,7 @@ cmd(["maintenance"], {
   _lines.push("Next run: " + _at(_st.nextRunAt) + " (" + _tz + ")");
   if (_st.capabilities) _lines.push("Host: " + _st.capabilities.platform + ", storage " + (_st.capabilities.stateWritable ? 'writable' : 'read-only') + ", " + _st.capabilities.persistence);
   for (const [_id, _o] of Object.entries(_st.outcomes || {})) _lines.push("• " + _id + ": " + _o.status + (_o.summary ? " — " + String(_o.summary).slice(0, 120) : ''));
-  _lines.push("", "Use: .maintenance run | off | history");
+  _lines.push("", "Use: .maintenance run | off | report | history");
   return await sendReply(_sock, _msg, _lines.join("\n"));
 });
 // .nkiri / .netnaija movie commands (David Cyril API). Registered last so they are the live versions.

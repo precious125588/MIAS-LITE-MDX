@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import {
   createMaintenanceEngine, latestSlot, nextSlot, scheduleDecision, zonedParts, formatClock,
   cleanTempRoots, resolveTempRoots, acquireLock, estimateRemainingMs, SUCCESS_MESSAGE, USER_NOTICE,
+  extractApiOrigins, analyseCommandHealth, probeOrigin,
 } from "../lib/maintenanceEngine.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -408,4 +409,151 @@ test("the bot's gate glue: commands, aliases, buttons and picker replies are gat
   engine.active = false;
   assert.equal(await g.gate(null, msg("u@s.whatsapp.net"), ".menu"), false, "off = untouched");
   assert.equal(g.quiet(null, msg("u@s.whatsapp.net", {}, { conversation: ".menu" })), false);
+});
+
+// ── Nightly command / API / tools inspection and the owner's feedback report ──
+function fakeFfmpeg(dir, ok = true) {
+  const f = path.join(dir, ok ? "ffmpeg-ok" : "ffmpeg-bad");
+  fs.writeFileSync(f, ok ? "#!/bin/sh\necho 'ffmpeg version 6.1-test Copyright'\n" : "#!/bin/sh\nexit 3\n", { mode: 0o755 });
+  return f;
+}
+// Fake network: listed origins answer; others fail like a dead domain.
+function fakeFetch(map) {
+  const calls = [];
+  const fn = async (url) => {
+    const origin = new URL(url).origin;
+    calls.push(origin);
+    const v = map[origin];
+    if (v === undefined || v === "gone") { const e = new TypeError("fetch failed"); e.cause = { code: "ENOTFOUND" }; throw e; }
+    if (v === "timeout") { const e = new Error("t"); e.name = "TimeoutError"; throw e; }
+    return new Response("x", { status: v });
+  };
+  fn.calls = calls;
+  return fn;
+}
+function commandMap() {
+  const commands = new Map();
+  const add = (names, impl, extra = {}) => names.forEach((n, i) => commands.set(n, { handler: async () => impl(), impl, canonical: names[0], isAlias: i > 0, category: "X", ...extra }));
+  add(["song", "music"], async function song() { return fetch("https://api.deadmusic.xyz/api/song?q=" + 1); });
+  add(["lyrics"], async function lyrics() { return fetch("https://api.deadmusic.xyz/v1/lyrics"); });
+  add(["weather"], async function weather() { return fetch("https://api.goodweather.io/api/now"); });
+  add(["ping"], async function ping() { return "https://wa.me/123 and https://github.com/x/api"; });
+  add(["ai"], async function ai() { return fetch("https://slowapi.example.net/api/chat"); });
+  commands.set("ghost", { canonical: "gone", isAlias: true, handler: async () => {} });
+  commands.set("nohandler", { canonical: "nohandler", isAlias: false });
+  commands.set("old", { canonical: "old", disabled: true, handler: null });
+  return commands;
+}
+const ONLINE = { "https://www.gstatic.com": 204, "https://1.1.1.1": 200, "https://www.cloudflare.com": 200 };
+
+test("API origins are found in command code; pasted-link patterns are ignored", () => {
+  const src = `fetch("https://api.siputzx.my.id/api/d/ytmp3?url="+u); axios.get('https://prexzyapis.com/v1/x'); const re=/https:\\/\\/www\\.youtube\\.com/; "https://wa.me/1"; "https://catbox.moe/user/api.php"; "https://example.com/api/x"; "https://github.com/a/api"`;
+  assert.deepEqual(extractApiOrigins(src).sort(), ["https://api.siputzx.my.id", "https://catbox.moe", "https://prexzyapis.com"]);
+});
+
+test("command run history becomes broken / worth-fixing findings, aliases merged", () => {
+  const cmds = commandMap();
+  const h = { since: 0, stuck: [{ name: "ai", forMs: 15 * MIN }], stats: {
+    song: { runs: 3, crashes: 2, faults: 0, lastError: "Cannot read properties of undefined", lastErrorAt: 2 },
+    music: { runs: 1, crashes: 0, faults: 0 },
+    weather: { runs: 6, crashes: 0, faults: 4, lastError: "❌ API limit reached", lastErrorAt: 1 },
+    lyrics: { runs: 10, crashes: 0, faults: 2, lastError: "❌ Server error", lastErrorAt: 1 },
+    ping: { runs: 50, crashes: 0, faults: 1 },
+    old: { runs: 5, crashes: 5 },
+  } };
+  const a = analyseCommandHealth(h, cmds);
+  assert.deepEqual(a.broken.map((x) => x.text), [
+    '.song crashed 2 of 4 runs — "Cannot read properties of undefined"',
+    '.weather failed 4 of 6 runs — "❌ API limit reached"',
+  ]);
+  assert.deepEqual(a.worth.map((x) => x.text), [
+    ".ai has been running for 15 min without finishing",
+    '.lyrics replied with an error 2 of 10 runs — "❌ Server error"',
+  ]);
+  assert.equal(a.used, 4, "disabled commands are left out");
+});
+
+test("probeOrigin: any answer below 500 is reachable; 5xx, dead domains, bad SSL and timeouts are not", async () => {
+  const f = fakeFetch({ "https://a.io": 404, "https://b.io": 503, "https://c.io": "timeout" });
+  assert.equal((await probeOrigin("https://a.io", { fetchImpl: f })).ok, true);
+  assert.deepEqual(await probeOrigin("https://b.io", { fetchImpl: f }).then((r) => [r.ok, r.text]), [false, "server error 503"]);
+  assert.equal((await probeOrigin("https://c.io", { fetchImpl: f })).kind, "timeout");
+  assert.equal((await probeOrigin("https://d.io", { fetchImpl: f })).text, "domain no longer exists");
+  const ssl = async () => { const e = new TypeError("fetch failed"); e.cause = { code: "CERT_HAS_EXPIRED" }; throw e; };
+  assert.equal((await probeOrigin("https://e.io", { fetchImpl: ssl })).text, "SSL certificate broken");
+});
+
+test("nightly run inspects every command, APIs and ffmpeg, then sends one feedback report", async () => {
+  const box = sandbox();
+  const sock = fakeSock();
+  const cmds = commandMap();
+  let resetAt = null;
+  const fetchImpl = fakeFetch({ ...ONLINE, "https://api.goodweather.io": 200, "https://slowapi.example.net": 502 });
+  const health = { since: Date.now() - 20 * HOUR, stuck: [], stats: { song: { runs: 3, crashes: 3, faults: 0, lastError: "x is not a function", lastErrorAt: 5 }, weather: { runs: 9, faults: 0, crashes: 0 } } };
+  const eng = engineFor(box, sock, {
+    fetch: fetchImpl, apiRetryDelayMs: 0,
+    hooks: { getCommands: () => cmds, getCommandHealth: () => health, resetCommandHealth: (t) => { resetAt = t; }, ffmpegPath: () => fakeFfmpeg(box.root) },
+  });
+  eng.start();
+  const r = await eng.run({ reason: "test" });
+  assert.equal(await r.promise, "clean", "command/API findings do not hold the bot");
+  assert.equal(eng.isActive(), false);
+  const owner = sock.sent.filter((m) => m.jid === "owner@s.whatsapp.net").map((m) => m.text);
+  assert.equal(owner.length, 2, "start notice + one report");
+  const rep = owner[1];
+  assert.match(rep, /^🔧 \*PRECIOUS x nightly check\* — \d{1,2}:\d{2} [AP]M to \d{1,2}:\d{2} [AP]M\nChecked: 6 commands · 3 APIs · system\n/);
+  assert.match(rep, /❌ \*Broken \(4\)\*\n• \.ghost points to \.gone, which no longer exists\n• \.nohandler has no working handler \(it cannot run at all\)\n• \.song crashed 3 of 3 runs — "x is not a function"\n• API api\.deadmusic\.xyz — domain no longer exists — used by \.song, \.lyrics\n/);
+  assert.match(rep, /⚠️ \*Worth fixing \(1\)\*\n• API slowapi\.example\.net — server error 502 — used by \.ai\n/);
+  assert.match(rep, /✅ \*Working\*\n• 6 commands \(8 names with aliases\) loaded; 2 used in the last 20h\n• 1 of 3 APIs reachable\n• ffmpeg 6\.1-test\n• System OK: /);
+  assert.match(rep, /Maintenance mode OFF\. PRECIOUS x is back online — 5 items above need a look\.$/);
+  assert.doesNotMatch(rep, /wa\.me|github/);
+  // dead APIs are retried once before being reported
+  assert.equal(fetchImpl.calls.filter((o) => o === "https://api.deadmusic.xyz").length, 2);
+  assert.ok(resetAt, "command counts start fresh after the report");
+  assert.equal(eng.lastReport().text, rep, "short and full report match when the list is short");
+  assert.ok(eng.history().at(-1).findings.apis.broken.length === 1);
+  eng.stop();
+});
+
+test("long reports are trimmed in WhatsApp; .maintenance report has the full list", async () => {
+  const box = sandbox();
+  const sock = fakeSock();
+  const cmds = new Map();
+  for (let i = 0; i < 20; i++) cmds.set("c" + i, { canonical: "c" + i, isAlias: false });
+  const eng = engineFor(box, sock, { fetch: fakeFetch(ONLINE), hooks: { getCommands: () => cmds } });
+  eng.start();
+  await (await eng.run({ reason: "test" })).promise;
+  const rep = sock.sent.at(-1).text;
+  assert.match(rep, /❌ \*Broken \(20\)\*/);
+  assert.equal((rep.match(/has no working handler/g) || []).length, 12);
+  assert.match(rep, /• …and 8 more \(send \.maintenance report\)/);
+  assert.equal((eng.lastReport().text.match(/has no working handler/g) || []).length, 20);
+  eng.stop();
+});
+
+test("bad ffmpeg is reported; an offline server skips the API check instead of blaming every API", async () => {
+  const box = sandbox();
+  const sock = fakeSock();
+  const eng = engineFor(box, sock, { fetch: fakeFetch({}), hooks: { getCommands: () => commandMap(), ffmpegPath: () => fakeFfmpeg(box.root, false) } });
+  eng.start();
+  await (await eng.run({ reason: "test" })).promise;
+  const rep = sock.sent.at(-1).text;
+  assert.match(rep, /• ffmpeg does not start \(3\) — video, audio and sticker commands will fail/);
+  assert.match(rep, /• API check skipped: this server could not reach the internet at check time/);
+  assert.doesNotMatch(rep, /deadmusic/);
+  eng.stop();
+});
+
+test("command run counts survive a restart and land in the next report", async () => {
+  const box = sandbox();
+  const snap = { since: Date.now() - 5 * HOUR, stats: { song: { runs: 4, crashes: 2, faults: 0 } }, events: [] };
+  const e1 = engineFor(box, fakeSock(), { healthSaveMs: 0, hooks: { getCommandHealth: () => snap } });
+  e1.start();
+  await e1._tick();
+  e1.stop();
+  let restored = null;
+  const e2 = engineFor(box, fakeSock(), { hooks: { restoreCommandHealth: (s) => { restored = s; } } });
+  e2.start();
+  assert.deepEqual(restored?.stats, snap.stats);
+  e2.stop();
 });

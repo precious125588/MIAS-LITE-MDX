@@ -19,6 +19,7 @@ import crypto from 'crypto';
 import v8 from 'v8';
 import { monitorEventLoopDelay } from 'perf_hooks';
 import { createRequire } from 'module';
+import { execFile } from 'child_process';
 import { KNOWN_TEMP_PREFIXES } from './diskGuard.js';
 
 const require = createRequire(import.meta.url);
@@ -402,6 +403,97 @@ function updateStat(stats, id, ms) {
   s.avgMs = s.n === 0 ? ms : Math.round(s.avgMs * 0.7 + ms * 0.3);
   s.n = Math.min(50, s.n + 1);
   stats[id] = s;
+}
+
+// ── Command & API inspection (nightly feedback report) ──────────────────────
+const URL_RE = /https?:\/\/[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}(?::\d+)?(?:\/[^\s'"`)<>{}$\\]*)?/gi;
+// Links that only match what users paste, or are not APIs at all.
+const NOT_AN_API = /(^|\.)(whatsapp\.(com|net)|wa\.me|example\.(com|org)|localhost|w3\.org|schema\.org|npmjs\.com|github\.com|githubusercontent\.com|youtube\.com|youtu\.be|instagram\.com|facebook\.com|fb\.watch|tiktok\.com|twitter\.com|x\.com|t\.me|telegram\.(me|org))$/i;
+/** API origins a command's source code calls (https://host[:port]). */
+export function extractApiOrigins(src) {
+  const out = new Set();
+  const text = String(src || '').slice(0, 400000);
+  for (const m of text.matchAll(URL_RE)) {
+    const url = m[0];
+    let u;
+    try { u = new URL(url); } catch { continue; }
+    if (NOT_AN_API.test(u.hostname)) continue;
+    if (!/api|\/v\d+\//i.test(u.hostname + u.pathname)) continue;
+    out.add(`${u.protocol}//${u.host}`.toLowerCase());
+  }
+  return [...out];
+}
+function netReason(e) {
+  const code = String(e?.cause?.code || e?.code || '');
+  if (e?.name === 'TimeoutError' || e?.name === 'AbortError' || /TIMEOUT/i.test(code)) return { kind: 'timeout', text: 'not responding (timed out)' };
+  if (code === 'ENOTFOUND') return { kind: 'gone', text: 'domain no longer exists' };
+  if (code === 'EAI_AGAIN') return { kind: 'dns', text: 'DNS lookup failed' };
+  if (/CERT|SSL|TLS|SELF_SIGNED/i.test(code)) return { kind: 'ssl', text: 'SSL certificate broken' };
+  if (code === 'ECONNREFUSED') return { kind: 'refused', text: 'refusing connections' };
+  if (code) return { kind: 'net', text: `connection failed (${code})` };
+  return { kind: 'net', text: `connection failed (${String(e?.message || e).slice(0, 60)})` };
+}
+/** One reachability check: any HTTP answer below 500 means the API is there. */
+export async function probeOrigin(origin, { fetchImpl = globalThis.fetch, timeoutMs = 10000, signal } = {}) {
+  const started = Date.now();
+  try {
+    const sig = signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs);
+    const res = await fetchImpl(origin + '/', { method: 'GET', redirect: 'manual', signal: sig, headers: { 'user-agent': 'Mozilla/5.0 (maintenance check)' } });
+    try { await res.body?.cancel?.(); } catch {}
+    const ms = Date.now() - started;
+    if (res.status >= 500) return { ok: false, kind: 'server', text: `server error ${res.status}`, status: res.status, ms };
+    return { ok: true, status: res.status, ms };
+  } catch (e) {
+    return { ok: false, ...netReason(e), ms: Date.now() - started };
+  }
+}
+async function mapLimit(items, limit, fn, signal) {
+  const out = new Array(items.length);
+  let i = 0;
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (i < items.length && !signal?.aborted) { const k = i++; out[k] = await fn(items[k], k); }
+  }));
+  return out;
+}
+const cmdList = (names, max = 4) => {
+  const list = [...names];
+  return list.slice(0, max).map((n) => '.' + n).join(', ') + (list.length > max ? ` (+${list.length - max} more)` : '');
+};
+const plural = (n, one, many = one + 's') => `${n} ${n === 1 ? one : many}`;
+/**
+ * Turns per-command run counts into findings. Counts recorded under an alias
+ * are merged into the real command.
+ */
+export function analyseCommandHealth(health, commands) {
+  const merged = new Map();
+  for (const [name, v] of Object.entries(health?.stats || {})) {
+    const e = commands?.get?.(name);
+    if (e && (e.disabled || e.enabled === false)) continue;
+    const key = String(e?.canonical || name).toLowerCase();
+    const m = merged.get(key) || { name: key, runs: 0, crashes: 0, faults: 0, slow: 0, lastError: null, lastErrorAt: 0 };
+    m.runs += v.runs || 0; m.crashes += v.crashes || 0; m.faults += v.faults || 0; m.slow += v.slow || 0;
+    if (v.lastError && (!m.lastError || (v.lastErrorAt || 0) > m.lastErrorAt)) { m.lastError = v.lastError; m.lastErrorAt = v.lastErrorAt || 0; }
+    merged.set(key, m);
+  }
+  const broken = [];
+  const worth = [];
+  let used = 0;
+  for (const m of merged.values()) {
+    if (m.runs > 0) used++;
+    const bad = m.crashes + m.faults;
+    const quote = m.lastError ? ` — "${m.lastError.slice(0, 90)}"` : '';
+    if (m.crashes && (m.crashes >= 2 || m.crashes >= m.runs)) broken.push({ name: m.name, score: 100 + m.crashes, text: `.${m.name} crashed ${m.crashes} of ${plural(m.runs, 'run')}${quote}` });
+    else if (bad >= 3 && bad / Math.max(1, m.runs) >= 0.5) broken.push({ name: m.name, score: 50 + bad, text: `.${m.name} failed ${bad} of ${plural(m.runs, 'run')}${quote}` });
+    else if (m.crashes) worth.push({ name: m.name, score: 20 + m.crashes, text: `.${m.name} crashed once in ${plural(m.runs, 'run')}${quote}` });
+    else if (bad >= 2) worth.push({ name: m.name, score: 10 + bad, text: `.${m.name} replied with an error ${bad} of ${plural(m.runs, 'run')}${quote}` });
+    if (m.slow >= 2 && m.slow / Math.max(1, m.runs) >= 0.5) worth.push({ name: m.name, score: 5, text: `.${m.name} is slow (over 2 min in ${m.slow} of ${plural(m.runs, 'run')})` });
+  }
+  for (const st of health?.stuck || []) {
+    const key = String(commands?.get?.(st.name)?.canonical || st.name);
+    worth.push({ name: key, score: 30, text: `.${key} has been running for ${Math.round(st.forMs / 60000)} min without finishing` });
+  }
+  const sort = (a, b) => b.score - a.score;
+  return { broken: broken.sort(sort), worth: worth.sort(sort), used, tracked: merged.size };
 }
 
 // ── The engine ───────────────────────────────────────────────────────────────
@@ -838,7 +930,179 @@ export function createMaintenanceEngine(opts = {}) {
           return { status, summary: notes.join('; ') || 'no stale background work found' };
         },
       },
+      {
+        id: 'tools', label: 'media tools', estimateMs: 3000, critical: false,
+        async run(ctx) {
+          if (typeof hooks.ffmpegPath !== 'function') return { status: 'skipped', summary: 'no media tools to check' };
+          let bin = null;
+          try { bin = hooks.ffmpegPath(); } catch {}
+          const res = await new Promise((resolve) => {
+            if (!bin) return resolve({ ok: false, why: 'ffmpeg is not installed' });
+            const child = execFile(bin, ['-hide_banner', '-version'], { timeout: 15000, maxBuffer: 1 << 20 }, (err, out) => {
+              if (err) resolve({ ok: false, why: `ffmpeg does not start (${String(err.code || err.message).slice(0, 60)})` });
+              else resolve({ ok: /ffmpeg version/i.test(String(out)), why: 'ffmpeg gave an unexpected answer', version: (String(out).match(/ffmpeg version (\S+)/i) || [])[1] });
+            });
+            ctx.signal?.addEventListener?.('abort', () => { try { child.kill(); } catch {} });
+          });
+          setFinding('tools', res.ok ? { ok: ['ffmpeg ' + (res.version || 'working')] } : { broken: [`${res.why} — video, audio and sticker commands will fail`] });
+          return res.ok ? { status: 'healthy', summary: `ffmpeg ${res.version || 'working'}` } : { status: 'warning', summary: res.why };
+        },
+      },
+      {
+        id: 'commands', label: 'command inspection', estimateMs: 3000, critical: false,
+        async run() {
+          const cmds = hooks.getCommands?.();
+          if (!cmds || typeof cmds.entries !== 'function') return { status: 'skipped', summary: 'command list not available' };
+          const broken = [];
+          let active = 0;
+          let primary = 0;
+          let i = 0;
+          for (const [name, e] of cmds) {
+            if (++i % 300 === 0) await tick();
+            if (!e || e.disabled || e.enabled === false) continue;
+            active++;
+            if (!e.isAlias) primary++;
+            if (typeof e.handler !== 'function') broken.push({ name, score: 200, text: `.${name} has no working handler (it cannot run at all)` });
+            else if (e.isAlias && e.canonical && !cmds.has(String(e.canonical).toLowerCase())) broken.push({ name, score: 150, text: `.${name} points to .${e.canonical}, which no longer exists` });
+          }
+          let h = null;
+          try { h = hooks.getCommandHealth?.() || null; } catch {}
+          const a = analyseCommandHealth(h, cmds);
+          const since = h?.since ? Math.max(1, Math.round((now() - h.since) / HOUR)) : null;
+          setFinding('commands', {
+            broken: [...broken, ...a.broken].map((x) => x.text),
+            worth: a.worth.map((x) => x.text),
+            ok: [`${primary} commands (${active} names with aliases) loaded${h ? `; ${a.used} used in the last ${since}h` : ''}`],
+            checked: primary,
+          });
+          const nBad = broken.length + a.broken.length;
+          const summary = `${primary} commands checked; ${nBad} broken, ${a.worth.length} worth fixing${h ? `; ${a.used} used since last check` : '; run history not available'}`;
+          return { status: nBad || a.worth.length ? 'warning' : 'healthy', summary };
+        },
+      },
+      {
+        id: 'apis', label: 'API check', estimateMs: 45000, critical: false,
+        async run(ctx) {
+          const cmds = hooks.getCommands?.();
+          if (!cmds || typeof cmds.entries !== 'function') return { status: 'skipped', summary: 'command list not available' };
+          const fetchImpl = opts.fetch || globalThis.fetch;
+          if (typeof fetchImpl !== 'function') return { status: 'unverifiable', summary: 'no fetch available on this Node version' };
+          const users = new Map();
+          const seen = new Set();
+          let i = 0;
+          for (const [name, e] of cmds) {
+            if (++i % 100 === 0) await tick();
+            if (!e || e.disabled || e.enabled === false || e.isAlias) continue;
+            const fn = typeof e.impl === 'function' ? e.impl : e.handler;
+            if (typeof fn !== 'function' || seen.has(fn)) { if (typeof fn === 'function') for (const [o, set] of users) if (set.fns?.has(fn)) set.add(name); continue; }
+            seen.add(fn);
+            let src = '';
+            try { src = Function.prototype.toString.call(fn); } catch { continue; }
+            for (const o of extractApiOrigins(src)) {
+              const set = users.get(o) || Object.assign(new Set(), { fns: new Set() });
+              set.add(name); set.fns.add(fn);
+              users.set(o, set);
+            }
+          }
+          for (const x of hooks.extraApis?.() || []) {
+            if (!x?.origin) continue;
+            const set = users.get(x.origin) || Object.assign(new Set(), { fns: new Set() });
+            for (const n of x.commands || []) set.add(n);
+            users.set(x.origin, set);
+          }
+          if (!users.size) { setFinding('apis', { ok: ['no outside APIs found in command code'] }); return { status: 'healthy', summary: 'no outside APIs found in command code' }; }
+          // First make sure this server itself is online, or every API would look down.
+          const control = opts.controlUrls || ['https://www.gstatic.com', 'https://1.1.1.1', 'https://www.cloudflare.com'];
+          const online = (await mapLimit(control, 3, (u) => probeOrigin(u, { fetchImpl, timeoutMs: 8000, signal: ctx.signal }), ctx.signal)).some((r) => r?.ok);
+          if (!online) { setFinding('apis', { worth: ['API check skipped: this server could not reach the internet at check time'] }); return { status: 'unverifiable', summary: 'server looked offline; API check skipped' }; }
+          const origins = [...users.keys()].sort((a, b) => users.get(b).size - users.get(a).size).slice(0, opts.maxApis ?? 150);
+          const t = opts.apiTimeoutMs ?? 10000;
+          let results = await mapLimit(origins, 8, (o) => probeOrigin(o, { fetchImpl, timeoutMs: t, signal: ctx.signal }), ctx.signal);
+          // Retry the failures once, with more patience, before calling them broken.
+          const again = origins.filter((o, k) => results[k] && !results[k].ok);
+          if (again.length && !ctx.signal?.aborted) {
+            await sleep(opts.apiRetryDelayMs ?? 2000);
+            const r2 = await mapLimit(again, 8, (o) => probeOrigin(o, { fetchImpl, timeoutMs: t * 1.5, signal: ctx.signal }), ctx.signal);
+            again.forEach((o, k) => { if (r2[k]) results[origins.indexOf(o)] = r2[k]; });
+          }
+          if (ctx.signal?.aborted) return { status: 'failed', summary: 'API check stopped (time limit)' };
+          const broken = [];
+          const worth = [];
+          let ok = 0;
+          origins.forEach((o, k) => {
+            const r = results[k];
+            if (!r) return;
+            if (r.ok) { ok++; return; }
+            const host = o.replace(/^https?:\/\//, '');
+            const line = `API ${host} — ${r.text} — used by ${cmdList(users.get(o))}`;
+            (r.kind === 'server' || r.kind === 'dns' ? worth : broken).push({ n: users.get(o).size, line });
+          });
+          const by = (a, b) => b.n - a.n;
+          setFinding('apis', { broken: broken.sort(by).map((x) => x.line), worth: worth.sort(by).map((x) => x.line), ok: [`${ok} of ${origins.length} APIs reachable`], checked: origins.length });
+          const bad = broken.length + worth.length;
+          return { status: bad ? 'warning' : 'healthy', summary: `${ok} of ${origins.length} APIs reachable${bad ? `; ${broken.length} down, ${worth.length} erroring` : ''}` };
+        },
+      },
     ];
+  }
+
+  function setFinding(id, f) {
+    state.findings = state.findings || {};
+    state.findings[id] = { broken: f.broken || [], worth: f.worth || [], ok: f.ok || [], checked: f.checked ?? null };
+  }
+
+  const SYSTEM_TASKS = ['host', 'session', 'config', 'storage', 'database', 'temp', 'cache', 'runtime', 'background'];
+  /** The owner's feedback report: what's broken, what's worth fixing, what works. */
+  function buildReport(tasks, result, criticalFails = []) {
+    const f = state.findings || {};
+    const outcomes = state.taskOutcomes || {};
+    const broken = [];
+    const worth = [];
+    const okSys = [];
+    for (const t of tasks) {
+      if (!SYSTEM_TASKS.includes(t.id)) continue;
+      const o = outcomes[t.id];
+      if (!o) continue;
+      if (['failed', 'manual'].includes(o.status) || o.critical) broken.push(`${t.label}: ${o.summary}`);
+      else if ((o.status === 'warning' && !(t.id === 'host' && !/READ-ONLY/.test(o.summary))) || (o.status === 'unverifiable' && t.critical)) worth.push(`${t.label}: ${o.summary}`);
+      else if (o.status !== 'skipped') okSys.push(t.label);
+    }
+    for (const id of ['tools', 'commands', 'apis']) { broken.push(...(f[id]?.broken || [])); worth.push(...(f[id]?.worth || [])); }
+    const cleaned = outcomes.temp?.status === 'cleaned' ? outcomes.temp.summary.split(';')[0] : null;
+    const checkedAny = ['tools', 'commands', 'apis'].some((id) => f[id]);
+    const head = result === 'clean' ? null
+      : result === 'completed-with-issues' ? `⚠️ ${BOT_NAME} maintenance finished with issues.`
+        : `⚠️ ${BOT_NAME} maintenance finished, but critical checks did not pass.`;
+    const closing = result === 'completed-with-issues' ? 'Bot resumed and is safe to use; the items above need a look when you can.'
+      : result === 'forced-off' ? 'Bot resumed because the owner turned maintenance off. Owner intervention still needed.'
+        : result === 'hold-limit' ? 'Bot resumed after the maximum hold time so it does not stay paused forever. Owner intervention needed.'
+          : (broken.length || worth.length) ? `Maintenance mode OFF. ${BOT_NAME} is back online — ${plural(broken.length + worth.length, 'item')} above need${broken.length + worth.length === 1 ? 's' : ''} a look.`
+            : SUCCESS_MESSAGE;
+    if (!checkedAny && !broken.length && !worth.length && result === 'clean') return { short: SUCCESS_MESSAGE, full: SUCCESS_MESSAGE };
+    const build = (max) => {
+      const lines = [];
+      if (head) lines.push(head);
+      lines.push(`🔧 *${BOT_NAME} nightly check* — ${clock(state.startedAt || now())} to ${clock(now())}`);
+      const checked = [f.commands?.checked != null ? plural(f.commands.checked, 'command') : null, f.apis?.checked != null ? plural(f.apis.checked, 'API') : null, 'system'].filter(Boolean).join(' · ');
+      lines.push(`Checked: ${checked}`);
+      const section = (title, list) => {
+        if (!list.length) return;
+        lines.push('', `${title} (${list.length})*`);
+        const shown = Number.isFinite(max) ? list.slice(0, max) : list;
+        for (const x of shown) lines.push('• ' + x);
+        if (shown.length < list.length) lines.push(`• …and ${list.length - shown.length} more (send .maintenance report)`);
+      };
+      if (criticalFails.length) section('🚨 *Critical', criticalFails);
+      section('❌ *Broken', broken);
+      section('⚠️ *Worth fixing', worth);
+      const okLines = [...(f.commands?.ok || []), ...(f.apis?.ok || []), ...(f.tools?.ok || [])];
+      if (okSys.length) okLines.push(`System OK: ${okSys.join(', ')}`);
+      if (cleaned) okLines.push(`Cleaned: ${cleaned.replace(/^removed /, '')}`);
+      if (okLines.length) { lines.push('', '✅ *Working*'); for (const x of okLines) lines.push('• ' + x); }
+      lines.push('', closing);
+      return lines.join('\n');
+    };
+    return { short: build(12), full: build(Infinity) };
   }
 
   async function repairJsonFile(ctx, { name, file }) {
@@ -970,6 +1234,7 @@ export function createMaintenanceEngine(opts = {}) {
       state.currentTask = null;
       state.lastCompletedTask = null;
       state.recoveries = 0;
+      state.findings = {};
       state.holdSince = null;
       state.estimatedEndAt = null;
       state.announcedEndAt = null;
@@ -1032,8 +1297,15 @@ export function createMaintenanceEngine(opts = {}) {
     active = false;
     clearTimeout(holdTimer); holdTimer = null;
     clearInterval(holdBeat); holdBeat = null;
+    const report = buildReport(tasks, result, criticalFails);
+    state.lastReport = { runId, at: finishedAt, text: report.full };
+    persist();
+    // Start a fresh window for tomorrow's command report.
+    try { hooks.resetCommandHealth?.(finishedAt); } catch {}
+    state.cmdHealth = null;
     appendHistory({
       type: 'run', runId, slotId: state.slotId, reason: state.reason, startedAt: state.startedAt, finishedAt, result,
+      findings: state.findings || {},
       host: ctx?.capabilities || state.capabilities || null,
       tasks: tasks.map((t) => ({ id: t.id, ...(state.taskOutcomes[t.id] || { status: 'not run' }) })),
       repairs: ctx?.repairs || [], verification: state.finalVerify, events: events.slice(-60),
@@ -1042,20 +1314,7 @@ export function createMaintenanceEngine(opts = {}) {
     lock?.release(); lock = null;
     if (!saved) log('maintenance OFF in memory, but the state file could not be saved');
     event(`maintenance OFF (${result})`);
-    if (result === 'clean') {
-      await sendOwner('done', SUCCESS_MESSAGE);
-    } else {
-      const lines = [
-        `⚠️ ${BOT_NAME} maintenance finished with issues.`,
-        verdict.done.length ? `Completed: ${verdict.done.join(', ')}` : null,
-        verdict.unresolved.length ? `Unresolved: ${verdict.unresolved.slice(0, 5).join('; ')}` : null,
-        criticalFails.length ? `Critical: ${criticalFails.slice(0, 3).join('; ')}` : null,
-        result === 'completed-with-issues' ? 'Bot resumed and is safe to use; the items above need a look when you can.'
-          : result === 'forced-off' ? 'Bot resumed because the owner turned maintenance off. Owner intervention still needed.'
-          : 'Bot resumed after the maximum hold time so it does not stay paused forever. Owner intervention needed.',
-      ].filter(Boolean);
-      await sendOwner('done', lines.join('\n'));
-    }
+    await sendOwner('done', report.short);
     return result;
   }
 
@@ -1192,6 +1451,7 @@ export function createMaintenanceEngine(opts = {}) {
         maybeRecover();
       }
       await flushNotices();
+      saveCommandHealth();
       if (!cfg.enabled || running || state.mode !== 'off') return;
       if (now() - bootAt < cfg.bootGraceMs) return;
       const d = scheduleDecision(now(), state, sched);
@@ -1212,6 +1472,17 @@ export function createMaintenanceEngine(opts = {}) {
         log(`skipped missed slot ${d.slot.id} (outside the ${Math.round(sched.catchUpMs / HOUR)}h catch-up window)`);
       }
     } catch (e) { log('scheduler tick error:', e?.message || e); }
+  }
+
+  let lastHealthSave = 0;
+  function saveCommandHealth(force = false) {
+    if (typeof hooks.getCommandHealth !== 'function') return;
+    if (!force && now() - lastHealthSave < (opts.healthSaveMs ?? 10 * MIN)) return;
+    lastHealthSave = now();
+    try {
+      const h = hooks.getCommandHealth();
+      if (h) { state.cmdHealth = { since: h.since, stats: h.stats, events: (h.events || []).slice(-150) }; persist(); }
+    } catch {}
   }
 
   function lockIsLive() {
@@ -1250,6 +1521,10 @@ export function createMaintenanceEngine(opts = {}) {
     state.bootIds = [...(state.bootIds || []).filter((b) => b !== bootId), bootId].slice(-5);
     state.taskOutcomes = state.taskOutcomes || {};
     state.taskStats = state.taskStats || {};
+    // Command run counts from before a restart still belong in tonight's report.
+    if (state.cmdHealth && typeof hooks.restoreCommandHealth === 'function') {
+      try { hooks.restoreCommandHealth(state.cmdHealth); } catch {}
+    }
     if (!cfg.enabled) {
       // Switched off by the owner: never leave the gate closed.
       if (state.mode !== 'off') { state.mode = 'off'; }
@@ -1329,7 +1604,7 @@ export function createMaintenanceEngine(opts = {}) {
 
   const api = {
     start, stop, run, gate, status, forceOff, isActive: () => active, onConnectionOpen: () => { flushNotices().catch(() => {}); },
-    history: () => readHistory(), _tick: onTick, _state: () => state, files, sched, cfg, bootId,
+    history: () => readHistory(), lastReport: () => state?.lastReport || null, _tick: onTick, _state: () => state, files, sched, cfg, bootId,
   };
   return api;
 }
