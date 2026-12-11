@@ -116,7 +116,14 @@ function fakeSock() {
     sent,
     user: { id: '999@s.whatsapp.net' },
     async sendMessage(jid, content, opts) {
-      assert.ok(!content.document, 'documents are streamed, never sent from a file');
+      if (content.document) {
+        // disk delivery: Baileys reads the file from disk while sending
+        const f = content.document.url;
+        const exists = fs.existsSync(f);
+        const data = exists ? fs.readFileSync(f) : null;
+        sent.push({ jid, content, opts, via: 'disk', file: f, quotedId: opts && opts.quoted && opts.quoted.key && opts.quoted.key.id, docExists: exists, docSize: data ? data.length : 0, data });
+        return { key: { id: 'DOC' + sent.length, remoteJid: jid } };
+      }
       sent.push({ jid, content, opts });
       return { key: { id: 'CARD' + (++n), remoteJid: jid } };
     },
@@ -124,7 +131,7 @@ function fakeSock() {
     async relayMessage(jid, message, opts) {
       const dm = message.documentMessage;
       const data = decryptDoc(dm);
-      sent.push({ jid, content: { document: true, fileName: dm.fileName, caption: dm.caption, mimetype: dm.mimetype }, opts, quotedId: dm.contextInfo && dm.contextInfo.stanzaId, docExists: true, docSize: data.length, data });
+      sent.push({ jid, content: { document: true, fileName: dm.fileName, caption: dm.caption, mimetype: dm.mimetype }, opts, via: 'stream', quotedId: dm.contextInfo && dm.contextInfo.stanzaId, docExists: true, docSize: data.length, data });
     }
   };
 }
@@ -188,9 +195,13 @@ test('nkiri search → card with categories, quote a number → document deliver
   assert.strictEqual(doc.docSize, FILE.length);
   assert.strictEqual(doc.content.fileName, 'X2.2003.mkv');
   assert.strictEqual(doc.content.mimetype, 'video/x-matroska');
-  assert.ok(doc.data.equals(FILE), 'phone decrypts the exact file');
+  assert.strictEqual(doc.via, 'disk', 'sent from disk (primary)');
+  assert.ok(doc.data.equals(FILE), 'exact file on disk during the send');
   assert.ok(doc.quotedId, 'replies to the number message');
-  assert.deepStrictEqual(fs.existsSync(I.workDir()) ? fs.readdirSync(I.workDir()) : [], [], 'nothing saved on disk');
+  assert.ok(doc.opts.mediaUploadTimeoutMs >= 15 * 60 * 1000);
+  assert.strictEqual(doc.opts.__miasNoMediaCache, true);
+  assert.strictEqual(fs.existsSync(doc.file), false, 'temp file cleared after delivery');
+  assert.deepStrictEqual(fs.existsSync(I.workDir()) ? fs.readdirSync(I.workDir()) : [], [], 'movie folder empty');
 
   // quote 2 → series → episode list → quote 2 again
   const p3 = P();
@@ -210,6 +221,8 @@ test('nkiri search → card with categories, quote a number → document deliver
   await I.handleNumberReply(p5, sock, msg('3', 'CARD2'), '3');
   assert.deepStrictEqual(p5.reacts, ['🌀', '✅'], String(p5.replies));
   const zip = sock.sent[4];
+  assert.strictEqual(zip.via, 'disk', 'ZIP built on disk and sent from there');
+  assert.strictEqual(fs.existsSync(zip.file), false, 'ZIP temp file cleared');
   assert.strictEqual(zip.content.mimetype, 'application/zip');
   assert.match(zip.content.fileName, /All 2 episodes\.zip$/);
   const files = readZip(zip.data);
@@ -327,21 +340,26 @@ test('helpers', () => {
   assert.strictEqual(I.safeFileName('X.S01E01.NaijaPrey.TV.mkv'), 'X.S01E01.mkv');
 });
 
-test('failed WhatsApp upload gives a clear error and leaves nothing on disk', async () => {
+test('temp file is deleted after a failed WhatsApp upload too', async () => {
   apiRoutes = { '/nkiri/download': () => ({ body: { success: true, filename: 'Fail.mkv', bytes: FILE.length, download_url: base + '/file.mkv' } }) };
-  const sock = fakeSock();
+  let seen = null;
+  const sock = { async sendMessage(jid, content) { seen = content.document.url; assert.ok(fs.existsSync(seen), 'file on disk during the send'); throw new Error('media upload failed on all hosts'); } };
   const p = P();
-  uploadMode = 'fail';
-  try {
-    await I.makeCommand(p, 'nkiri')(sock, msg('x'), ['https://downloadwella.com/z/Fail.mkv.html']);
-  } finally { uploadMode = 'ok'; }
+  await I.makeCommand(p, 'nkiri')(sock, msg('x'), ['https://downloadwella.com/z/Fail.mkv.html']);
   assert.deepStrictEqual(p.reacts, ['🌀', '❌']);
-  assert.match(p.replies[0], /^❌ WhatsApp upload failed: media upload failed on all hosts/);
+  assert.match(p.replies[0], /^❌ WhatsApp upload failed: media upload failed/);
+  assert.strictEqual(fs.existsSync(seen), false, 'temp cleared after failure');
   assert.strictEqual(I.ACTIVE.size, 0);
   assert.deepStrictEqual(fs.readdirSync(I.workDir()), [], 'movie folder is empty');
 });
 
-test('streaming writes nothing to disk: source read twice, uploaded once, byte-exact', async () => {
+/* Pretend the disk has `free` bytes (reservations of other downloads still count). */
+async function withFreeDisk(free, fn) {
+  I.setFreeBytes(() => free);
+  try { return await fn(); } finally { I.setFreeBytes(null); }
+}
+
+test('disk full → fallback streams from the host straight to WhatsApp, nothing written, byte-exact', async () => {
   apiRoutes = { '/nkiri/download': () => ({ body: { success: true, filename: 'Disk.mkv', bytes: FILE.length, download_url: base + '/file.mkv' } }) };
   const writes = [];
   const orig = { cws: fs.createWriteStream, wf: fs.writeFile, wfs: fs.writeFileSync, open: fs.promises.open, pwf: fs.promises.writeFile };
@@ -355,16 +373,99 @@ test('streaming writes nothing to disk: source read twice, uploaded once, byte-e
   const sock = fakeSock();
   const p = P();
   try {
-    await I.makeCommand(p, 'nkiri')(sock, msg('x'), ['https://downloadwella.com/z/Disk.mkv.html']);
+    await withFreeDisk(1024, () => I.makeCommand(p, 'nkiri')(sock, msg('x'), ['https://downloadwella.com/z/Disk.mkv.html']));
   } finally {
     fs.createWriteStream = orig.cws; fs.writeFile = orig.wf; fs.writeFileSync = orig.wfs; fs.promises.open = orig.open; fs.promises.writeFile = orig.pwf;
   }
   assert.deepStrictEqual(p.reacts, ['🌀', '✅'], String(p.replies));
+  assert.strictEqual(sock.sent[0].via, 'stream');
   assert.deepStrictEqual(writes, [], 'no file opened for writing');
   assert.deepStrictEqual(fs.readdirSync(os.tmpdir()).filter((f) => !tmpBefore.has(f) && /enc|movie|mias/i.test(f)), [], 'no encrypted temp copy');
   assert.strictEqual(uploadPosts.length - postsBefore, 1, 'one upload');
   assert.ok(sock.sent[0].data.equals(FILE));
   assert.strictEqual(sock.sent[0].content.fileName, 'Disk.mkv');
+  assert.ok(sock.sent[0].quotedId, 'still replies to the message');
+});
+
+test('room for the file but not the encrypted copy → downloaded to disk, upload streamed from the file, file deleted', async () => {
+  apiRoutes = { '/nkiri/download': () => ({ body: { success: true, filename: 'Half.mkv', bytes: FILE.length, download_url: base + '/file.mkv' } }) };
+  const sock = fakeSock();
+  const p = P();
+  const files = [];
+  const cws = fs.createWriteStream;
+  fs.createWriteStream = (...a) => { files.push(String(a[0])); return cws.apply(fs, a); };
+  try {
+    // 100 MB margin + the file fits, file × 2 does not
+    await withFreeDisk(100 * 1024 * 1024 + FILE.length * 1.5, () => I.makeCommand(p, 'nkiri')(sock, msg('x'), ['https://downloadwella.com/z/Half.mkv.html']));
+  } finally { fs.createWriteStream = cws; }
+  assert.deepStrictEqual(p.reacts, ['🌀', '✅'], String(p.replies));
+  assert.strictEqual(sock.sent[0].via, 'stream', 'upload streamed (no Baileys encrypted copy)');
+  assert.ok(sock.sent[0].data.equals(FILE));
+  assert.strictEqual(sock.sent[0].content.fileName, 'Half.mkv');
+  assert.strictEqual(files.length, 1, 'downloaded to disk once');
+  assert.strictEqual(fs.existsSync(files[0]), false, 'temp cleared after delivery');
+  assert.strictEqual(I.ACTIVE.size, 0);
+});
+
+test('disk fills up during the download → partial file deleted, streamed instead', async () => {
+  apiRoutes = { '/nkiri/download': () => ({ body: { success: true, filename: 'Full.mkv', bytes: FILE.length, download_url: base + '/file.mkv' } }) };
+  const sock = fakeSock();
+  const p = P();
+  const files = [];
+  const cws = fs.createWriteStream;
+  fs.createWriteStream = (...a) => {
+    const f = String(a[0]);
+    const w = cws.apply(fs, a);
+    if (f.startsWith(I.workDir())) {
+      files.push(f);
+      const realWrite = w._write.bind(w);
+      let n = 0;
+      w._write = (chunk, enc, cb) => (++n > 2 ? cb(Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' })) : realWrite(chunk, enc, cb));
+    }
+    return w;
+  };
+  try {
+    await I.makeCommand(p, 'nkiri')(sock, msg('x'), ['https://downloadwella.com/z/Full.mkv.html']);
+  } finally { fs.createWriteStream = cws; }
+  assert.deepStrictEqual(p.reacts, ['🌀', '✅'], String(p.replies));
+  assert.strictEqual(files.length, 1);
+  assert.strictEqual(fs.existsSync(files[0]), false, 'partial file deleted');
+  assert.strictEqual(sock.sent[0].via, 'stream');
+  assert.ok(sock.sent[0].data.equals(FILE));
+  assert.strictEqual(I.ACTIVE.size, 0);
+  assert.deepStrictEqual(fs.readdirSync(I.workDir()), []);
+});
+
+test('disk fills up while Baileys writes its encrypted copy → upload streamed from the downloaded file, then deleted', async () => {
+  apiRoutes = { '/nkiri/download': () => ({ body: { success: true, filename: 'Enc.mkv', bytes: FILE.length, download_url: base + '/file.mkv' } }) };
+  const sock = fakeSock();
+  let seen = null;
+  const realSend = sock.sendMessage;
+  sock.sendMessage = async (jid, content, opts) => {
+    if (content.document) { seen = content.document.url; throw Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' }); }
+    return realSend(jid, content, opts);
+  };
+  const p = P();
+  await I.makeCommand(p, 'nkiri')(sock, msg('x'), ['https://downloadwella.com/z/Enc.mkv.html']);
+  assert.deepStrictEqual(p.reacts, ['🌀', '✅'], String(p.replies));
+  assert.strictEqual(sock.sent[0].via, 'stream');
+  assert.ok(sock.sent[0].data.equals(FILE));
+  assert.strictEqual(fs.existsSync(seen), false, 'temp cleared');
+  assert.strictEqual(I.ACTIVE.size, 0);
+});
+
+test('streamed fallback upload failing gives a clear error and leaves nothing on disk', async () => {
+  apiRoutes = { '/nkiri/download': () => ({ body: { success: true, filename: 'Fail2.mkv', bytes: FILE.length, download_url: base + '/file.mkv' } }) };
+  const sock = fakeSock();
+  const p = P();
+  uploadMode = 'fail';
+  try {
+    await withFreeDisk(1024, () => I.makeCommand(p, 'nkiri')(sock, msg('x'), ['https://downloadwella.com/z/Fail2.mkv.html']));
+  } finally { uploadMode = 'ok'; }
+  assert.deepStrictEqual(p.reacts, ['🌀', '❌']);
+  assert.match(p.replies[0], /^❌ WhatsApp upload failed: media upload failed on all hosts/);
+  assert.strictEqual(I.ACTIVE.size, 0);
+  assert.deepStrictEqual(fs.readdirSync(I.workDir()), [], 'movie folder is empty');
 });
 
 test('every delivery leaves the movie folder empty', async () => {
@@ -392,18 +493,59 @@ test('leftovers from a crash are swept, files in use are kept', () => {
   for (const f of [busy, other]) fs.unlinkSync(f);
 });
 
-test('upload that never finishes times out with a clear error', async () => {
+test('upload wait timing out keeps the file until the real upload ends, then deletes it', async () => {
   apiRoutes = { '/nkiri/download': () => ({ body: { success: true, filename: 'Slow.mkv', bytes: FILE.length, download_url: base + '/file.mkv' } }) };
   const p = P();
-  const sock = fakeSock();
-  sock.refreshMediaConn = () => new Promise(() => {}); // WhatsApp never answers
-  process.env.MOVIE_SEND_GUARD_MS = '300';
+  let finishUpload; let seen = null;
+  const sock = { async sendMessage(jid, content) {
+    if (!content.document) return { key: { id: 'X' } };
+    seen = content.document.url;
+    await new Promise((r) => { finishUpload = r; }); // Baileys still uploading
+    return { key: { id: 'DOC' } };
+  } };
+  process.env.MOVIE_SEND_GUARD_MS = '60';
   try {
     await I.makeCommand(p, 'nkiri')(sock, msg('x'), ['https://downloadwella.com/z/Slow.mkv.html']);
   } finally { delete process.env.MOVIE_SEND_GUARD_MS; }
   assert.deepStrictEqual(p.reacts, ['🌀', '❌']);
   assert.match(p.replies[0], /upload failed: upload timed out/);
+  assert.ok(seen && fs.existsSync(seen), 'file kept while the upload is still running');
+  const tempOwnership = require('../lib/tempDir.cjs');
+  assert.ok(tempOwnership.isProtected(seen), 'still protected from sweepers');
+  I.sweepTemp();
+  assert.ok(fs.existsSync(seen), 'movie sweep does not touch it');
+  finishUpload();
+  for (let i = 0; i < 50 && fs.existsSync(seen); i++) await new Promise((r) => setTimeout(r, 10));
+  assert.strictEqual(fs.existsSync(seen), false, 'deleted once the upload settled');
+});
+
+test('streamed fallback that never finishes times out with a clear error', async () => {
+  apiRoutes = { '/nkiri/download': () => ({ body: { success: true, filename: 'Slow2.mkv', bytes: FILE.length, download_url: base + '/file.mkv' } }) };
+  const p = P();
+  const sock = fakeSock();
+  sock.refreshMediaConn = () => new Promise(() => {}); // WhatsApp never answers
+  process.env.MOVIE_SEND_GUARD_MS = '300';
+  try {
+    await withFreeDisk(1024, () => I.makeCommand(p, 'nkiri')(sock, msg('x'), ['https://downloadwella.com/z/Slow2.mkv.html']));
+  } finally { delete process.env.MOVIE_SEND_GUARD_MS; }
+  assert.deepStrictEqual(p.reacts, ['🌀', '❌']);
+  assert.match(p.replies[0], /upload failed: upload timed out/);
   assert.strictEqual(I.ACTIVE.size, 0);
+});
+
+test('two downloads at once cannot both claim the same free space', () => {
+  const free = require('../lib/tempDir.cjs').freeBytes(I.workDir());
+  const size = Math.floor(free / 3); // each needs ~2x (file + encrypted copy)
+  const a = I.reserveMovieSpace(size, 0, 't1');
+  assert.ok(a, 'first fits');
+  const b = I.reserveMovieSpace(size, 0, 't2');
+  assert.strictEqual(b, null, 'second is refused while the first holds its room');
+  a.release();
+});
+
+test('disk check counts the encrypted copy made while sending', () => {
+  assert.strictEqual(I.hasRoomFor(1024), true);
+  assert.strictEqual(I.hasRoomFor(Number.MAX_SAFE_INTEGER / 4), false);
 });
 
 test('encryption matches WhatsApp: MAC, hashes and lengths', async () => {
@@ -886,8 +1028,10 @@ test('mega: np-downloader page that only has a Mega link → file is downloaded 
   assert.deepStrictEqual(p2.reacts, ['🌀', '✅'], String(p2.replies));
   assert.strictEqual(sock.sent[1].content.fileName, 'Naija.Mega.Film.2025.mkv');
   assert.strictEqual(sock.sent[1].docSize, data.length);
-  assert.ok(sock.sent[1].data.equals(data), 'Mega file streamed byte-exact');
-  assert.deepStrictEqual(mega.calls, ['https://mega.nz/file/MovieAAA#secretKey', 'https://mega.nz/file/MovieAAA#secretKey'], 'read twice: hashes, then upload');
+  assert.ok(sock.sent[1].data.equals(data), 'Mega file byte-exact');
+  assert.strictEqual(sock.sent[1].via, 'disk', 'Mega file sent from disk');
+  assert.strictEqual(fs.existsSync(sock.sent[1].file), false, 'Mega temp file cleared');
+  assert.deepStrictEqual(mega.calls, ['https://mega.nz/file/MovieAAA#secretKey'], 'read once');
   assert.deepStrictEqual([...I.ACTIVE].filter((f) => !before.has(f)), [], 'no Mega temp file left tracked');
   assert.strictEqual(apiCalls.length, 0);
 });
@@ -1051,7 +1195,7 @@ test('naijaprey Game of Thrones flow: post → season list → Mega season folde
   assert.strictEqual(apiCalls.length, 0);
 });
 
-test('naijaprey Game of Thrones: last line "ZIP all" → one ZIP with every episode of the season, streamed', async () => {
+async function gotZip(free) {
   freeRoutes = gotRoutes();
   const mega = gotMega();
   I.setMega(mega);
@@ -1065,15 +1209,40 @@ test('naijaprey Game of Thrones: last line "ZIP all" → one ZIP with every epis
   const cws = fs.createWriteStream;
   fs.createWriteStream = (...a) => { writes.push(String(a[0])); return cws.apply(fs, a); };
   const p4 = P();
-  try { await I.handleNumberReply(p4, sock, msg('4', 'CARD3'), '4'); } finally { fs.createWriteStream = cws; }
+  try {
+    if (free !== undefined) await withFreeDisk(free, () => I.handleNumberReply(p4, sock, msg('4', 'CARD3'), '4'));
+    else await I.handleNumberReply(p4, sock, msg('4', 'CARD3'), '4');
+  } finally { fs.createWriteStream = cws; }
   assert.deepStrictEqual(p4.reacts, ['🌀', '✅'], String(p4.replies));
-  assert.deepStrictEqual(writes, [], 'nothing written to disk');
   const zip = sock.sent[3];
   assert.strictEqual(zip.content.mimetype, 'application/zip');
   assert.match(zip.content.fileName, /^Thrones .* - All 3 episodes\.zip$/);
   const files = readZip(zip.data);
   assert.deepStrictEqual(files.map((f) => f.name), ['Thrones.S02E01.1080p.mkv', 'Thrones.S02E02.1080p.mkv', 'Thrones.S02E03.1080p.mkv']);
   assert.strictEqual(files[1].data.length, 2 * 1024 * 1024 + 7);
+  assert.strictEqual(I.ACTIVE.size, 0);
+  assert.deepStrictEqual(fs.readdirSync(I.workDir()), [], 'movie folder empty');
+  return { zip, writes };
+}
+
+test('naijaprey Game of Thrones: last line "ZIP all" → one ZIP with every episode, built on disk, sent, deleted', async () => {
+  const { zip, writes } = await gotZip();
+  assert.strictEqual(zip.via, 'disk');
+  assert.deepStrictEqual(writes, [zip.file], 'only the ZIP file is written');
+  assert.strictEqual(fs.existsSync(zip.file), false, 'ZIP temp cleared');
+});
+
+test('ZIP all with the disk full → the ZIP is streamed instead, nothing written', async () => {
+  const { zip, writes } = await gotZip(1024);
+  assert.strictEqual(zip.via, 'stream');
+  assert.deepStrictEqual(writes, [], 'nothing written to disk');
+});
+
+test('ZIP all: room for the ZIP but not its encrypted copy → upload streamed from the ZIP file, then deleted', async () => {
+  const { zip, writes } = await gotZip(100 * 1024 * 1024 + 3 * 1024 * 1024);
+  assert.strictEqual(zip.via, 'stream');
+  assert.strictEqual(writes.length, 1, 'ZIP built on disk once');
+  assert.strictEqual(fs.existsSync(writes[0]), false, 'ZIP temp cleared');
 });
 
 test('ZIP all over 2 GB → clear message before any download; episodes still downloadable one by one', async () => {
