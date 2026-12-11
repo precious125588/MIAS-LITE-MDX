@@ -44,6 +44,22 @@ const DEFAULT_RECLAIM_MAX = (() => {
 })();
 const DEFAULT_RECLAIM_WINDOW_MS = 10 * 60 * 1000;
 
+// Railway lets only ONE deployment mount a volume at a time: it stops the old
+// deployment before the new one starts, and with the default draining time it
+// kills it at once, so the old copy never gets to remove its claim. When the
+// session folder is on that volume, a claim written by another container is
+// always a stopped deployment, never a live duplicate, and the new deployment
+// can take the session straight away instead of waiting ~2 minutes for the
+// old claim to go stale. SESSION_LEASE_TRUST_VOLUME=off turns this off.
+function exclusiveVolumeFor(file, env = process.env) {
+  if (String(env.SESSION_LEASE_TRUST_VOLUME || '').toLowerCase() === 'off') return null;
+  const mount = String(env.RAILWAY_VOLUME_MOUNT_PATH || '').trim();
+  if (!mount || !file) return null;
+  const root = path.resolve(mount);
+  const target = path.resolve(file);
+  return target === root || target.startsWith(root + path.sep) ? root : null;
+}
+
 function sha(value) {
   return createHash('sha256').update(String(value)).digest('hex');
 }
@@ -93,8 +109,10 @@ function createSessionLease({
   isAlive = pidAlive,
   log = console.log,
   onLost = () => {},
+  env = process.env,
 } = {}) {
   if (!file) throw new Error('session lease needs authDir or file');
+  const exclusiveVolume = exclusiveVolumeFor(file, env);
   let renewTimer = null;
   let held = false;
   let reclaims = [];
@@ -221,6 +239,12 @@ function createSessionLease({
         // process. Only a live process with another pid is a real duplicate.
         free = !isAlive(Number(cur.pid));
       }
+      if (!free && exclusiveVolume && cur.host !== host) {
+        // Another container on a one-deployment-at-a-time volume: that is the
+        // previous deployment, which the platform has already stopped.
+        free = true;
+        log('[session-lease] Claim left by the previous deployment (' + (cur.host || 'unknown') + ', ' + Math.max(0, Math.round(age / 1000)) + 's ago). Only one deployment can use this volume, so this copy takes the session now.');
+      }
     }
     if (free) {
       write(record(cur && !cur.corrupt && cur.holder === instanceId ? cur.acquiredAt : 0));
@@ -314,7 +338,7 @@ async function waitForSessionLease({
   if (!authDir) return { lease: null, reason: 'no-session' };
   const sessionKey = sessionKeyFor(authDir, env);
   if (!sessionKey) return { lease: null, reason: 'no-session' };
-  const lease = createSessionLease({ authDir, sessionKey, instanceId: instanceIdFor(authDir, env), log, onLost, ...leaseOptions });
+  const lease = createSessionLease({ authDir, sessionKey, instanceId: instanceIdFor(authDir, env), log, onLost, env, ...leaseOptions });
   let announced = false;
   for (;;) {
     let res;
@@ -338,4 +362,4 @@ async function waitForSessionLease({
   }
 }
 
-module.exports = { createSessionLease, waitForSessionLease, sessionKeyFor, instanceIdFor, LEASE_FILE };
+module.exports = { createSessionLease, waitForSessionLease, sessionKeyFor, instanceIdFor, exclusiveVolumeFor, LEASE_FILE };

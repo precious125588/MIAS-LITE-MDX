@@ -4492,7 +4492,12 @@ async function connectToWA(_0x4ec381 = ![]) {
       if (_0x491bcb === "connecting") {
         console["log"]('⏳\x20Connecting\x20to\x20WhatsApp...');
       }
+      if (_0x21d0f3?.receivedPendingNotifications === true) {
+        // WhatsApp has finished delivering what arrived while the bot was offline.
+        try { require("./lib/startupTiming.cjs").markStartup("offline messages delivered, live messages flow now"); } catch {}
+      }
       if (_0x491bcb === "open") {
+        try { require("./lib/startupTiming.cjs").markStartup("WhatsApp connected"); } catch {}
         try {
           __miasApplyDynamicOwnerName(_0x5ec14e);
         } catch {}
@@ -5005,6 +5010,11 @@ async function connectToWA(_0x4ec381 = ![]) {
     _0x5ec14e['ev']['on']("messages.upsert", async _0x5e577a => {
       try {
         globalThis["__tkickSock"] = _0x5ec14e;
+      } catch {}
+      try {
+        if (_0x5e577a?.type === "notify" && (_0x5e577a.messages || []).some(_m => _m?.message && _m?.key?.remoteJid !== "status@broadcast")) {
+          require("./lib/startupTiming.cjs").markStartup("first chat message received");
+        }
       } catch {}
       try {
         if (_0x5e577a?.["type"] === "notify" && __ext["hasEventPlugins"]()) {
@@ -7796,6 +7806,7 @@ function startWithSessionGuard(_resume = false) {
     'onLost': () => sessionLeaseLost()
   }).then(({ lease: _lease, reason: _reason }) => {
     globalThis["__miasSessionLease"] = _lease || null;
+    try { require("./lib/startupTiming.cjs").markStartup("session ready", _standbyNoted ? "waited for another copy" : "no wait"); } catch {}
     if (shuttingDown) return;
     if (_lease) {
       // We own the session: no other guarded copy can be using it.
