@@ -67957,6 +67957,15 @@ cmd(["maintenance"], {
   _lines.push("", "Use: .maintenance run | off | history");
   return await sendReply(_sock, _msg, _lines.join("\n"));
 });
+// .nkiri / .netnaija movie commands (David Cyril API). Registered last so they are the live versions.
+try {
+  require("./movie-dl.cjs").install({
+    cmd, CONFIG, sendReply, react, getBotPic,
+    getSender: typeof getSender === "function" ? getSender : null
+  });
+} catch (_e) {
+  console.warn("[movie-dl] install failed:", _e && _e.message);
+}
 __miasApplyMaintenance(commands, aliases, MENU_CATEGORIES);
 // Re-add aliases saved with .addalias (after every command is registered).
 try {

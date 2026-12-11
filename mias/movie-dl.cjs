@@ -1,0 +1,540 @@
+'use strict';
+/* ══════════════════════════════════════════════════════════════════════════
+   movie-dl.cjs — .nkiri and .netnaija movie commands (David Cyril API)
+   ──────────────────────────────────────────────────────────────────────────
+   .nkiri <title>      → image card with numbered results (quote it with a
+   .netnaija <title>     number to download). Series ask for the episode.
+   .nkiri <link>       → download straight from a page / hoster link.
+   .netnaija <link>
+   Status is shown with reactions only: 🌀 working, ✅ delivered, ❌ failed
+   (failures also get one clear error line). Files always go out as
+   documents, streamed through disk, up to WhatsApp's 2 GB limit.
+   ══════════════════════════════════════════════════════════════════════════ */
+
+const fs = require('fs');
+const fsp = require('fs/promises');
+const path = require('path');
+const crypto = require('crypto');
+
+const API_BASE = 'https://apis.davidcyril.name.ng';
+// Test key supplied by the owner — kept in code on purpose. MOVIE_API_KEY overrides it.
+const API_KEY = process.env.MOVIE_API_KEY || 'dc_live_DGTayILzxRyFE2rq5I2uvgUKY9ACzjoe';
+
+const MAX_BYTES = 2 * 1024 * 1024 * 1024;      // WhatsApp document limit (2 GB)
+const UPLOAD_TIMEOUT_MS = 30 * 60 * 1000;       // big files need a long upload window
+const STALL_MS = 90 * 1000;                     // abort a download that stops sending data
+const PICK_TTL_MS = 30 * 60 * 1000;             // quoted picks stay valid 30 min
+const PENDING_MS = 10 * 60 * 1000;              // bare-number picks only right after the card
+const EXPIRED_MEMORY_MS = 12 * 60 * 60 * 1000;  // remember old cards to say "expired"
+const MAX_RESULTS = 10;
+const NET9JA_DEAD_MS = 30 * 60 * 1000;          // skip an empty Net9ja for a while (saves quota)
+const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
+
+const SOURCES = { nkiri: 'Nkiri', netnaija: 'NetNaija' };
+
+function workDir() {
+  const d = path.join(process.cwd(), 'pipeline-work', 'movies');
+  try { fs.mkdirSync(d, { recursive: true }); return d; } catch { return require('os').tmpdir(); }
+}
+
+/* ── small helpers ─────────────────────────────────────────────────────── */
+class UserError extends Error {}
+const uerr = (m) => new UserError(m);
+
+function fmtBytes(n) {
+  n = Number(n) || 0;
+  if (n >= 1024 ** 3) return (n / 1024 ** 3).toFixed(2) + ' GB';
+  if (n >= 1024 ** 2) return (n / 1024 ** 2).toFixed(1) + ' MB';
+  return Math.max(1, Math.round(n / 1024)) + ' KB';
+}
+function normJid(j) {
+  return String(j || '').replace(/:\d+(?=@)/, '');
+}
+function cleanTitle(t) {
+  return String(t || '')
+    .replace(/&#8211;|&ndash;/g, '-').replace(/&#038;|&amp;/g, '&').replace(/&#8217;|&#039;/g, "'")
+    .replace(/\s*\|\s*(download|tv series|korean drama|k-?drama|bollywood|nollywood|hollywood)[^|]*$/i, '')
+    .replace(/\s+/g, ' ').trim();
+}
+function isUrl(s) { return /^https?:\/\/\S+$/i.test(String(s || '').trim()); }
+function hostOf(u) { try { return new URL(u).hostname.replace(/^www\./, '').toLowerCase(); } catch { return ''; } }
+
+function fileNameFromUrl(u) {
+  try {
+    let n = decodeURIComponent(new URL(u).pathname.split('/').filter(Boolean).pop() || '');
+    n = n.replace(/\.html?$/i, '');
+    return n;
+  } catch { return ''; }
+}
+function prettyFileName(n) {
+  return String(n || '')
+    .replace(/\.html?$/i, '')
+    .replace(/[.\s_-]*[(\[]?(downloaded[.\s_-]*from[.\s_-]*)?(the)?nkiri\.com[)\]]?/ig, '')
+    .replace(/[.\s_-]*\[?naijaprey\.(com|tv)_?\]?/ig, '')
+    .replace(/\.{2,}/g, '.').replace(/\s{2,}/g, ' ').replace(/^[.\s_-]+/, '').trim();
+}
+function safeFileName(n, fallbackExt) {
+  let s = prettyFileName(n).replace(/[\\/:*?"<>|]+/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!s) s = 'movie_' + Date.now();
+  if (!/\.[a-z0-9]{2,4}$/i.test(s)) s += fallbackExt || '.mp4';
+  return s.slice(-150);
+}
+function mimeFor(name) {
+  const ext = path.extname(String(name || '')).toLowerCase();
+  return ({
+    '.mp4': 'video/mp4', '.mkv': 'video/x-matroska', '.avi': 'video/x-msvideo', '.webm': 'video/webm',
+    '.mov': 'video/quicktime', '.m4v': 'video/x-m4v', '.zip': 'application/zip', '.rar': 'application/vnd.rar',
+    '.srt': 'application/x-subrip'
+  })[ext] || 'application/octet-stream';
+}
+function episodeLabel(name, i) {
+  const n = prettyFileName(name);
+  const m = n.match(/S(\d{1,2})\s*\.?E(\d{1,3})/i);
+  if (m) return `S${m[1].padStart(2, '0')}E${m[2].padStart(2, '0')}`;
+  const e = n.match(/\b(?:episode|ep)\.?\s*(\d{1,3})/i);
+  if (e) return 'Episode ' + e[1];
+  return n.replace(/\.[a-z0-9]{2,4}$/i, '').slice(0, 60) || `File ${i + 1}`;
+}
+
+/* ── David Cyril API ───────────────────────────────────────────────────── */
+let _fetch = (...a) => fetch(...a);
+
+async function api(pathname, params) {
+  const u = new URL(API_BASE + pathname);
+  for (const [k, v] of Object.entries(params || {})) if (v !== undefined && v !== null && v !== '') u.searchParams.set(k, String(v));
+  let res;
+  try {
+    res = await _fetch(u.toString(), { headers: { 'X-API-Key': API_KEY, 'Accept': 'application/json', 'User-Agent': UA }, signal: AbortSignal.timeout(60000) });
+  } catch (e) {
+    throw uerr('❌ Movie server is not responding. Try again in a moment.');
+  }
+  let body = null;
+  try { body = await res.json(); } catch {}
+  const msg = String(body?.error || body?.message || '');
+  if (res.status === 429 || /limit|quota/i.test(msg) && !body?.success) throw uerr('❌ Movie API limit reached for now. Try again later.');
+  if (res.status === 401 || res.status === 403 || /api ?key/i.test(msg) && !body?.success) throw uerr('❌ Movie API key was rejected.');
+  if (!res.ok || !body) throw uerr('❌ Movie server error (' + res.status + '). Try again later.');
+  if (body.success === false) throw uerr('❌ ' + (msg || 'Movie server returned an error.'));
+  return body;
+}
+
+function pickList(body) {
+  const r = body?.results ?? body?.result ?? body?.data ?? [];
+  if (Array.isArray(r)) return r;
+  if (r && Array.isArray(r.results)) return r.results;
+  return [];
+}
+function normResult(r, source) {
+  const cats = Array.isArray(r?.categories) ? r.categories : (r?.category ? [r.category] : []);
+  let cat = String(cats[0] || r?.type || '').trim();
+  if (/download movies/i.test(cat)) cat = 'Movie';
+  cat = cat.replace(/\bdownloads?\b/ig, ' ').replace(/\bv\d+\b/ig, ' ').replace(/\s+/g, ' ').trim();
+  return {
+    source,
+    title: cleanTitle(r?.title || r?.name || 'Untitled'),
+    url: r?.url || r?.link || r?.page || '',
+    thumb: r?.thumbnail || r?.image || r?.poster || r?.cover || '',
+    category: cat ? cat.replace(/\b\w/g, (c) => c.toUpperCase()) : '',
+    links: Array.isArray(r?.downloadLinks) ? r.downloadLinks.filter(isUrl) : [],
+    via: r?.__via || source
+  };
+}
+
+const _net9jaDead = { until: 0 };
+
+async function searchSource(source, q) {
+  if (source === 'nkiri') {
+    const body = await api('/movies/search', { q, limit: MAX_RESULTS });
+    return pickList(body).map((r) => normResult(r, 'nkiri')).filter((r) => r.url || r.links.length);
+  }
+  // NetNaija: Net9ja first, NaijaPrey when Net9ja comes back empty.
+  if (Date.now() > _net9jaDead.until) {
+    try {
+      const body = await api('/movies/net9ja/search', { q, limit: MAX_RESULTS });
+      const list = pickList(body).map((r) => ({ ...normResult(r, 'netnaija'), via: 'net9ja' })).filter((r) => r.url);
+      if (list.length) return list;
+      _net9jaDead.until = Date.now() + NET9JA_DEAD_MS;
+    } catch (e) {
+      if (/limit|key was rejected/i.test(e.message)) throw e;
+    }
+  }
+  const body = await api('/naijaprey/search', { q, limit: MAX_RESULTS });
+  return pickList(body).map((r) => ({ ...normResult(r, 'netnaija'), via: 'naijaprey' })).filter((r) => r.url);
+}
+
+/* Turn a page / hoster link into a list of downloadable entries:
+   [{ name, hoster }] where hoster is a downloadwella / wildshare / direct URL. */
+async function resolvePage(url, via) {
+  const h = hostOf(url);
+  if (/downloadwella\.com$/.test(h) || /wildshare\.net$/.test(h)) return [{ name: fileNameFromUrl(url), hoster: url }];
+  if (/(^|\.)(the)?nkiri\.com$/.test(h)) {
+    const body = await api('/movies/info', { url });
+    const res = body.result || body.data || body;
+    let links = res.downloadLinks || res.download_links || res.links || res.downloads || [];
+    if (!Array.isArray(links)) links = [links];
+    links = links.map((l) => (typeof l === 'string' ? l : l?.url || l?.link || l?.href)).filter(isUrl);
+    if (!links.length) throw uerr('❌ No download links on that Nkiri page.');
+    return links.map((l) => ({ name: fileNameFromUrl(l), hoster: l }));
+  }
+  if (/naijaprey\./.test(h) || via === 'naijaprey') {
+    const body = await api('/naijaprey/info', { url });
+    const r = body.result || body;
+    if (!isUrl(r.download_url)) throw uerr('❌ No download link on that page.');
+    return [{ name: r.title || '', hoster: r.download_url }];
+  }
+  if (/net9ja\.|netnaija\./.test(h) || via === 'net9ja') {
+    const body = await api('/movies/net9ja/info', { url });
+    const r = body.result || body.data || body;
+    let links = r.download_url || r.downloadUrl || r.download_link || r.downloadLinks || r.links || [];
+    if (!Array.isArray(links)) links = [links];
+    links = links.map((l) => (typeof l === 'string' ? l : l?.url || l?.link)).filter(isUrl);
+    if (!links.length) throw uerr('❌ No download link on that NetNaija page.');
+    return links.map((l) => ({ name: r.title || fileNameFromUrl(l), hoster: l }));
+  }
+  return [{ name: fileNameFromUrl(url), hoster: url }];
+}
+
+function cookieHeader(res, jar) {
+  try {
+    const list = typeof res.headers.getSetCookie === 'function' ? res.headers.getSetCookie() : [];
+    for (const c of list) { const kv = String(c).split(';')[0]; const k = kv.split('=')[0]; jar.set(k, kv); }
+  } catch {}
+  return [...jar.values()].join('; ');
+}
+
+/* Hoster link → direct file URL (+ known name/size when the hoster tells us). */
+async function directLink(hoster) {
+  const h = hostOf(hoster);
+  if (/downloadwella\.com$/.test(h) && /\.html?$/i.test(new URL(hoster).pathname)) {
+    const body = await api('/nkiri/download', { url: hoster });
+    if (!isUrl(body.download_url)) throw uerr('❌ Could not get the file link. Try another result.');
+    return { url: body.download_url, name: body.filename || '', size: Number(body.bytes) || 0, headers: {} };
+  }
+  if (/wildshare\.net$/.test(h)) {
+    const jar = new Map();
+    const page = await _fetch(hoster, { headers: { 'User-Agent': UA }, redirect: 'follow', signal: AbortSignal.timeout(45000) }).catch(() => null);
+    if (!page || !page.ok) throw uerr('❌ File host is not responding. Try again later.');
+    cookieHeader(page, jar);
+    const html = await page.text();
+    const m = html.match(/window\.location\s*=\s*'([^']*\?pt=[^']+)'/) || html.match(/href="([^"]*\?pt=[^"]+)"/);
+    if (!m) throw uerr('❌ That file was removed from the host.');
+    const nameM = html.match(/class="nv-dl__name">([^<]+)</);
+    const step = new URL(m[1].replace(/&amp;/g, '&'), hoster).toString();
+    const r2 = await _fetch(step, { headers: { 'User-Agent': UA, Referer: hoster, Cookie: cookieHeader(page, jar) }, redirect: 'manual', signal: AbortSignal.timeout(45000) }).catch(() => null);
+    const loc = r2 && r2.headers.get('location');
+    if (!loc) throw uerr('❌ File host refused the download. Try again later.');
+    return { url: new URL(loc, step).toString(), name: nameM ? nameM[1].trim() : '', size: 0, headers: { Referer: hoster } };
+  }
+  return { url: hoster, name: '', size: 0, headers: {} };
+}
+
+function freeBytes(dir) {
+  try { const s = fs.statfsSync(dir); return Number(s.bavail) * Number(s.bsize); } catch { return Infinity; }
+}
+
+/* Native http(s) GET with manual redirects. Big files use this instead of
+   fetch(): undici can crash the process when a huge body is paused and the
+   host closes the socket. */
+function httpGet(url, headers, hops = 0) {
+  return new Promise((resolve, reject) => {
+    let u;
+    try { u = new URL(url); } catch { return reject(new Error('bad url')); }
+    const lib = u.protocol === 'http:' ? require('http') : require('https');
+    const req = lib.get(u, { headers, timeout: STALL_MS }, (res) => {
+      const code = res.statusCode || 0;
+      if (code >= 300 && code < 400 && res.headers.location && hops < 8) {
+        res.resume();
+        const next = new URL(res.headers.location, u).toString();
+        return resolve(httpGet(next, headers, hops + 1));
+      }
+      res.finalUrl = u.toString();
+      resolve(res);
+    });
+    req.on('timeout', () => req.destroy(new Error('stall')));
+    req.on('error', reject);
+  });
+}
+
+/* Stream a direct URL to disk. No total timeout (big files), only a stall timeout. */
+async function downloadToDisk(link, wantedName) {
+  let res;
+  try {
+    res = await httpGet(link.url, { 'User-Agent': UA, Accept: '*/*', ...(link.headers || {}) });
+  } catch (e) {
+    throw uerr('❌ Could not reach the file host. Try again later.');
+  }
+  const code = res.statusCode || 0;
+  const drop = () => { try { res.destroy(); } catch {} };
+  if (code < 200 || code >= 300) { drop(); throw uerr(code === 404 || code === 410 ? '❌ Download link is dead or expired. Try another result.' : '❌ File host error (' + code + '). Try again later.'); }
+  const ctype = String(res.headers['content-type'] || '');
+  if (/text\/html/i.test(ctype)) { drop(); throw uerr('❌ Download link is dead or expired. Try another result.'); }
+  const total = Number(res.headers['content-length']) || link.size || 0;
+  if (total > MAX_BYTES) { drop(); throw uerr(`❌ File is ${fmtBytes(total)}, over WhatsApp's 2 GB limit.`); }
+  const dir = workDir();
+  if (total && freeBytes(dir) < total + 50 * 1024 * 1024) { drop(); throw uerr(`❌ Not enough disk space on the bot server for this ${fmtBytes(total)} file.`); }
+
+  const disp = String(res.headers['content-disposition'] || '');
+  const dispName = (disp.match(/filename\*=UTF-8''([^;]+)/i) || [])[1] || (disp.match(/filename="?([^";]+)"?/i) || [])[1];
+  const fromUrl = fileNameFromUrl(res.finalUrl || link.url);
+  let dn = '';
+  try { dn = dispName ? decodeURIComponent(dispName) : ''; } catch { dn = dispName || ''; }
+  const name = safeFileName(link.name || dn || wantedName || fromUrl, path.extname(fromUrl) || '.mp4');
+  const file = path.join(dir, Date.now().toString(36) + '-' + crypto.randomBytes(5).toString('hex') + path.extname(name));
+  const out = fs.createWriteStream(file);
+  let got = 0;
+  try {
+    await new Promise((resolve, reject) => {
+      res.setTimeout(STALL_MS, () => res.destroy(new Error('stall')));
+      res.on('data', (c) => {
+        got += c.length;
+        if (got > MAX_BYTES) res.destroy(uerr("❌ File is over WhatsApp's 2 GB limit."));
+      });
+      res.on('error', reject);
+      res.on('aborted', () => reject(new Error('aborted')));
+      out.on('error', reject);
+      out.on('finish', resolve);
+      res.pipe(out);
+    });
+  } catch (e) {
+    drop();
+    try { out.destroy(); } catch {}
+    await fsp.unlink(file).catch(() => {});
+    if (e instanceof UserError) throw e;
+    if (/ENOSPC/.test(String(e?.code || e?.message))) throw uerr('❌ Bot server ran out of disk space during the download.');
+    throw uerr('❌ Download was interrupted. Try again.');
+  }
+  if (total && got < total) { await fsp.unlink(file).catch(() => {}); throw uerr('❌ Download was incomplete. Try again.'); }
+  if (got < 1024) { await fsp.unlink(file).catch(() => {}); throw uerr('❌ Host sent an empty file. Try another result.'); }
+  return { file, name, size: got };
+}
+
+async function deliver(sock, jid, quoted, entry, caption) {
+  const link = await directLink(entry.hoster);
+  const dl = await downloadToDisk(link, entry.name);
+  try {
+    await sock.sendMessage(jid, {
+      document: { url: dl.file },
+      mimetype: mimeFor(dl.name),
+      fileName: dl.name,
+      caption: caption || undefined
+    }, { quoted, mediaUploadTimeoutMs: UPLOAD_TIMEOUT_MS, __miasNoMediaCache: true });
+  } catch (e) {
+    throw uerr('❌ WhatsApp upload failed: ' + String(e?.message || e).slice(0, 120));
+  } finally {
+    await fsp.unlink(dl.file).catch(() => {});
+  }
+}
+
+/* ── card image: first thumbnail that loads, as JPEG ───────────────────── */
+async function fetchImage(url) {
+  try {
+    const r = await _fetch(url, { headers: { 'User-Agent': UA, Accept: 'image/*' }, signal: AbortSignal.timeout(20000) });
+    if (!r.ok) return null;
+    const buf = Buffer.from(await r.arrayBuffer());
+    if (buf.length < 512) return null;
+    const isJpeg = buf[0] === 0xff && buf[1] === 0xd8;
+    const isPng = buf[0] === 0x89 && buf[1] === 0x50;
+    if (isJpeg) return buf;
+    try { return await require('sharp')(buf).jpeg({ quality: 85 }).toBuffer(); } catch {}
+    return isPng ? buf : null;
+  } catch { return null; }
+}
+async function cardImage(results, P) {
+  for (const r of results) {
+    if (!r.thumb) continue;
+    const b = await fetchImage(r.thumb);
+    if (b) return b;
+  }
+  try { if (typeof P.getBotPic === 'function') { const b = await P.getBotPic(); if (Buffer.isBuffer(b)) return b; } } catch {}
+  return null;
+}
+
+function buildCaption(source, query, results) {
+  const lines = [`🎬 *${SOURCES[source]}* — ${query}`, ''];
+  results.forEach((r, i) => { lines.push(`*${i + 1}.* ${r.title.slice(0, 70)}${r.category ? ` · _${r.category}_` : ''}`); });
+  lines.push('', '↩️ Reply with the number to download');
+  return lines.join('\n');
+}
+function buildFilesCaption(title, files) {
+  const lines = [`📺 *${title.slice(0, 70)}*`, ''];
+  files.forEach((f, i) => lines.push(`*${i + 1}.* ${episodeLabel(f.name, i)}`));
+  lines.push('', '↩️ Reply with the number to download');
+  return lines.join('\n');
+}
+
+/* ── picker store ──────────────────────────────────────────────────────── */
+const CARDS = new Map(); // card message id → { jid, sender, kind, source, items, title, ts }
+function sweepCards() {
+  const now = Date.now();
+  for (const [k, v] of CARDS) if (now - v.ts > EXPIRED_MEMORY_MS) CARDS.delete(k);
+}
+function saveCard(sent, data) {
+  const id = sent?.key?.id;
+  if (!id) return;
+  sweepCards();
+  CARDS.set(id, { ...data, ts: Date.now() });
+}
+function latestPendingFor(jid, sender) {
+  let best = null;
+  const now = Date.now();
+  for (const c of CARDS.values()) {
+    if (normJid(c.jid) !== normJid(jid) || now - c.ts > PENDING_MS) continue;
+    if (sender && c.sender && normJid(c.sender) !== normJid(sender)) continue;
+    if (!best || c.ts > best.ts) best = c;
+  }
+  return best;
+}
+function hasPending(jidKey) {
+  const now = Date.now();
+  const j = normJid(jidKey);
+  for (const c of CARDS.values()) if (now - c.ts <= PENDING_MS && normJid(c.jid) === j) return true;
+  return false;
+}
+
+function unwrap(m) {
+  let x = m || {};
+  for (let i = 0; i < 5; i++) {
+    const n = x.ephemeralMessage?.message || x.viewOnceMessage?.message || x.viewOnceMessageV2?.message || x.documentWithCaptionMessage?.message;
+    if (!n) break; x = n;
+  }
+  return x;
+}
+function quotedId(msg) {
+  const m = unwrap(msg?.message);
+  const ctx = m.extendedTextMessage?.contextInfo || m.imageMessage?.contextInfo || m.videoMessage?.contextInfo || m.documentMessage?.contextInfo || m.conversation?.contextInfo;
+  return ctx?.stanzaId || null;
+}
+function senderOf(msg, P) {
+  try { if (typeof P.getSender === 'function') { const s = P.getSender(msg); if (s) return String(s); } } catch {}
+  return msg?.key?.participant || msg?.key?.remoteJid || '';
+}
+
+/* ── main flows ────────────────────────────────────────────────────────── */
+async function react(P, sock, msg, e) { try { await P.react(sock, msg, e); } catch {} }
+async function fail(P, sock, msg, e) {
+  await react(P, sock, msg, '❌');
+  const text = e instanceof UserError ? e.message : '❌ Something went wrong: ' + String(e?.message || e).slice(0, 120);
+  try { await P.sendReply(sock, msg, text); } catch {}
+}
+
+async function runEntries(P, sock, msg, source, title, entries) {
+  const jid = msg.key.remoteJid;
+  if (entries.length === 1) {
+    await deliver(sock, jid, msg, entries[0], title ? `🎬 ${title.slice(0, 80)}` : '');
+    await react(P, sock, msg, '✅');
+    return;
+  }
+  // several files (series) → episode card
+  const sent = await sock.sendMessage(jid, { text: buildFilesCaption(title || SOURCES[source], entries) }, { quoted: msg });
+  saveCard(sent, { jid, sender: senderOf(msg, P), kind: 'files', source, title, items: entries });
+  await react(P, sock, msg, '✅');
+}
+
+function makeCommand(P, source) {
+  const PFX = () => (P.CONFIG && P.CONFIG.PREFIX) || '.';
+  return async (sock, msg, args) => {
+    const jid = msg.key.remoteJid;
+    const input = (Array.isArray(args) ? args.join(' ') : String(args || '')).trim();
+    if (!input) return P.sendReply(sock, msg, `Usage: ${PFX()}${source} <movie title or link>`);
+    await react(P, sock, msg, '🌀');
+    try {
+      if (isUrl(input)) {
+        const entries = await resolvePage(input.split(/\s+/)[0]);
+        await runEntries(P, sock, msg, source, '', entries);
+        return;
+      }
+      const results = (await searchSource(source, input)).slice(0, MAX_RESULTS);
+      if (!results.length) throw uerr(`❌ No results for "${input}" on ${SOURCES[source]}.`);
+      const caption = buildCaption(source, input, results);
+      const img = await cardImage(results, P);
+      const sent = img
+        ? await sock.sendMessage(jid, { image: img, caption }, { quoted: msg })
+        : await sock.sendMessage(jid, { text: caption }, { quoted: msg });
+      saveCard(sent, { jid, sender: senderOf(msg, P), kind: 'results', source, title: input, items: results });
+      await react(P, sock, msg, '✅');
+    } catch (e) {
+      await fail(P, sock, msg, e);
+    }
+  };
+}
+
+/* Number reply → returns true when the message was ours (handled). */
+async function handleNumberReply(P, sock, msg, body) {
+  const choice = String(body || '').trim().replace(/^[`*_~.#/!\s]+|[`*_~\s]+$/g, '').replace(/^pick\s+/i, '');
+  if (!/^\d{1,2}$/.test(choice)) return false;
+  const qid = quotedId(msg);
+  let card = null;
+  if (qid) {
+    card = CARDS.get(qid) || null;
+    if (!card) return false; // quoting someone else's message
+    if (Date.now() - card.ts > PICK_TTL_MS) {
+      await react(P, sock, msg, '❌');
+      await P.sendReply(sock, msg, `❌ That list expired. Search again with ${(P.CONFIG && P.CONFIG.PREFIX) || '.'}${card.source}.`).catch(() => {});
+      return true;
+    }
+  } else {
+    card = latestPendingFor(msg.key.remoteJid, senderOf(msg, P));
+    if (!card) return false;
+  }
+  const n = Number(choice);
+  if (n < 1 || n > card.items.length) {
+    await react(P, sock, msg, '❌');
+    await P.sendReply(sock, msg, `❌ Pick a number from 1 to ${card.items.length}.`).catch(() => {});
+    return true;
+  }
+  await react(P, sock, msg, '🌀');
+  try {
+    const item = card.items[n - 1];
+    if (card.kind === 'files') {
+      await deliver(sock, msg.key.remoteJid, msg, item, `🎬 ${card.title ? card.title.slice(0, 60) + ' — ' : ''}${episodeLabel(item.name, n - 1)}`);
+      await react(P, sock, msg, '✅');
+      return true;
+    }
+    const entries = item.links && item.links.length
+      ? item.links.map((l) => ({ name: fileNameFromUrl(l), hoster: l }))
+      : await resolvePage(item.url, item.via);
+    await runEntries(P, sock, msg, card.source, item.title, entries);
+  } catch (e) {
+    await fail(P, sock, msg, e);
+  }
+  return true;
+}
+
+/* ── install into the live command chain ───────────────────────────────── */
+function install(P) {
+  if (!P || typeof P.cmd !== 'function') throw new Error('movie-dl: cmd() missing');
+  P.cmd(['nkiri'], { desc: 'Search & download movies/series from Nkiri', category: 'DOWNLOAD' }, makeCommand(P, 'nkiri'));
+  P.cmd(['netnaija'], { desc: 'Search & download movies from NetNaija', category: 'DOWNLOAD' }, makeCommand(P, 'netnaija'));
+
+  // Number replies: run before the other pickers / settings consumer.
+  const prev = globalThis.__miasHandleBareNumberReply;
+  globalThis.__miasHandleBareNumberReply = async function movieDlBareNumber(sock, msg, body) {
+    try { if (await handleNumberReply(P, sock, msg, body)) return true; } catch (e) { console.error('[movie-dl] pick failed:', e?.message || e); }
+    return typeof prev === 'function' ? prev(sock, msg, body) : false;
+  };
+
+  // Tell the main handler a picker is pending in this chat (it reads
+  // globalThis.__miasPlayPickers), so a number reply is not eaten by settings.
+  const prevPP = globalThis.__miasPlayPickers;
+  globalThis.__miasPlayPickers = {
+    get(k) {
+      if (hasPending(k)) return true;
+      try { return prevPP && typeof prevPP.get === 'function' ? prevPP.get(k) : undefined; } catch { return undefined; }
+    },
+    has(k) { return !!this.get(k); },
+    set(k, v) { try { if (prevPP && typeof prevPP.set === 'function') prevPP.set(k, v); } catch {} return this; },
+    delete(k) { try { return prevPP && typeof prevPP.delete === 'function' ? prevPP.delete(k) : false; } catch { return false; } }
+  };
+  return { nkiri: true, netnaija: true };
+}
+
+module.exports = {
+  install,
+  // exported for tests
+  _internals: {
+    api, searchSource, resolvePage, directLink, downloadToDisk, deliver, handleNumberReply, makeCommand,
+    buildCaption, buildFilesCaption, cleanTitle, episodeLabel, safeFileName, mimeFor, fileNameFromUrl,
+    CARDS, hasPending, quotedId, UserError, MAX_BYTES, API_KEY,
+    setFetch(f) { _fetch = f; }, resetNet9ja() { _net9jaDead.until = 0; }
+  }
+};

@@ -1,0 +1,232 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert');
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+const os = require('os');
+
+const tmpCwd = fs.mkdtempSync(path.join(os.tmpdir(), 'moviedl-'));
+process.chdir(tmpCwd);
+const M = require('../movie-dl.cjs');
+const I = M._internals;
+
+const FILE = Buffer.alloc(3 * 1024 * 1024, 7);
+let server, base;
+const apiCalls = [];
+let apiRoutes = {};
+
+test.before(async () => {
+  server = http.createServer((req, res) => {
+    if (req.url.startsWith('/file')) {
+      res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': FILE.length, 'content-disposition': 'attachment; filename="Some.Movie.2024.(TheNkiri.com).mkv"' });
+      return res.end(FILE);
+    }
+    if (req.url === '/dead') { res.writeHead(200, { 'content-type': 'text/html' }); return res.end('<html>gone</html>'); }
+    if (req.url === '/huge') { res.writeHead(200, { 'content-type': 'video/mp4', 'content-length': String(3 * 1024 ** 3) }); return res.end(); }
+    if (req.url === '/ws/abc') {
+      res.writeHead(200, { 'content-type': 'text/html', 'set-cookie': 'sess=1; path=/' });
+      return res.end(`<div class="nv-dl__name">Naija.Film.2025.mp4</div><button onclick="window.location='abc?pt=TOKEN'">Download</button>`);
+    }
+    if (req.url === '/ws/abc?pt=TOKEN') {
+      if (!/sess=1/.test(req.headers.cookie || '')) { res.writeHead(403); return res.end(); }
+      res.writeHead(302, { location: base + '/file2.mp4' }); return res.end();
+    }
+    res.writeHead(404); res.end();
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  base = 'http://127.0.0.1:' + server.address().port;
+  const realFetch = global.fetch;
+  I.setFetch(async (url, opts) => {
+    let u = String(url);
+    if (u.startsWith('https://apis.davidcyril.name.ng')) {
+      const p = new URL(u);
+      apiCalls.push({ path: p.pathname, q: Object.fromEntries(p.searchParams), key: opts.headers['X-API-Key'] });
+      const fn = apiRoutes[p.pathname];
+      const out = fn ? fn(p.searchParams) : { status: 404, body: { success: false, error: 'not found' } };
+      return new Response(JSON.stringify(out.body), { status: out.status || 200, headers: { 'content-type': 'application/json' } });
+    }
+    u = u.replace('https://wildshare.net', base + '/ws');
+    return realFetch(u, opts);
+  });
+});
+test.after(() => { server.close(); });
+
+function fakeSock() {
+  const sent = [];
+  let n = 0;
+  return {
+    sent,
+    async sendMessage(jid, content, opts) {
+      const doc = content.document?.url;
+      const rec = { jid, content, opts, docExists: doc ? fs.existsSync(doc) : null, docSize: doc && fs.existsSync(doc) ? fs.statSync(doc).size : 0 };
+      sent.push(rec);
+      return { key: { id: 'CARD' + (++n), remoteJid: jid } };
+    }
+  };
+}
+function P() {
+  const reacts = [], replies = [];
+  return {
+    reacts, replies, CONFIG: { PREFIX: '.' },
+    react: async (s, m, e) => reacts.push(e),
+    sendReply: async (s, m, t) => replies.push(t),
+    getBotPic: async () => null,
+    getSender: (m) => m.key.participant || m.key.remoteJid,
+    cmd: () => {}
+  };
+}
+const msg = (text, quoted) => ({
+  key: { remoteJid: '123@s.whatsapp.net', id: 'M' + Math.random() },
+  message: quoted ? { extendedTextMessage: { text, contextInfo: { stanzaId: quoted } } } : { conversation: text }
+});
+
+test('usage text is one line and no API call is made', async () => {
+  const p = P(); apiCalls.length = 0;
+  await I.makeCommand(p, 'nkiri')(fakeSock(), msg('.nkiri'), []);
+  assert.strictEqual(p.replies.length, 1);
+  assert.ok(!p.replies[0].includes('\n'));
+  assert.strictEqual(p.replies[0], 'Usage: .nkiri <movie title or link>');
+  await I.makeCommand(p, 'netnaija')(fakeSock(), msg('.netnaija'), []);
+  assert.ok(!p.replies[1].includes('\n'));
+  assert.strictEqual(apiCalls.length, 0);
+});
+
+test('nkiri search → card with categories, quote a number → document delivered', async () => {
+  apiCalls.length = 0;
+  apiRoutes = {
+    '/movies/search': (q) => ({ body: { success: true, results: [
+      { title: 'X2 (2003) | Download Hollywood Movie', url: 'https://thenkiri.com/x2', thumbnail: base + '/nope.webp', categories: ['International'], downloadLinks: ['https://downloadwella.com/a/X2.2003.mkv.html'] },
+      { title: 'Loki S02 | TV Series', url: 'https://thenkiri.com/loki', thumbnail: '', categories: ['TV Series'], downloadLinks: ['https://downloadwella.com/a/Loki.S02E01.(TheNkiri.com).mkv.html', 'https://downloadwella.com/a/Loki.S02E02.(TheNkiri.com).mkv.html'] }
+    ] } }),
+    '/nkiri/download': () => ({ body: { success: true, filename: 'X2.2003.mkv', bytes: FILE.length, download_url: base + '/file.mkv' } })
+  };
+  const p = P(); const sock = fakeSock();
+  await I.makeCommand(p, 'nkiri')(sock, msg('.nkiri x men'), ['x', 'men']);
+  assert.deepStrictEqual(p.reacts, ['🌀', '✅']);
+  assert.strictEqual(p.replies.length, 0, 'no status text');
+  const card = sock.sent[0];
+  assert.ok(card.content.text || card.content.image);
+  const cap = card.content.caption || card.content.text;
+  assert.match(cap, /\*1\.\* X2 \(2003\) · _International_/);
+  assert.match(cap, /\*2\.\* Loki S02 · _Tv Series_|\*2\.\* Loki S02 · _TV Series_/);
+  assert.strictEqual(apiCalls[0].q.q, 'x men');
+  assert.strictEqual(apiCalls[0].key, I.API_KEY);
+
+  // quote 1 → movie
+  const p2 = P();
+  const handled = await I.handleNumberReply(p2, sock, msg('1', 'CARD1'), '1');
+  assert.strictEqual(handled, true);
+  assert.deepStrictEqual(p2.reacts, ['🌀', '✅']);
+  assert.strictEqual(p2.replies.length, 0);
+  const doc = sock.sent[1];
+  assert.ok(doc.content.document, 'sent as document');
+  assert.strictEqual(doc.docExists, true);
+  assert.strictEqual(doc.docSize, FILE.length);
+  assert.strictEqual(doc.content.fileName, 'X2.2003.mkv');
+  assert.strictEqual(doc.content.mimetype, 'video/x-matroska');
+  assert.ok(doc.opts.mediaUploadTimeoutMs >= 15 * 60 * 1000);
+  assert.strictEqual(doc.opts.__miasNoMediaCache, true);
+  assert.strictEqual(fs.existsSync(doc.content.document.url), false, 'temp file cleaned');
+
+  // quote 2 → series → episode list → quote 2 again
+  const p3 = P();
+  await I.handleNumberReply(p3, sock, msg('2', 'CARD1'), '2');
+  const ep = sock.sent[2];
+  assert.match(ep.content.text, /\*1\.\* S02E01/);
+  assert.match(ep.content.text, /\*2\.\* S02E02/);
+  const p4 = P();
+  await I.handleNumberReply(p4, sock, msg('2', 'CARD3'), '2');
+  assert.deepStrictEqual(p4.reacts, ['🌀', '✅']);
+  assert.ok(sock.sent[3].content.document);
+  assert.match(sock.sent[3].content.caption, /S02E02/);
+});
+
+test('bad numbers and other people\'s quotes', async () => {
+  const sock = fakeSock();
+  const p = P();
+  assert.strictEqual(await I.handleNumberReply(p, sock, msg('5', 'SOMEONE_ELSE'), '5'), false);
+  assert.strictEqual(await I.handleNumberReply(p, sock, msg('hello', 'CARD1'), 'hello'), false);
+  const p2 = P();
+  assert.strictEqual(await I.handleNumberReply(p2, sock, msg('9', 'CARD1'), '9'), true);
+  assert.deepStrictEqual(p2.reacts, ['❌']);
+  assert.strictEqual(p2.replies[0], '❌ Pick a number from 1 to 2.');
+});
+
+test('nkiri <downloadwella url> downloads directly', async () => {
+  apiRoutes['/nkiri/download'] = () => ({ body: { success: true, filename: 'Film.mkv', bytes: FILE.length, download_url: base + '/file.mkv' } });
+  const p = P(); const sock = fakeSock();
+  await I.makeCommand(p, 'nkiri')(sock, msg('.nkiri https://downloadwella.com/z/Film.mkv.html'), ['https://downloadwella.com/z/Film.mkv.html']);
+  assert.deepStrictEqual(p.reacts, ['🌀', '✅']);
+  assert.ok(sock.sent[0].content.document);
+  assert.strictEqual(sock.sent[0].docSize, FILE.length);
+});
+
+test('dead link and over-2GB files give clear errors', async () => {
+  apiRoutes['/nkiri/download'] = () => ({ body: { success: true, filename: 'x.mkv', download_url: base + '/dead' } });
+  let p = P(); let sock = fakeSock();
+  await I.makeCommand(p, 'nkiri')(sock, msg('x'), ['https://downloadwella.com/z/x.mkv.html']);
+  assert.deepStrictEqual(p.reacts, ['🌀', '❌']);
+  assert.strictEqual(p.replies[0], '❌ Download link is dead or expired. Try another result.');
+  apiRoutes['/nkiri/download'] = () => ({ body: { success: true, filename: 'x.mp4', download_url: base + '/huge' } });
+  p = P(); sock = fakeSock();
+  await I.makeCommand(p, 'nkiri')(sock, msg('x'), ['https://downloadwella.com/z/x.mkv.html']);
+  assert.match(p.replies[0], /over WhatsApp's 2 GB limit/);
+  assert.strictEqual(sock.sent.length, 0);
+});
+
+test('API limit and no results errors', async () => {
+  apiRoutes['/movies/search'] = () => ({ status: 429, body: { success: false, error: 'Rate limit exceeded' } });
+  let p = P();
+  await I.makeCommand(p, 'nkiri')(fakeSock(), msg('x'), ['avatar']);
+  assert.strictEqual(p.replies[0], '❌ Movie API limit reached for now. Try again later.');
+  apiRoutes['/movies/search'] = () => ({ body: { success: true, results: [] } });
+  p = P();
+  await I.makeCommand(p, 'nkiri')(fakeSock(), msg('x'), ['zzzz']);
+  assert.deepStrictEqual(p.reacts, ['🌀', '❌']);
+  assert.strictEqual(p.replies[0], '❌ No results for "zzzz" on Nkiri.');
+});
+
+test('netnaija falls back to NaijaPrey and resolves the Wildshare file', async () => {
+  I.resetNet9ja(); apiCalls.length = 0;
+  apiRoutes = {
+    '/movies/net9ja/search': () => ({ body: { success: true, results: [] } }),
+    '/naijaprey/search': () => ({ body: { success: true, results: [{ title: 'Naija Film (2025)', url: 'https://naijaprey.tv/naija-film', thumbnail: '', category: 'nollywood' }] } }),
+    '/naijaprey/info': () => ({ body: { success: true, result: { title: 'Naija Film', download_url: 'https://wildshare.net/abc' } } })
+  };
+  const p = P(); const sock = fakeSock();
+  await I.makeCommand(p, 'netnaija')(sock, msg('.netnaija naija film'), ['naija', 'film']);
+  assert.deepStrictEqual(p.reacts, ['🌀', '✅']);
+  assert.match(sock.sent[0].content.text || sock.sent[0].content.caption, /NetNaija.*\n\n\*1\.\* Naija Film \(2025\) · _Nollywood_/);
+  // second search skips the empty Net9ja (saves quota)
+  await I.makeCommand(P(), 'netnaija')(fakeSock(), msg('x'), ['other']);
+  assert.strictEqual(apiCalls.filter((c) => c.path === '/movies/net9ja/search').length, 1);
+  const p2 = P();
+  await I.handleNumberReply(p2, sock, msg('1', 'CARD1'), '1');
+  assert.deepStrictEqual(p2.reacts, ['🌀', '✅']);
+  const doc = sock.sent[1];
+  assert.ok(doc.content.document);
+  assert.strictEqual(doc.content.fileName, 'Naija.Film.2025.mp4');
+  assert.strictEqual(doc.docSize, FILE.length);
+});
+
+test('install registers both commands and chains the number-reply hook', async () => {
+  const names = [];
+  const prevCalls = [];
+  globalThis.__miasHandleBareNumberReply = async (...a) => { prevCalls.push(a); return 'prev'; };
+  const p = P(); p.cmd = (n) => names.push(...n);
+  M.install(p);
+  assert.deepStrictEqual(names, ['nkiri', 'netnaija']);
+  const r = await globalThis.__miasHandleBareNumberReply(fakeSock(), msg('3', 'NOT_OURS'), '3');
+  assert.strictEqual(r, 'prev');
+  assert.strictEqual(typeof globalThis.__miasPlayPickers.get, 'function');
+});
+
+test('helpers', () => {
+  assert.strictEqual(I.cleanTitle('X-Men (2000) | Download Hollywood Movie'), 'X-Men (2000)');
+  assert.strictEqual(I.episodeLabel('Loki.S02E06.(TheNkiri.com).mkv', 0), 'S02E06');
+  assert.strictEqual(I.mimeFor('a.mp4'), 'video/mp4');
+  assert.strictEqual(I.MAX_BYTES, 2 * 1024 ** 3);
+  assert.strictEqual(I.safeFileName('A.WEBRip.Downloaded.From.TheNkiri.Com.mkv'), 'A.WEBRip.mkv');
+  assert.strictEqual(I.safeFileName('X.S01E01.NaijaPrey.TV.mkv'), 'X.S01E01.mkv');
+});
