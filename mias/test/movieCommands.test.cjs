@@ -714,3 +714,130 @@ test('loadedfiles links download in ranged parts over many connections; byte-exa
     fs.unlinkSync(r3.file);
   } finally { srv.close(); }
 });
+
+/* ── Mega links ──────────────────────────────────────────────────────── */
+const { Readable } = require('stream');
+function fakeMega(nodes) {
+  // nodes: url -> { name, size, data } | { directory: true, children: [...] } | { error: '...' }
+  const calls = [];
+  return {
+    calls,
+    File: {
+      fromURL(u) {
+        calls.push(u);
+        if (!/^https:\/\/mega\.nz\//.test(u)) throw new Error('Invalid URL: wrong hostname');
+        const n = nodes[u.split('#')[0]];
+        return {
+          async loadAttributes() {
+            if (!n) throw new Error('ENOENT (-9): Object (typically, node or user) not found. Wrong password?');
+            if (n.error) throw new Error(n.error);
+            const wrap = (x) => (x.directory ? { directory: true, children: x.children.map(wrap) } : {
+              name: x.name, size: x.size ?? (x.data ? x.data.length : 0),
+              download() {
+                if (x.streamError) { const r = new Readable({ read() {} }); setImmediate(() => r.emit('error', Object.assign(new Error(x.streamError), { timeLimit: x.timeLimit }))); return r; }
+                return Readable.from([x.data.subarray(0, 1024 * 1024), x.data.subarray(1024 * 1024)]);
+              }
+            });
+            return wrap(n);
+          }
+        };
+      }
+    }
+  };
+}
+
+test('mega: isMega spots file, folder and old-style links only', () => {
+  assert.ok(I.isMega('https://mega.nz/file/AbCdEf12#keykeykey'));
+  assert.ok(I.isMega('https://mega.nz/folder/AbCdEf12#keykey/file/XyZ'));
+  assert.ok(I.isMega('https://mega.nz/#!AbCdEf12!keykey'));
+  assert.ok(I.isMega('https://www.mega.nz/file/AbCdEf12#k'));
+  assert.ok(!I.isMega('https://mega.nz/'));
+  assert.ok(!I.isMega('https://megaup.net/file/x'));
+  assert.ok(!I.isMega('https://wildshare.net/abc'));
+});
+
+test('mega: np-downloader page that only has a Mega link → file is downloaded and sent (no more "only on Mega")', async () => {
+  const before = new Set(I.ACTIVE);
+  apiCalls.length = 0;
+  const data = crypto.randomBytes(2 * 1024 * 1024 + 333);
+  const mega = fakeMega({ 'https://mega.nz/file/MovieAAA': { name: 'Naija.Mega.Film.2025.mkv', data } });
+  I.setMega(mega);
+  freeRoutes = {
+    'www.naijaprey.tv/wp-json/wp/v2/search': () => json([{ id: 21, title: 'Mega Film (2025)', url: 'https://www.naijaprey.tv/mega-film-2025/', type: 'post' }]),
+    'www.naijaprey.tv/wp-json/wp/v2/posts': () => json([{ id: 21, title: { rendered: 'Mega Film (2025)' }, link: 'https://www.naijaprey.tv/mega-film-2025/',
+      content: { rendered: '<a class="se-button" href="https://vdl.np-downloader.com/sdm_downloads/download-mega-film-2025/">Download</a>' },
+      _embedded: { 'wp:featuredmedia': [{ source_url: '' }] } }]),
+    'vdl.np-downloader.com/sdm_downloads/download-mega-film-2025/': () => ({ body: '<a href="https://mega.nz/file/MovieAAA#secretKey">Download</a>' })
+  };
+  const p = P(); const sock = fakeSock();
+  await I.makeCommand(p, 'naijaprey')(sock, msg('.naijaprey mega film'), ['mega', 'film']);
+  assert.deepStrictEqual(p.reacts, ['🌀', '✅']);
+  const p2 = P();
+  await I.handleNumberReply(p2, sock, msg('1', 'CARD1'), '1');
+  assert.deepStrictEqual(p2.reacts, ['🌀', '✅'], String(p2.replies));
+  assert.strictEqual(sock.sent[1].content.fileName, 'Naija.Mega.Film.2025.mkv');
+  assert.strictEqual(sock.sent[1].docSize, data.length);
+  assert.deepStrictEqual(mega.calls, ['https://mega.nz/file/MovieAAA#secretKey']);
+  assert.deepStrictEqual([...I.ACTIVE].filter((f) => !before.has(f)), [], 'no Mega temp file left tracked');
+  assert.strictEqual(apiCalls.length, 0);
+});
+
+test('mega: direct Mega link on all 4 commands; folder link sends the biggest video; www. is accepted', async () => {
+  const before = new Set(I.ACTIVE);
+  const data = crypto.randomBytes(1500 * 1024);
+  const mega = fakeMega({
+    'https://mega.nz/file/One': { name: 'One.mp4', data },
+    'https://mega.nz/folder/Fold': { directory: true, children: [
+      { name: 'readme.txt', data: crypto.randomBytes(5000) },
+      { directory: true, children: [{ name: 'Small.mkv', data: crypto.randomBytes(2000) }, { name: 'Big.Episode.mkv', data }] }
+    ] }
+  });
+  I.setMega(mega);
+  for (const src of ['nkiri', 'netnaija', 'naijaprey', '9jarocks']) {
+    const p = P(); const sock = fakeSock();
+    await I.makeCommand(p, src)(sock, msg('x'), ['https://www.mega.nz/file/One#k1']);
+    assert.deepStrictEqual(p.reacts, ['🌀', '✅'], src + ' ' + p.replies);
+    assert.strictEqual(sock.sent[0].content.fileName, 'One.mp4');
+    assert.strictEqual(sock.sent[0].docSize, data.length);
+  }
+  const p = P(); const sock = fakeSock();
+  await I.makeCommand(p, 'nkiri')(sock, msg('x'), ['https://mega.nz/folder/Fold#fk']);
+  assert.deepStrictEqual(p.reacts, ['🌀', '✅'], String(p.replies));
+  assert.strictEqual(sock.sent[0].content.fileName, 'Big.Episode.mkv');
+  assert.ok(mega.calls.includes('https://mega.nz/file/One#k1'));
+  assert.deepStrictEqual([...I.ACTIVE].filter((f) => !before.has(f)), [], 'no Mega temp file left tracked');
+});
+
+test('mega: a page with normal links still uses them, Mega only as a fallback', () => {
+  const both = '<a href="https://mega.nz/file/X#k">Mega</a><a href="https://wildshare.net/abc">Download</a>';
+  assert.deepStrictEqual(I.hosterEntries(both).map((e) => e.hoster), ['https://wildshare.net/abc']);
+  const megaOnly = '<em>EPISODE 1</em><a href="https://mega.nz/file/X#k">Download</a>';
+  const e = I.hosterEntries(megaOnly);
+  assert.strictEqual(e.length, 1);
+  assert.strictEqual(e[0].hoster, 'https://mega.nz/file/X#k');
+  assert.strictEqual(e[0].label || e[0].name, 'EPISODE 1');
+});
+
+test('mega: clear errors for quota, removed file, broken key, over 2 GB; temp files cleaned', async () => {
+  const before = new Set(I.ACTIVE);
+  const mega = fakeMega({
+    'https://mega.nz/file/Quota': { name: 'Q.mkv', size: 5 * 1024 * 1024, streamError: 'Bandwidth limit reached: 5400 seconds until it resets', timeLimit: '5400' },
+    'https://mega.nz/file/Key': { error: 'Attributes could not be decrypted with provided key.' },
+    'https://mega.nz/file/Huge': { name: 'H.mkv', size: 3 * 1024 ** 3, data: Buffer.alloc(10) }
+  });
+  I.setMega(mega);
+  const run = async (u) => { const p = P(); const sock = fakeSock(); await I.makeCommand(p, 'nkiri')(sock, msg('x'), [u]); return { p, sock }; };
+  let r = await run('https://mega.nz/file/Quota#k');
+  assert.deepStrictEqual(r.p.reacts, ['🌀', '❌']);
+  assert.strictEqual(r.p.replies[0], '❌ Mega download limit reached on the bot server. Try again in about 2 h or pick another result.');
+  r = await run('https://mega.nz/file/Gone#k');
+  assert.strictEqual(r.p.replies[0], '❌ That file was removed from Mega. Try another result.');
+  r = await run('https://mega.nz/file/Key#bad');
+  assert.strictEqual(r.p.replies[0], '❌ That Mega link is broken or missing its key. Try another result.');
+  r = await run('https://mega.nz/file/Huge#k');
+  assert.match(r.p.replies[0], /over WhatsApp's 2 GB limit/);
+  assert.strictEqual(r.sock.sent.length, 0);
+  assert.deepStrictEqual([...I.ACTIVE].filter((f) => !before.has(f)), [], 'no Mega temp file left tracked');
+  const left = fs.readdirSync(I.workDir()).filter((f) => !before.has(path.join(I.workDir(), f)) && !f.startsWith('.'));
+  assert.deepStrictEqual(left, []);
+});

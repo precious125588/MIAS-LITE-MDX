@@ -20,6 +20,8 @@
    Status is shown with reactions only: 🌀 working, ✅ delivered, ❌ failed
    (failures also get one clear error line). Files always go out as
    documents, streamed through disk, up to WhatsApp's 2 GB limit.
+   Mega links (mega.nz file / folder) are downloaded and decrypted with
+   megajs, streamed to disk the same way.
    ══════════════════════════════════════════════════════════════════════════ */
 
 const fs = require('fs');
@@ -277,6 +279,9 @@ const FREE_SITES = { nkiri: 'https://thenkiri.com', net9ja: 'https://www.net9ja.
 // Links the bot can turn into a file without any paid API.
 // Also season / subtitle ZIPs the movie sites host themselves (direct files).
 const HOSTER_RE = /^https?:\/\/(?:www\.)?(?:downloadwella\.com\/[a-z0-9]{8,}\/|wildshare\.net\/|dldownload\.com\.ng\/sdm_downloads\/|vdl\.np-downloader\.com\/sdm_downloads\/|loadedfiles\.(?:net|st)\/[a-z0-9]{12,}|[a-z0-9.-]*(?:np-downloader\.com|naijaprey\.[a-z]+|9jarocks\.[a-z]+|nkiri\.com|net9ja\.[a-z]+|dldownload\.com\.ng)\/[^"'\s<>]*\.(?:zip|rar|7z)(?:\?[^"'\s<>]*)?$)/i;
+// Mega file / folder links (new /file/ and /folder/ style and the old #! style).
+const MEGA_RE = /^https?:\/\/(?:www\.)?mega(?:\.co)?\.nz\/(?:file\/|folder\/|#F?!)[^"'\s<>]+$/i;
+const isMega = (u) => MEGA_RE.test(String(u || '').trim());
 const isArchive = (e) => /\.(zip|rar|7z)(\?|$)/i.test(String(e?.hoster || '')) || /\.(zip|rar|7z)$/i.test(String(e?.name || ''));
 const isSubs = (e) => /\bsub(s|titles?)?\b|engsubs?/i.test(String(e?.name || '') + ' ' + String(e?.label || '') + ' ' + fileNameFromUrl(e?.hoster || ''));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -302,11 +307,14 @@ async function freeGet(url, opts = {}) {
 
 function hosterLinks(html) {
   const out = [];
+  const mega = [];
   for (const m of String(html || '').matchAll(/href=["']([^"']+)["']/gi)) {
     const l = m[1].replace(/&amp;|&#038;/g, '&').trim();
     if (HOSTER_RE.test(l) && !out.includes(l)) out.push(l);
+    else if (isMega(l) && !mega.includes(l)) mega.push(l);
   }
-  return out;
+  // Mega links are used only when the page has no other download link.
+  return out.length ? out : mega;
 }
 
 function words(s) {
@@ -593,9 +601,11 @@ function hosterEntries(html) {
   const s = String(html || '');
   const out = [];
   const seen = new Set();
+  // Mega links are used only when the post has no other download link.
+  const anyHoster = [...s.matchAll(/href=["']([^"']+)["']/gi)].some((m) => HOSTER_RE.test(decodeEntities(m[1]).trim()));
   for (const m of s.matchAll(/<a\b[^>]*?href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi)) {
     const l = decodeEntities(m[1]).trim();
-    if (!HOSTER_RE.test(l) || seen.has(l)) continue;
+    if (!(HOSTER_RE.test(l) || (!anyHoster && isMega(l))) || seen.has(l)) continue;
     seen.add(l);
     const text = stripTags(m[2]);
     // "DOWNLOAD VIDEO 540p" → "540p"; "[SERVER 1]" / "DOWNLOAD" say nothing.
@@ -931,6 +941,7 @@ function cookieHeader(res, jar) {
 /* Hoster link → direct file URL (+ known name/size when the hoster tells us). */
 async function directLink(hoster) {
   const h = hostOf(hoster);
+  if (isMega(hoster)) return { url: hoster, mega: true, name: '', size: 0, headers: {} };
   // loadedfiles.st only 301s to the same file on loadedfiles.net
   if (/loadedfiles\.st$/.test(h)) return novaDirect(hoster.replace(/^(https?:\/\/)(?:www\.)?loadedfiles\.st\//i, '$1loadedfiles.net/'));
   if (/loadedfiles\.net$/.test(h)) return novaDirect(hoster);
@@ -938,10 +949,7 @@ async function directLink(hoster) {
     const res = await freeGet(hoster);
     const html = res && res.ok ? await res.text().catch(() => '') : '';
     const next = hosterLinks(html).find((l) => !/dldownload\.com\.ng|np-downloader\.com/i.test(l));
-    if (!next) {
-      if (/href=["']https?:\/\/mega\.nz\//i.test(html)) throw uerr("❌ That file is only on Mega, which the bot can't download. Try another result or site.");
-      throw uerr('❌ That file was removed from the host. Try another result.');
-    }
+    if (!next) throw uerr('❌ That file was removed from the host. Try another result.');
     return directLink(next);
   }
   if (/downloadwella\.com$/.test(h) && /\.html?$/i.test(new URL(hoster).pathname)) {
@@ -1126,9 +1134,116 @@ async function rangedToDisk(first, link, total, firstEnd, file, headers) {
   return got;
 }
 
+/* ── Mega (mega.nz) ─────────────────────────────────────────────────────
+   Mega files are encrypted; the key is the part after # in the link.
+   megajs fetches and decrypts the file as a stream, which goes to disk
+   like any other download. A folder link sends its biggest video file
+   (or the file the link points at inside the folder). */
+let _megaLib = null;
+function megaLib() {
+  if (!_megaLib) {
+    try { _megaLib = require('megajs'); } catch { throw uerr('❌ Mega support is not installed on the bot server (megajs). Run npm install and restart.'); }
+  }
+  return _megaLib;
+}
+const VIDEO_EXT_RE = /\.(mkv|mp4|avi|mov|m4v|webm|ts|wmv|flv|3gp)$/i;
+function megaError(e) {
+  if (e instanceof UserError) return e;
+  const m = String(e?.message || e || '');
+  if (/bandwidth limit|EOVERQUOTA|over quota|509|ETOOMANY|rate limit/i.test(m)) {
+    const secs = Number(e?.timeLimit) || Number((m.match(/(\d+)\s*seconds/) || [])[1]) || 0;
+    const wait = secs ? ' Try again in about ' + (secs >= 3600 ? Math.ceil(secs / 3600) + ' h' : Math.max(1, Math.ceil(secs / 60)) + ' min') + ' or pick another result.' : ' Try again later or pick another result.';
+    return uerr('❌ Mega download limit reached on the bot server.' + wait);
+  }
+  if (/ENOENT|not found|EBLOCKED|blocked|ETEMPUNAVAIL|EACCESS/i.test(m)) return uerr('❌ That file was removed from Mega. Try another result.');
+  if (/key|decrypt|Invalid URL|too few arguments|format not recognized|EKEY|EARGS/i.test(m)) return uerr('❌ That Mega link is broken or missing its key. Try another result.');
+  return null;
+}
+function withTimeout(p, ms, msg) {
+  let t;
+  return Promise.race([p, new Promise((_, rej) => { t = setTimeout(() => rej(new Error(msg)), ms); t.unref?.(); })]).finally(() => clearTimeout(t));
+}
+async function megaOpen(url) {
+  const { File } = megaLib();
+  // megajs only accepts mega.nz / mega.co.nz without "www."
+  const clean = String(url).trim().replace(/^(https?:\/\/)www\./i, '$1');
+  let node;
+  try {
+    node = await withTimeout(File.fromURL(clean).loadAttributes(), 60000, 'mega timeout');
+  } catch (e) {
+    if (/mega timeout/.test(String(e?.message))) throw uerr('❌ Mega is not responding. Try again later.');
+    throw megaError(e) || uerr('❌ Could not open that Mega link. Try another result.');
+  }
+  if (node && node.directory) {
+    const all = [];
+    const walk = (n) => { for (const c of n.children || []) { if (c.directory) walk(c); else all.push(c); } };
+    walk(node);
+    const vids = all.filter((f) => VIDEO_EXT_RE.test(f.name || ''));
+    const pool = vids.length ? vids : all;
+    node = pool.sort((a, b) => (b.size || 0) - (a.size || 0))[0];
+    if (!node) throw uerr('❌ That Mega folder is empty. Try another result.');
+  }
+  return node;
+}
+async function megaToDisk(link, wantedName, opId) {
+  const node = await megaOpen(link.url);
+  const total = Number(node.size) || 0;
+  if (total > MAX_BYTES) throw uerr(`❌ File is ${fmtBytes(total)}, over WhatsApp's 2 GB limit.`);
+  const dir = workDir();
+  sweepTemp({ quiet: false });
+  let reservation = null;
+  if (total) {
+    reservation = reserveMovieSpace(total, 0, opId);
+    if (!reservation) throw uerr(`❌ Not enough disk space on the bot server for this ${fmtBytes(total)} file.`);
+  }
+  const megaName = String(node.name || '');
+  const name = safeFileName(megaName || link.name || wantedName || 'movie', path.extname(megaName) || '.mp4');
+  const file = path.join(dir, Date.now().toString(36) + '-' + crypto.randomBytes(5).toString('hex') + path.extname(name));
+  trackTemp(file, opId);
+  tempOwnership.logLifecycle('download_started', { opId, file, detail: (total ? fmtBytes(total) : 'size unknown') + ' (mega)' });
+  let out = null;
+  let src = null;
+  let got = 0;
+  try {
+    src = node.download({});
+    out = fs.createWriteStream(file);
+    await new Promise((resolve, reject) => {
+      let stall = null;
+      const arm = () => { clearTimeout(stall); stall = setTimeout(() => reject(new Error('stall')), STALL_MS); stall.unref?.(); };
+      arm();
+      src.on('data', (c) => {
+        got += c.length;
+        arm();
+        if (got > MAX_BYTES) reject(uerr("❌ File is over WhatsApp's 2 GB limit."));
+      });
+      src.on('error', (e) => { clearTimeout(stall); reject(e); });
+      out.on('error', (e) => { clearTimeout(stall); reject(e); });
+      out.on('finish', () => { clearTimeout(stall); resolve(); });
+      src.pipe(out);
+    });
+  } catch (e) {
+    try { src && src.destroy && src.destroy(); } catch {}
+    if (out && !out.closed) {
+      await new Promise((r) => { out.once('close', r); try { out.destroy(); } catch { r(); } setTimeout(r, 5000).unref?.(); });
+    }
+    tempOwnership.logLifecycle('download_failed', { opId, file, code: e?.code || null, detail: String(e?.message || e).slice(0, 80) });
+    if (reservation) reservation.release();
+    await removeTemp(file, opId);
+    if (/ENOSPC/.test(String(e?.code || e?.message))) throw uerr('❌ Bot server ran out of disk space during the download.');
+    throw megaError(e) || uerr('❌ Mega download was interrupted. Try again.');
+  }
+  const fail = async (e) => { if (reservation) reservation.release(); await removeTemp(file, opId); throw e; };
+  if (total && got < total) return fail(uerr('❌ Download was incomplete. Try again.'));
+  // megajs checks the file's MAC, so any non-empty file it finished is the real file.
+  if (got === 0) return fail(uerr('❌ Mega sent an empty file. Try another result.'));
+  tempOwnership.logLifecycle('download_completed', { opId, file, detail: fmtBytes(got) + ' (mega)' });
+  return { file, name, size: got, opId, reservation };
+}
+
 /* Stream a direct URL to disk. No total timeout (big files), only a stall timeout.
    Links marked `parallel` are fetched in ranged parts when the host allows it. */
 async function downloadToDisk(link, wantedName, opId = tempOwnership.newOpId('movie')) {
+  if (link && link.mega) return megaToDisk(link, wantedName, opId);
   const headers = { 'User-Agent': UA, Accept: '*/*', ...(link.headers || {}) };
   const tryRanges = !!link.parallel && PAR_CONNS > 1;
   let res;
@@ -1527,6 +1642,6 @@ module.exports = {
     wpSiteSearch, hosterEntries, novaDirect, novaNext, parseRss, WP_SITES, SOURCES,
     parseQuery, titleSeasons, titleEpisode, baseName, wantFilter, entrySE, seasonEntries, pickEpisode, searchFor,
     buildFilesCaption, isArchive, HOSTER_RE,
-    setFetch(f) { _fetch = f; }, resetNet9ja() { _net9jaDead.until = 0; }
+    setFetch(f) { _fetch = f; }, setMega(lib) { _megaLib = lib; }, isMega, megaOpen, resetNet9ja() { _net9jaDead.until = 0; }
   }
 };
