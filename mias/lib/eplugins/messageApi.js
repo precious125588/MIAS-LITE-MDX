@@ -1646,6 +1646,7 @@ export function describeStatusError(error) {
     case "send": return `WhatsApp send failed: ${msg}`;
     case "too-large": return `The status is too big to send as one WhatsApp status: ${msg}`;
     case "memory": return `Out of memory: ${msg}`;
+    case "unstable": return msg;
     case "rejected": return msg;
     case "uncertain": return msg;
     case "duplicate": return msg;
@@ -1653,10 +1654,17 @@ export function describeStatusError(error) {
   }
 }
 
-const STATUS_PREWARM_CHUNK = 150;
-// 2 lookups at a time (was 5): thousands of device/key lookups fired in bursts from a linked device are the
-// most likely reason WhatsApp unlinks the bot (401 device_removed) during a big status post, so they are paced.
-const STATUS_PREWARM_PARALLEL = 2;
+const STATUS_PREWARM_CHUNK = 100;
+// One lookup at a time (was 2, before that 5), with a short pause between lookups: thousands of device/key
+// lookups fired in bursts from a linked device are the most likely reason WhatsApp unlinks the bot
+// (401 device_removed) during a status post, so they go out one after another at a steady pace.
+const STATUS_PREWARM_PARALLEL = 1;
+// Pause between two lookups (devices or sessions) while preparing recipients. MIAS_STATUS_PREWARM_PAUSE_MS overrides.
+const STATUS_PREWARM_PAUSE_MS = 1500;
+function statusPrewarmPauseMs() {
+  const v = Number(process.env.MIAS_STATUS_PREWARM_PAUSE_MS);
+  return Number.isFinite(v) && v >= 0 ? v : STATUS_PREWARM_PAUSE_MS;
+}
 // The preparation must finish while what it prepared is still cached by Baileys: device lists live
 // DEFAULT_CACHE_TTLS.USER_DEVICES and the in-memory Signal key cache DEFAULT_CACHE_TTLS.SIGNAL_STORE (both read
 // from the installed Baileys at runtime). What expires before the send is read again inside the send lock.
@@ -1891,7 +1899,13 @@ export async function prewarmStatusRecipients(sock, jids, budgetMs = statusPrewa
   const parts = [];
   for (let i = 0; i < list.length; i += STATUS_PREWARM_CHUNK) parts.push(list.slice(i, i + STATUS_PREWARM_CHUNK));
   let next = 0;
+  const pause = async () => {
+    const ms = Math.min(statusPrewarmPauseMs(), Math.max(0, left()));
+    if (ms > 0) await new Promise((r) => setTimeout(r, ms));
+  };
+  let lookups = 0;
   const preparePart = async (part) => {
+    if (lookups++ > 0) await pause();
     let devs;
     try {
       devs = await withStatusTimeout(Promise.resolve(sock.getUSyncDevices(part, true, false)), Math.max(1, Math.min(30000, left())), "device lookup");
@@ -1906,6 +1920,7 @@ export async function prewarmStatusRecipients(sock, jids, budgetMs = statusPrewa
     if (!canAssert) return;
     for (let i = 0; i < deviceJids.length && left() > 0; i += STATUS_PREWARM_CHUNK) {
       const chunk = deviceJids.slice(i, i + STATUS_PREWARM_CHUNK);
+      if (i > 0) await pause();
       await preloadStatusSessions(sock, chunk);
       await withStatusTimeout(Promise.resolve(sock.assertSessions(chunk, false)), Math.max(1, Math.min(30000, left())), "session setup").catch((e) => {
         console.warn("[status] session setup skipped:", e?.message || e);
@@ -1971,16 +1986,106 @@ export function isRailwayTrialHost({ env, memoryLimitBytes } = {}) {
 // 15 s between delivery parts (was 1.5 s), for the same reason: a slower, steadier pace instead of back-to-back
 // bursts of thousands of recipients. MIAS_STATUS_PART_GAP_MS overrides.
 const STATUS_PART_GAP_MS = 15000;
+// Pause before the one retry of a part that failed before it was sent (was 5 s). MIAS_STATUS_PART_RETRY_MS overrides.
+const STATUS_PART_RETRY_MS = 60000;
 const STATUS_PART_SEND_MAX_MS = 5 * 60 * 1000;
 const STATUS_PART_ACK_MS = 60000;
 const STATUS_PART_PREWARM_MAX_MS = 90000;
 const STATUS_KEY_WRITE_WAIT_MS = 3 * 60 * 1000;
 
-/** People per delivery part: 4,000 on a Railway Free Trial host, 5,000 elsewhere (MIAS_STATUS_PART_SIZE overrides, at least 50). */
+// ── Paced delivery: the same status to the same audience, a few hundred people at a time ──
+// Sending one status to the whole audience at once means thousands of encrypted copies (one per device) in a
+// few seconds from a linked device, and that burst is what gets the bot unlinked (401 device_removed). So every
+// status now goes out in parts of STATUS_PACED_PART_SIZE people with STATUS_PART_GAP_MS between parts. It is
+// still ONE status (one id, one upload); nobody is removed from the audience, everyone gets it, just over a
+// short period instead of all at once. Your own devices are in the first part, so your phone shows it at once.
+const STATUS_PACED_PART_SIZE = 250;
+
+/**
+ * People per delivery part: 250 by default (paced, see above). MIAS_STATUS_PART_SIZE overrides (at least 50).
+ * The old memory limits (4,000 on a Railway Free Trial host, 5,000 elsewhere) stay as an upper bound.
+ */
 export function statusPartSize() {
   const v = Number(process.env.MIAS_STATUS_PART_SIZE);
   if (Number.isFinite(v) && v > 0) return Math.max(50, Math.floor(v));
-  return isRailwayTrialHost() ? STATUS_PART_SIZE_RAILWAY_TRIAL : STATUS_PART_SIZE;
+  return Math.min(STATUS_PACED_PART_SIZE, isRailwayTrialHost() ? STATUS_PART_SIZE_RAILWAY_TRIAL : STATUS_PART_SIZE);
+}
+
+// ── Cool-down after a reconnect ──
+// WhatsApp trusts a connection that has just come back (or keeps dropping) less. A status sent right after a
+// reconnect is the riskiest moment (the 401 in the logs came 3 minutes after the third 428 drop in an hour). So a
+// status, and every later part of it, waits until the connection has been up for a while:
+//   2 minutes after a normal (re)connect, 5 minutes when it dropped 2+ times in the last 30 minutes.
+// The bot reports connects and drops through noteStatusConnectionOpen / noteStatusConnectionClose.
+// MIAS_STATUS_STABLE_MS / MIAS_STATUS_UNSTABLE_STABLE_MS override the two waits (0 turns the cool-down off).
+const STATUS_STABLE_MS = 2 * 60 * 1000;
+const STATUS_UNSTABLE_STABLE_MS = 5 * 60 * 1000;
+const STATUS_UNSTABLE_WINDOW_MS = 30 * 60 * 1000;
+const STATUS_UNSTABLE_DROPS = 2;
+// The command itself waits at most this long for a steady connection; after that nothing is posted and the
+// owner is told to send it again. Later parts of a status that already went out wait as long as needed.
+const STATUS_STABLE_MAX_WAIT_MS = 10 * 60 * 1000;
+const statusConn = (globalThis.__miasStatusConn = globalThis.__miasStatusConn || { openedAt: 0, drops: [] });
+
+const envMs = (name, fallback) => {
+  const v = Number(process.env[name]);
+  return process.env[name] !== undefined && process.env[name] !== "" && Number.isFinite(v) && v >= 0 ? v : fallback;
+};
+
+/** The bot calls this when WhatsApp connects (connection "open"). */
+export function noteStatusConnectionOpen(at = Date.now()) {
+  statusConn.openedAt = at;
+}
+
+/** The bot calls this when the WhatsApp connection closes (any code). */
+export function noteStatusConnectionClose(code = null, at = Date.now()) {
+  statusConn.openedAt = 0;
+  statusConn.drops = statusConn.drops.filter((t) => at - t < STATUS_UNSTABLE_WINDOW_MS);
+  statusConn.drops.push(at);
+  statusConn.lastCloseCode = code;
+}
+
+/** Tests only. */
+export function _resetStatusConnectionForTests() { statusConn.openedAt = 0; statusConn.drops = []; statusConn.lastCloseCode = null; }
+
+/** How long the connection must be up before a status goes out right now, in ms. */
+export function statusStableNeededMs(now = Date.now()) {
+  const recent = statusConn.drops.filter((t) => now - t < STATUS_UNSTABLE_WINDOW_MS).length;
+  return recent >= STATUS_UNSTABLE_DROPS
+    ? envMs("MIAS_STATUS_UNSTABLE_STABLE_MS", STATUS_UNSTABLE_STABLE_MS)
+    : envMs("MIAS_STATUS_STABLE_MS", STATUS_STABLE_MS);
+}
+
+/**
+ * Milliseconds still to wait before a status may be sent (0 = go). Before the bot has reported any connect or
+ * drop (older callers, tests) there is nothing to judge, so it is 0.
+ */
+export function statusConnectionCooldownMs(now = Date.now()) {
+  const needed = statusStableNeededMs(now);
+  if (needed <= 0) return 0;
+  if (!statusConn.openedAt) return statusConn.drops.length ? needed : 0;
+  return Math.max(0, statusConn.openedAt + needed - now);
+}
+
+/**
+ * Waits until the connection has been steady long enough (see above). Resolves true when it is, false when this
+ * socket closed while waiting or maxWaitMs ran out. onWait(ms) is called once if there is a wait.
+ */
+export async function waitForStableStatusConnection(sock, { maxWaitMs = Infinity, onWait = null, label = "status" } = {}) {
+  const t0 = Date.now();
+  let told = false;
+  for (;;) {
+    if (statusSocketGone(sock)) return false;
+    const wait = statusConnectionCooldownMs();
+    if (wait <= 0) return true;
+    if (Date.now() - t0 >= maxWaitMs) return false;
+    if (!told) {
+      told = true;
+      console.log(`[status] ${label}: the WhatsApp connection (re)connected recently; waiting ${Math.ceil(wait / 1000)}s for it to settle before sending`);
+      if (typeof onWait === "function") { try { Promise.resolve(onWait(wait)).catch(() => {}); } catch {} }
+    }
+    await new Promise((r) => setTimeout(r, Math.max(50, Math.min(wait, 5000, maxWaitMs - (Date.now() - t0)))));
+  }
 }
 
 /**
@@ -2388,6 +2493,9 @@ async function deliverStatusParts(sock, { message, messageId, parts, total, firs
       await flushStatusCaches(sock);
       const gapEnv = Number(process.env.MIAS_STATUS_PART_GAP_MS);
       await new Promise((r) => setTimeout(r, Number.isFinite(gapEnv) && gapEnv >= 0 ? gapEnv : STATUS_PART_GAP_MS)); // let replies and other commands through
+      // Never right after a reconnect: wait until the connection is steady. If it closes meanwhile, the loop's
+      // first check pauses (saved, resumes after reconnect) exactly as for a drop between parts.
+      if (!(await waitForStableStatusConnection(sock, { label: `part ${i + partBase + 1}/${allParts}` }))) { i--; continue; }
       try {
         await prewarmStatusRecipients(sock, part, Math.min(statusPrewarmBudget(part.length), STATUS_PART_PREWARM_MAX_MS));
       } catch {}
@@ -2418,8 +2526,18 @@ async function deliverStatusParts(sock, { message, messageId, parts, total, firs
           }
           if (job && statusSocketGone(sock)) { paused = true; break; } // connection dropped: resumes this batch later
           if (attempt < 2 && !statusSocketGone(sock)) {
-            console.warn(`[status] part ${i + partBase + 1}/${allParts} failed before sending (${error?.message || error}); trying once more`);
-            await new Promise((r) => setTimeout(r, Number(process.env.MIAS_STATUS_PART_RETRY_MS) >= 0 && process.env.MIAS_STATUS_PART_RETRY_MS !== undefined ? Number(process.env.MIAS_STATUS_PART_RETRY_MS) : 5000));
+            // No instant retry (that doubles the burst): wait a minute, then until the connection is steady,
+            // and try this part once more so these people still get the status.
+            console.warn(`[status] part ${i + partBase + 1}/${allParts} failed before sending (${error?.message || error}); trying once more after a pause`);
+            await new Promise((r) => setTimeout(r, envMs("MIAS_STATUS_PART_RETRY_MS", STATUS_PART_RETRY_MS)));
+            if (!(await waitForStableStatusConnection(sock, { label: `retry of part ${i + partBase + 1}/${allParts}` }))) {
+              if (job) { paused = true; break; } // saved: this part is sent after the reconnect
+            }
+            if (statusSocketGone(sock)) {
+              summary.failed += part.length;
+              summary.reason = summary.reason || "the WhatsApp connection closed while the status was being delivered";
+              break;
+            }
             continue;
           }
           summary.failed += part.length;
@@ -2686,6 +2804,17 @@ async function publishStatusOnce(sock, content, opts = {}) {
       waiting = { id: lateId, resolve: onLateAck };
     };
 
+    // 0a. Never right after a reconnect (see "Cool-down after a reconnect"). Nothing has been sent yet, so if the
+    //     connection does not settle in time, nothing is posted and the owner is told to send it again.
+    if (opts.waitForStable !== false) {
+      const maxWait = Number.isFinite(opts.stableMaxWaitMs) ? opts.stableMaxWaitMs : envMs("MIAS_STATUS_STABLE_MAX_WAIT_MS", STATUS_STABLE_MAX_WAIT_MS);
+      const steady = await waitForStableStatusConnection(sock, { maxWaitMs: maxWait, onWait: opts.onConnectionWait, label: `status for ${recipients} people` });
+      if (!steady) {
+        throw new StatusPostError("unstable", statusSocketGone(sock)
+          ? "the WhatsApp connection closed before the status was sent. Nothing was posted: send it again once the bot is back online."
+          : `the WhatsApp connection kept dropping, so the status was not sent (posting on a shaky connection is what gets the bot logged out). Nothing was posted: send it again in a few minutes.`);
+      }
+    }
     // 0. Write the media to disk (and convert audio) first: local work that needs no fresh device data, so the
     //    recipient preparation below is followed only by the upload and the send.
     const prepared = opts.useDisk === false ? { content, cleanup: async () => {} } : await prepareStatusMedia(content, opts.prepare || {});
@@ -3141,6 +3270,7 @@ export function createMessage({ sock, msg, session, text, host = {}, textFilter 
           onSlow: jid ? () => notify(`_Still posting your status to ${audience.recipients} ${audience.recipients === 1 ? "person" : "people"} (your status privacy: ${audience.privacyLabel}). Please wait._`) : undefined,
           onLate: jid ? (r) => (r.ok ? live.posted(r.value) : notify(`${r.error?.stage === "uncertain" ? "⚠️" : "❌"} ${describeStatusError(r.error)}`)) : undefined,
           onMemory: (m) => noteStatusPostMemory(pendingId, m.pct),
+          onConnectionWait: jid ? (ms) => notify(`_WhatsApp reconnected a moment ago, so your status waits about ${Math.max(1, Math.ceil(ms / 60000))} min for the connection to settle before it goes out (this keeps the bot from being logged out). Same audience, nothing is skipped._`) : undefined,
         });
         return { ...sent, audience, live };
       } catch (error) {

@@ -32,6 +32,7 @@ process.env.STATUS_RESUME_FILE = path.join(tmp, "status-resume.json");
 process.env.MIAS_STATUS_PART_SIZE = "1000000";
 process.env.MIAS_STATUS_PART_GAP_MS = "0";
 process.env.MIAS_STATUS_PART_RETRY_MS = "0";
+process.env.MIAS_STATUS_PREWARM_PAUSE_MS = "0";
 
 const pn = (i) => `${2340000000 + i}@s.whatsapp.net`;
 const lid = (i) => `${9100000000 + i}@lid`;
@@ -665,7 +666,7 @@ test("session check reads each part's stored sessions in one batch (LID address 
   assert.equal(new Set(checked).size, devicesExpected);
   assert.ok(gets.every((g) => g.type === "session"));
   assert.equal(gets.reduce((n, g) => n + g.ids.length, 0), devicesExpected, "one stored-session read per device, batched");
-  assert.ok(gets.length <= Math.ceil(devicesExpected / 150) + 2, `batched reads (${gets.length} reads)`);
+  assert.ok(gets.length <= Math.ceil(devicesExpected / 100) + 2, `batched reads (${gets.length} reads)`);
   assert.equal(checkedBeforeRead, 0, "every device's stored session is read (in its part's batch) before it is checked");
   const ids = new Set(gets.flatMap((g) => g.ids));
   assert.ok(ids.has(`${lid(0).split("@")[0]}_1.0`), "mapped phone number read under its LID address");
@@ -701,7 +702,7 @@ test('"My contacts except": each mapped candidate is mapped to its LID once (not
 });
 
 // ---- Big audiences: one status, one message id, delivered in parts of 5,000 people ----
-// (most parts tests use partSize 1000 to stay fast; the default is 5,000 people when MIAS_STATUS_PART_SIZE is not set)
+// (most parts tests use partSize 1000 to stay fast; the default is 250 people (paced) when MIAS_STATUS_PART_SIZE is not set)
 
 const OWNER = "123@s.whatsapp.net";
 
@@ -804,23 +805,25 @@ test("WhatsApp refuses a part: no new id, no re-post, the rest is stopped and re
   assert.match(describeStatusDelivery(summary), /It was not re-posted/);
 });
 
-test("default part size is 5,000 people; 50,000 contacts go out as 10 parts of ONE status under ONE id", { timeout: 120000 }, async () => {
+test("default part size is 250 people (paced); 10,000 contacts go out as 40 parts of ONE status under ONE id", { timeout: 120000 }, async () => {
   const saved = process.env.MIAS_STATUS_PART_SIZE;
   delete process.env.MIAS_STATUS_PART_SIZE;
   try {
-    assert.equal(statusPartSize(), 5000);
+    assert.equal(statusPartSize(), 250);
     const f = partsSock();
-    const jids = [...audienceOf(50000), OWNER];
+    const jids = [...audienceOf(10000), OWNER];
     const fin = deferred();
     const r = await publishStatus(f.sock, { text: "default size" }, { statusJidList: jids, onComplete: fin.resolve });
     const summary = await fin.p;
     assert.equal(f.sends.length, 1, "one status post");
-    assert.equal(f.sends[0].opts.statusJidList.length, 5001);
-    assert.equal(f.relays.length, 9);
+    assert.equal(f.sends[0].opts.statusJidList.length, 251, "first part: 250 people + your own number");
+    assert.equal(f.relays.length, 39);
+    assert.ok(f.relays.every((x) => x.opts.statusJidList.length === 250), "every later part is 250 people");
     assert.ok(f.relays.every((x) => x.opts.messageId === r.id), "every part under the one status id");
     const all = [...f.sends[0].opts.statusJidList, ...f.relays.flatMap((x) => x.opts.statusJidList)];
     assert.equal(new Set(all).size, jids.length, "everyone exactly once");
-    assert.equal(summary.parts, 10);
+    assert.equal(all.length, jids.length, "nobody twice");
+    assert.equal(summary.parts, 40);
     assert.equal(summary.failed, 0);
   } finally {
     process.env.MIAS_STATUS_PART_SIZE = saved;

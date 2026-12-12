@@ -743,10 +743,11 @@ export async function runScheduledStatus(id) {
       await notifyStatusChat(entry, sock, `⚠️ Scheduled status (${entry.time}): ${describe}`);
       return { ok: false, uncertain: true };
     }
-    // Nothing reached WhatsApp at these stages (no audience, upload failed, or the socket was closed so the
-    // stanza could not be written), so a later retry cannot duplicate the post.
+    // Nothing reached WhatsApp at these stages (no audience, upload failed, the socket was closed so the
+    // stanza could not be written, or the connection never settled after a reconnect), so a later retry cannot
+    // duplicate the post.
     const offline = error?.stage === "send" && /connection (?:closed|lost|terminated)|not open|socket (?:closed|not open)/i.test(String(error?.message || ""));
-    const retryable = !error?.permanent && (offline || error?.stage === "audience" || error?.stage === "upload" || error?.stage === "duplicate");
+    const retryable = !error?.permanent && (offline || error?.stage === "audience" || error?.stage === "upload" || error?.stage === "duplicate" || error?.stage === "unstable");
     if (retryable && entry.attempts < STATUS_SCHEDULE_MAX_ATTEMPTS) {
       entry.status = "pending";
       entry.runAt = Date.now() + STATUS_SCHEDULE_RETRY_MS;

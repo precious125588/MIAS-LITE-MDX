@@ -4514,7 +4514,8 @@ async function connectToWA(_0x4ec381 = ![]) {
         // Re-arm saved .scstatus schedules on this connection (they persist across restarts).
         import("./lib/eplugins/miasState.js").then((m) => m.restoreStatusSchedules(_0x5ec14e)).catch((e) => console.error("[scstatus] could not restore schedules:", e?.message || e));
         // Continue a .setstatus / .scstatus delivery that a restart, update or disconnect interrupted (same status, next batch).
-        import("./lib/eplugins/messageApi.js").then((m) => m.resumeStatusDeliveries(_0x5ec14e)).catch((e) => console.error("[status] could not resume status delivery:", e?.message || e));
+        // The connect time starts the status cool-down (no status goes out right after a reconnect).
+        import("./lib/eplugins/messageApi.js").then((m) => { try { m.noteStatusConnectionOpen?.(); } catch {} return m.resumeStatusDeliveries(_0x5ec14e); }).catch((e) => console.error("[status] could not resume status delivery:", e?.message || e));
         // Load the whole saved-contacts list once the first sync has settled, so the first status already
         // reaches every contact instead of only the ones seen so far. Stored on disk; refreshed every 12 hours.
         {
@@ -4841,6 +4842,8 @@ async function connectToWA(_0x4ec381 = ![]) {
         const _0x43a453 = extractDisconnectCode(_0x457bb);
         const _0x173a22 = String(_0x457bb?.['error']?.["message"] || _0x457bb?.["error"]?.["data"]?.["reason"] || '');
         console["log"]('❌\x20Connection\x20closed\x20(code=' + _0x43a453 + ", msg=" + (_0x173a22 || "n/a") + ').');
+        // Every drop is counted: after a drop, and longer after repeated drops, statuses wait for a steady connection.
+        import("./lib/eplugins/messageApi.js").then((m) => m.noteStatusConnectionClose?.(_0x43a453)).catch(() => {});
         _writeBotStatus({
           'state': 'closed',
           'lastCloseCode': _0x43a453 ?? null,
@@ -40623,6 +40626,7 @@ const __miasStatusPostHandler = (_cmdName, _opts = {}) => async (_sock, _msg, _a
       onProgress: _statusLive.progress,
       onComplete: _statusLive.complete,
       onMemory: (m) => statusApi.noteStatusPostMemory(_pendingId, m.pct),
+      onConnectionWait: (ms) => _say(`_WhatsApp reconnected a moment ago, so your status waits about ${Math.max(1, Math.ceil(ms / 60000))} min for the connection to settle before it goes out (this keeps the bot from being logged out). Same audience, nothing is skipped._`).catch(() => {}),
       onSlow: () => _say(`_Still posting your status to ${audience.recipients} ${audience.recipients === 1 ? 'person' : 'people'} (your status privacy: ${audience.privacyLabel}). Please wait._`).catch(() => {}),
       onLate: async (r) => {
         if (r.ok) {
