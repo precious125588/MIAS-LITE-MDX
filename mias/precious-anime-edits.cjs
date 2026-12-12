@@ -302,7 +302,13 @@ const CATEGORIES = {
                    // food-only clips and shop/affiliate ads (plus the shared AVOID_COMMON list).
                    mustAvoid: ['steroids','steroid','sarms','peds','trenbolone','tren','anavar','testosteronecycle','twerk','twerking','thirsttrap','spicy','mukbang','recipe','recipes','tiktokshop','tiktokmademebuyit','affiliate','shopnow','dropshipping'],
                    tags: ['workoutmotivation','workout','gym','gymmotivation','fitness','fitnessmotivation'],
-                   mustMatch: ['workout','gym','fitness','motivation','training','exercise','lift','muscle','bodybuilding','strength','cardio','fatloss','glutes','squat'] },
+                   mustMatch: ['workout','gym','fitness','motivation','training','exercise','lift','muscle','bodybuilding','strength','cardio','fatloss','glutes','squat'] },  // Rapper: same rules as loveme / bby. Each request picks #rapperedit or #rapperedits
+  // at random for both the search route and the direct edit-term route.
+  rapper:        { files: ['rapper.txt'],                          label: 'Rapper',
+                   directEditTerm: ['rapperedit', 'rapperedits'],
+                   aliases: ['rapper','rapperedit','rapperedits'],
+                   searchQuery: ['#rapperedit', '#rapperedits'],
+                   tags: ['rapperedit','rapperedits','rapper','rappers','rap'] },
 };
 
 // ── tiny fs helpers ───────────────────────────────────────────────────────
@@ -332,7 +338,9 @@ const _directPageRotation = new Map(); // term -> page (1 or 2)
 
 function getDirectSearchTerm(cat) {
   if (!cat) return '';
-  const configured = cat.directEditTerm || cat.directSearchTerm;
+  let configured = cat.directEditTerm || cat.directSearchTerm;
+  // A list of terms (rapper) picks one at random per call.
+  if (Array.isArray(configured)) configured = configured[Math.floor(Math.random() * configured.length)];
   if (configured) {
     return String(configured).replace(/[#\s]/g, '').trim().toLowerCase();
   }
@@ -744,7 +752,7 @@ function qualityOk(v) {
 
 const TIKTOK_SEARCH_CATS = new Set(['loveme', 'mood', 'lyrics', 'lyric', 'babe', 'baby', 'bby',
   'prisonbreak', 'familyguy', 'theboys', 'gameofthrones', 'got', 'movie', '4k', 'anime',
-  'football', 'workout']);
+  'football', 'workout', 'rapper']);
 
 // ── routes ────────────────────────────────────────────────────────────────
 function routeZip(cat) {
@@ -757,7 +765,7 @@ function routeZip(cat) {
     return categoryCreators(cat).length ? true : matchesCat(i, cat);
   }).map(i => ({ ...i, src: 'zip', cid: 'zip_' + i.url }));
 }
-const NO_SHARED_CREATOR_FILES = new Set(['cruise.txt', 'discipline.txt', 'fyp.txt', 'freefire.txt', 'feeling.txt', 'peak.txt', 'loveme.txt', 'mood.txt', 'lyrics.txt', 'babe.txt', 'prisonbreak.txt', 'familyguy.txt', 'theboys.txt', 'gameofthrones.txt', 'movie.txt', '4k.txt', 'anime.txt', 'football.txt', 'workout.txt', 'rules.txt']);
+const NO_SHARED_CREATOR_FILES = new Set(['cruise.txt', 'discipline.txt', 'fyp.txt', 'freefire.txt', 'feeling.txt', 'peak.txt', 'loveme.txt', 'mood.txt', 'lyrics.txt', 'babe.txt', 'prisonbreak.txt', 'familyguy.txt', 'theboys.txt', 'gameofthrones.txt', 'movie.txt', '4k.txt', 'anime.txt', 'football.txt', 'workout.txt', 'rules.txt', 'rapper.txt']);
 async function routePages(cat) {
   if (!CVS) return [];
   // Creator categories keep their own creator list exactly as before (no tag filter).

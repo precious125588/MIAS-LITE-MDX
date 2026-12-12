@@ -13394,7 +13394,7 @@ const MENU_CATEGORIES = [{
 }, {
   'name': "STATUS",
   'emoji': '🎬',
-  'cmds': ['naruto', "jjk", "demonslayer", 'onepiece', "bleach", 'dragonball', "attackontitan", "sololeveling", 'myheroacademia', "onepunchman", "blackclover", "chainsawman", "tokyorevengers", "bluelock", "cruise", 'discipline', "freefire", "freefireedit", "fyp", 'feeling', "peak", "rules", "loveme", "mood", "lyrics", "babe", "prisonbreak", "familyguy", "theboys", "gameofthrones", "movie", "movieedit", "4kedit", "anime", "animeedit", "football", "workout"]
+  'cmds': ['naruto', "jjk", "demonslayer", 'onepiece', "bleach", 'dragonball', "attackontitan", "sololeveling", 'myheroacademia', "onepunchman", "blackclover", "chainsawman", "tokyorevengers", "bluelock", "cruise", 'discipline', "freefire", "freefireedit", "fyp", 'feeling', "peak", "rules", "loveme", "mood", "lyrics", "babe", "prisonbreak", "familyguy", "theboys", "gameofthrones", "movie", "movieedit", "4kedit", "anime", "animeedit", "football", "workout", "rapper"]
 }, {
   'name': "AUDIO",
   'emoji': '🎵',
