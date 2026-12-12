@@ -78,26 +78,26 @@ test("Railway trial detection: Railway variables + memory limit of ~1 GB or less
   assert.equal(isRailwayTrialHost({ env: { HEROKU_APP_ID: "x", DYNO: "web.1" }, memoryLimitBytes: 0.5 * GB }), false, "Heroku");
 });
 
-test("the default part size is 1,200 (paced, below the Railway trial limit of 4,000); MIAS_STATUS_PART_SIZE still overrides", () => {
-  assert.equal(statusPartSize(), 1200);
+test("the default part size is 4,000 (paced, equal to the Railway trial limit of 4,000); MIAS_STATUS_PART_SIZE still overrides", () => {
+  assert.equal(statusPartSize(), 4000);
   process.env.MIAS_STATUS_PART_SIZE = "2500";
   try { assert.equal(statusPartSize(), 2500); } finally { delete process.env.MIAS_STATUS_PART_SIZE; }
-  assert.equal(statusPartSize(), 1200);
+  assert.equal(statusPartSize(), 4000);
 });
 
-test("Railway trial: 10,000 contacts go out as ONE status in paced parts of 1,200 under ONE id, everyone exactly once", { timeout: 120000 }, async () => {
+test("Railway trial: 10,000 contacts go out as ONE status in paced parts of 4,000 under ONE id, everyone exactly once", { timeout: 120000 }, async () => {
   const f = partsSock();
   const jids = [...audienceOf(10000), OWNER];
   const fin = deferred();
   const r = await publishStatus(f.sock, { text: "railway trial" }, { statusJidList: jids, onComplete: fin.resolve });
   const summary = await fin.p;
   assert.equal(f.sends.length, 1, "one status post");
-  assert.equal(f.sends[0].opts.statusJidList.length, 1201, "first part: 1,200 people + your own number");
-  assert.equal(f.relays.length, 8);
+  assert.equal(f.sends[0].opts.statusJidList.length, 4001, "first part: 4,000 people + your own number");
+  assert.equal(f.relays.length, 2);
   assert.ok(f.relays.every((x) => x.opts.messageId === r.id), "every part under the one status id");
   const all = [...f.sends[0].opts.statusJidList, ...f.relays.flatMap((x) => x.opts.statusJidList)];
   assert.equal(new Set(all).size, jids.length, "everyone exactly once");
   assert.equal(all.length, jids.length, "nobody twice");
-  assert.equal(summary.parts, 9);
+  assert.equal(summary.parts, 3);
   assert.equal(summary.failed, 0);
 });

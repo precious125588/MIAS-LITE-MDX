@@ -2,6 +2,11 @@
 [build]
 builder = "DOCKERFILE"
 dockerfilePath = "Dockerfile"
+# Only these files trigger a Railway redeploy. Every redeploy restarts the bot and logs the WhatsApp session in
+# again; redeploying on every push (17 times on 2026-12-11) got the linked device removed. Normal code changes
+# reach the bot through its own updater (lib/auto-update-watch.cjs: every 6 hours, only when the bot is quiet
+# and never during a status) or the .update command. Edit .railway-redeploy to force a full redeploy.
+watchPatterns = ["Dockerfile", "railway.json", "railway.toml", ".railway-redeploy"]
 
 [deploy]
 # server.js binds $PORT, serves /api/health (used by the healthcheck below),
@@ -13,6 +18,10 @@ healthcheckTimeout = 300
 # ALWAYS with no retry cap: ON_FAILURE stopped after 10 restarts and left the
 # service "Crashed" until someone redeployed it by hand.
 restartPolicyType = "ALWAYS"
+# Never run the old and new copy at the same time: two copies on one WhatsApp session look like a second device
+# and can get it unlinked. The old copy gets 40 s to close WhatsApp and save its keys (the bot needs up to 25 s).
+overlapSeconds = 0
+drainingSeconds = 40
 
 [[volumes]]
 mountPath = "/app/nexstore"

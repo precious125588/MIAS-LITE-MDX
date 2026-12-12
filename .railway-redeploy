@@ -1,0 +1,2 @@
+# Change this file (any edit) and push to force a full Railway redeploy.
+# Other pushes do not redeploy; the bot picks up new code itself every 6 hours or with .update.
