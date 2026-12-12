@@ -1594,16 +1594,58 @@ export function runWithJobTimeout(promise, ms = AUTODL_JOB_TIMEOUT_MS, onTimeout
 }
 
 // Durable FIFO, isolated by bot identity. Only one download runs at a time.
-// Pending/running jobs survive process restarts (at-least-once delivery).
+// Pending jobs survive a quick restart, but a fresh deploy must never replay an
+// old backlog: links people sent long ago are dropped instead of downloaded and
+// sent late, and new links never wait behind them.
+// - AUTODL_MAX_AGE_MIN (default 10): older jobs are dropped, never downloaded.
+// - A job that was already running twice when the bot stopped (a crash or OOM on
+//   that link) is dropped, so one bad link can't slow down every restart.
+// - AUTODL_QUEUE_MAX (default 25): links beyond this are refused with a reply.
+// - The queue only runs while WhatsApp is connected: started before the
+//   connection opened, every job used to fail or hang until its 6-minute timeout.
+export const AUTODL_MAX_JOB_AGE_MS = Math.max(1, Number(process.env.AUTODL_MAX_AGE_MIN) || 10) * 60 * 1000;
+export const AUTODL_MAX_ATTEMPTS = 2;
+export const AUTODL_QUEUE_MAX = Math.max(1, Number(process.env.AUTODL_QUEUE_MAX) || 25);
+export class AutoDownloadQueueFullError extends Error {
+  constructor() { super("Auto-download is busy right now. Send the link again in a few minutes."); this.code = "AUTODL_QUEUE_FULL"; }
+}
 export class AutoDownloadQueue {
-  constructor(file, worker) {
+  constructor(file, worker, opts = {}) {
     this.file = file; this.worker = worker; this.running = false;
     this.jobs = []; this.waiters = new Map();
+    this.now = opts.now || Date.now;
+    this.maxAgeMs = opts.maxAgeMs ?? AUTODL_MAX_JOB_AGE_MS;
+    this.maxAttempts = opts.maxAttempts ?? AUTODL_MAX_ATTEMPTS;
+    this.maxPending = opts.maxPending ?? AUTODL_QUEUE_MAX;
+    this.isReady = opts.isReady || (() => true);
+    this.log = opts.log || ((...a) => console.log(...a));
     if (fs.existsSync(file)) {
-      const stored = JSON.parse(fs.readFileSync(file, "utf8"));
-      if (!Array.isArray(stored)) throw new Error("Invalid autodownload queue database");
+      let stored = [];
+      try { stored = JSON.parse(fs.readFileSync(file, "utf8")); }
+      catch { stored = []; this.log("[AutoDownloadQueue] saved queue was unreadable; starting empty"); }
+      if (!Array.isArray(stored)) stored = [];
       this.jobs = stored.filter(j => j && j.id && j.msg?.key?.remoteJid && j.body);
+      const before = this.jobs.length;
+      this.prune();
+      const dropped = before - this.jobs.length;
+      if (dropped) {
+        this.log(`[AutoDownloadQueue] dropped ${dropped} old/failed link(s) left from before the restart; ${this.jobs.length} kept`);
+        try { this.persist(); } catch {}
+      }
     }
+  }
+  isStale(job) {
+    const created = Number(job?.createdAt) || 0;
+    if (!created || this.now() - created > this.maxAgeMs) return true;
+    return (Number(job?.attempts) || 0) >= this.maxAttempts;
+  }
+  prune() {
+    this.jobs = this.jobs.filter(j => {
+      if (!this.isStale(j)) return true;
+      this.waiters.get(j.id)?.resolve(false);
+      this.waiters.delete(j.id);
+      return false;
+    });
   }
   persist() {
     fs.mkdirSync(path.dirname(this.file), { recursive: true });
@@ -1614,10 +1656,12 @@ export class AutoDownloadQueue {
   enqueue(job) {
     const existing = this.jobs.find(j => j.id === job.id);
     if (existing) return this.waiters.get(job.id)?.promise || Promise.resolve(true);
+    this.prune();
+    if (this.jobs.length >= this.maxPending) throw new AutoDownloadQueueFullError();
     let resolve;
     const promise = new Promise(r => { resolve = r; });
     this.waiters.set(job.id, { promise, resolve });
-    this.jobs.push(job);
+    this.jobs.push({ ...job, createdAt: Number(job.createdAt) || this.now(), attempts: 0 });
     try { this.persist(); }
     catch (err) { this.jobs.pop(); this.waiters.delete(job.id); throw err; }
     void this.drain();
@@ -1628,11 +1672,24 @@ export class AutoDownloadQueue {
     this.running = true;
     try {
       while (this.jobs.length) {
+        if (!this.isReady()) break; // resumed when WhatsApp connects
         const job = this.jobs[0];
+        if (this.isStale(job)) {
+          this.jobs.shift();
+          this.waiters.get(job.id)?.resolve(false);
+          this.waiters.delete(job.id);
+          this.log(`[AutoDownloadQueue] skipped an old link from ${job.msg?.key?.remoteJid || "?"} (queued ${Math.round((this.now() - (Number(job.createdAt) || 0)) / 60000)} min ago)`);
+          try { this.persist(); } catch {}
+          continue;
+        }
+        // Counted before it runs: if the process dies on this link, the next start knows.
+        job.attempts = (Number(job.attempts) || 0) + 1;
+        try { this.persist(); } catch {}
         let result = false;
         try { result = await this.worker(job); }
         catch (err) { console.error("[AutoDownloadQueue]", err?.message || err); }
-        this.jobs.shift();
+        const idx = this.jobs.indexOf(job);
+        if (idx >= 0) this.jobs.splice(idx, 1);
         // A persistence failure must not strand in-memory waiters or silently
         // start further work against a stale database.
         let persistenceError;
@@ -1644,7 +1701,16 @@ export class AutoDownloadQueue {
     } finally { this.running = false; }
   }
 }
+export function socketIsOpen(sock) {
+  if (!sock || sock.__retired) return false;
+  const ws = sock.ws;
+  if (!ws) return Boolean(sock.user?.id);
+  if (typeof ws.isOpen === "boolean") return ws.isOpen;
+  if (typeof ws.readyState === "number") return ws.readyState === 1;
+  return Boolean(sock.user?.id);
+}
 const autoDownloadQueues = new Map();
+const _drainOnOpenHooked = new WeakSet();
 function getAutoDownloadQueue(sock) {
   const owner = String(sock?.user?.id || "").replace(/:\d+(?=@)/, "").replace(/[^a-zA-Z0-9]/g, "_");
   if (!owner) throw new Error("Autodownload requires an authenticated bot identity");
@@ -1653,21 +1719,30 @@ function getAutoDownloadQueue(sock) {
     entry = { sock };
     const base = process.env.AUTO_DL_QUEUE_DIR || path.join(process.cwd(), "database", "autodownload");
     entry.queue = new AutoDownloadQueue(path.join(base, owner + ".json"), job => runWithJobTimeout(
-      processAutoDownload(entry.sock, job.msg, job.body, "global", false),
+      processAutoDownload(entry.sock, job.msg, job.body, job.mode || "global", false),
       AUTODL_JOB_TIMEOUT_MS,
       async () => {
         const sock = entry.sock;
         await reactFail(sock, job.msg).catch(() => {});
         await sock.sendMessage(job.msg.key.remoteJid, { text: "❌ Auto-download timed out. Send the link again to retry." }, { quoted: job.msg }).catch(() => {});
       },
-    ));
+    ), { isReady: () => socketIsOpen(entry.sock) });
     autoDownloadQueues.set(owner, entry);
   }
   entry.sock = sock;
   return entry.queue;
 }
 export function resumeAutoDownloads(sock) {
-  try { void getAutoDownloadQueue(sock).drain(); }
+  try {
+    const queue = getAutoDownloadQueue(sock);
+    if (sock?.ev && typeof sock.ev.on === "function" && !_drainOnOpenHooked.has(sock)) {
+      _drainOnOpenHooked.add(sock);
+      sock.ev.on("connection.update", (u) => {
+        if (u?.connection === "open") setTimeout(() => { try { void getAutoDownloadQueue(sock).drain(); } catch {} }, 3000).unref?.();
+      });
+    }
+    if (socketIsOpen(sock)) void queue.drain();
+  }
   catch (err) { console.error("[AutoDownloadQueue] recovery failed:", err?.message || err); }
 }
 export async function handleAutoDownload(sock, msg, body, mode, isOwner) {
@@ -1693,11 +1768,13 @@ export async function handleAutoDownload(sock, msg, body, mode, isOwner) {
     const urls = [...new Set((String(body).match(/https?:\/\/[^\s"'<>]+/gi) || [])
       .map(value => extractUrl(value)).filter(Boolean))];
     if (!urls.length) urls.push(url);
+    queue.prune();
+    if (queue.jobs.length >= queue.maxPending) throw new AutoDownloadQueueFullError();
     // Acknowledge straight away: the link was detected and queued, even if earlier jobs are still running.
     await reactCustom(sock, msg, "🌀").catch(() => {});
     console.log(`[AutoDownload] queued ${urls.length} link(s) from ${chat} (${detectPlatform(url) || "unknown"}, mode ${mode})`);
     for (let i = 0; i < urls.length; i++) {
-      void queue.enqueue({ id: id + "|" + i, msg: minimal, body: urls[i], createdAt: Date.now() });
+      void queue.enqueue({ id: id + "|" + i, msg: minimal, body: urls[i], mode, createdAt: Date.now() })?.catch?.(() => {});
     }
   } catch (err) {
     try { await reactFail(sock, msg); await sock.sendMessage(chat, { text: "❌ Cannot queue download: " + err.message }, { quoted: msg }); } catch {}
