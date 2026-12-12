@@ -6,17 +6,17 @@ const fs = require('node:fs');
 const root = path.join(__dirname, '..', '..');
 const { applyWaIdentityDefault } = require(path.join(root, 'lib', 'waIdentity.cjs'));
 
-test('logins default to the MACOS identity without a variable', () => {
+test('logins default to the ANDROID identity without a variable', () => {
   const env = {};
-  assert.equal(applyWaIdentityDefault(env), 'macos');
-  assert.equal(env.WA_ANDROID_UA, 'macos');
-  assert.equal(applyWaIdentityDefault({ WA_ANDROID_UA: '  ' }), 'macos');
-  assert.equal(applyWaIdentityDefault({ WA_ANDROID_UA: 'junk' }), 'macos');
+  assert.equal(applyWaIdentityDefault(env), 'android');
+  assert.equal(env.WA_ANDROID_UA, 'android');
+  assert.equal(applyWaIdentityDefault({ WA_ANDROID_UA: '  ' }), 'android');
+  assert.equal(applyWaIdentityDefault({ WA_ANDROID_UA: 'junk' }), 'android');
 });
 
 test('a WA_ANDROID_UA variable on the host still wins', () => {
-  assert.equal(applyWaIdentityDefault({ WA_ANDROID_UA: 'android' }), 'android');
-  assert.equal(applyWaIdentityDefault({ WA_ANDROID_UA: 'MACOS' }), 'MACOS');
+  assert.equal(applyWaIdentityDefault({ WA_ANDROID_UA: 'macos' }), 'macos');
+  assert.equal(applyWaIdentityDefault({ WA_ANDROID_UA: 'ANDROID' }), 'ANDROID');
 });
 
 test('every entry point applies the default', () => {
@@ -30,5 +30,5 @@ test('loading sessionPaths sets the default in this process', () => {
   delete require.cache[require.resolve(path.join(root, 'lib', 'waIdentity.cjs'))];
   delete require.cache[require.resolve(path.join(root, 'sessionPaths.js'))];
   require(path.join(root, 'sessionPaths.js'));
-  assert.equal(process.env.WA_ANDROID_UA, 'macos');
+  assert.equal(process.env.WA_ANDROID_UA, 'android');
 });
