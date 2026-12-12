@@ -14,7 +14,7 @@
  * ═══════════════════════════════════════════════════════════════════════
  */
 
-'use strict';try{require('dotenv').config({quiet:true});}catch(_e){}
+'use strict';try{require('dotenv').config({quiet:true});}catch(_e){}try{require('./lib/waIdentity.cjs');}catch(_e){}
 // Re-apply the Baileys patches on every server start (the supervisor restarts only this file after .update),
 // so fixes like the channel reply decoder reach node_modules before Baileys loads.
 try{require('./scripts/android-companion-patch.cjs').applyAndroidCompanionPatch([__dirname],()=>{});}catch(_e){}

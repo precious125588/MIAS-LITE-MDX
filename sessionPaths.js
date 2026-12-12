@@ -25,6 +25,10 @@ const path = require('path');
 
 const REPO_ROOT = __dirname;
 
+// Every socket resolves its browser here first, so make sure the login identity
+// default (WA_ANDROID_UA=macos) is in place even when another entry point runs.
+try { require('./lib/waIdentity.cjs'); } catch (_) {}
+
 function configuredVolumeRoot() {
   const raw = String(process.env.RAILWAY_VOLUME_MOUNT_PATH || '').trim();
   if (!raw) return null;

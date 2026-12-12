@@ -85,7 +85,15 @@ test('Baileys patch: pairing code accepted, device registers as ANDROID_PHONE', 
   const reg = vc.generateRegistrationNode(initAuthCreds(), cfg);
   assert.equal(reg.userAgent.platform, proto.ClientPayload.UserAgent.Platform.MACOS);
   assert.equal(proto.DeviceProps.decode(reg.devicePairingData.deviceProps).platformType, proto.DeviceProps.PlatformType.ANDROID_PHONE);
-  assert.equal(vc.generateLoginNode('2348000000000:5@s.whatsapp.net', cfg).userAgent.platform, proto.ClientPayload.UserAgent.Platform.ANDROID);
+  // lib/waIdentity.cjs (loaded through sessionPaths) defaults WA_ANDROID_UA to macos,
+  // so logins use the same MACOS identity the pairing site links with.
+  assert.equal(process.env.WA_ANDROID_UA, 'macos');
+  assert.equal(vc.generateLoginNode('2348000000000:5@s.whatsapp.net', cfg).userAgent.platform, proto.ClientPayload.UserAgent.Platform.MACOS);
+  // A host variable WA_ANDROID_UA=android still gives Android logins.
+  process.env.WA_ANDROID_UA = 'android';
+  try {
+    assert.equal(vc.generateLoginNode('2348000000000:5@s.whatsapp.net', cfg).userAgent.platform, proto.ClientPayload.UserAgent.Platform.ANDROID);
+  } finally { process.env.WA_ANDROID_UA = 'macos'; }
   // Safari sessions are untouched
   assert.equal(crc.getCompanionPlatformId(SAFARI), '6');
 });

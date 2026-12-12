@@ -24,6 +24,8 @@
   process.on('unhandledRejection', (err) => record('unhandledRejection', err));
 })();
 try { require('dotenv').config({ quiet: true }); } catch (_) {}
+// Log in with the MACOS identity the pairing site links with (WA_ANDROID_UA=macos).
+try { require('../lib/waIdentity.cjs'); } catch (_) {}
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
