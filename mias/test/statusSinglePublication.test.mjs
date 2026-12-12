@@ -702,7 +702,7 @@ test('"My contacts except": each mapped candidate is mapped to its LID once (not
 });
 
 // ---- Big audiences: one status, one message id, delivered in parts of 5,000 people ----
-// (most parts tests use partSize 1000 to stay fast; the default is 250 people (paced) when MIAS_STATUS_PART_SIZE is not set)
+// (most parts tests use partSize 1000 to stay fast; the default is 1,200 people (paced) when MIAS_STATUS_PART_SIZE is not set)
 
 const OWNER = "123@s.whatsapp.net";
 
@@ -805,25 +805,26 @@ test("WhatsApp refuses a part: no new id, no re-post, the rest is stopped and re
   assert.match(describeStatusDelivery(summary), /It was not re-posted/);
 });
 
-test("default part size is 250 people (paced); 10,000 contacts go out as 40 parts of ONE status under ONE id", { timeout: 120000 }, async () => {
+test("default part size is 1,200 people (paced); 10,000 contacts go out as 9 parts of ONE status under ONE id", { timeout: 120000 }, async () => {
   const saved = process.env.MIAS_STATUS_PART_SIZE;
   delete process.env.MIAS_STATUS_PART_SIZE;
   try {
-    assert.equal(statusPartSize(), 250);
+    assert.equal(statusPartSize(), 1200);
     const f = partsSock();
     const jids = [...audienceOf(10000), OWNER];
     const fin = deferred();
     const r = await publishStatus(f.sock, { text: "default size" }, { statusJidList: jids, onComplete: fin.resolve });
     const summary = await fin.p;
     assert.equal(f.sends.length, 1, "one status post");
-    assert.equal(f.sends[0].opts.statusJidList.length, 251, "first part: 250 people + your own number");
-    assert.equal(f.relays.length, 39);
-    assert.ok(f.relays.every((x) => x.opts.statusJidList.length === 250), "every later part is 250 people");
+    assert.equal(f.sends[0].opts.statusJidList.length, 1201, "first part: 1,200 people + your own number");
+    assert.equal(f.relays.length, 8);
+    assert.ok(f.relays.slice(0, -1).every((x) => x.opts.statusJidList.length === 1200), "every full later part is 1,200 people");
+    assert.equal(f.relays.at(-1).opts.statusJidList.length, 400, "the last part carries the remaining 400");
     assert.ok(f.relays.every((x) => x.opts.messageId === r.id), "every part under the one status id");
     const all = [...f.sends[0].opts.statusJidList, ...f.relays.flatMap((x) => x.opts.statusJidList)];
     assert.equal(new Set(all).size, jids.length, "everyone exactly once");
     assert.equal(all.length, jids.length, "nobody twice");
-    assert.equal(summary.parts, 40);
+    assert.equal(summary.parts, 9);
     assert.equal(summary.failed, 0);
   } finally {
     process.env.MIAS_STATUS_PART_SIZE = saved;

@@ -1996,13 +1996,13 @@ const STATUS_KEY_WRITE_WAIT_MS = 3 * 60 * 1000;
 // ── Paced delivery: the same status to the same audience, a few hundred people at a time ──
 // Sending one status to the whole audience at once means thousands of encrypted copies (one per device) in a
 // few seconds from a linked device, and that burst is what gets the bot unlinked (401 device_removed). So every
-// status now goes out in parts of STATUS_PACED_PART_SIZE people with STATUS_PART_GAP_MS between parts. It is
+// status now goes out in parts of STATUS_PACED_PART_SIZE (1,200) people with STATUS_PART_GAP_MS between parts. It is
 // still ONE status (one id, one upload); nobody is removed from the audience, everyone gets it, just over a
 // short period instead of all at once. Your own devices are in the first part, so your phone shows it at once.
-const STATUS_PACED_PART_SIZE = 250;
+const STATUS_PACED_PART_SIZE = 1200;
 
 /**
- * People per delivery part: 250 by default (paced, see above). MIAS_STATUS_PART_SIZE overrides (at least 50).
+ * People per delivery part: 1,200 by default (paced, see above). MIAS_STATUS_PART_SIZE overrides (at least 50).
  * The old memory limits (4,000 on a Railway Free Trial host, 5,000 elsewhere) stay as an upper bound.
  */
 export function statusPartSize() {
